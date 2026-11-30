@@ -124,7 +124,8 @@ const {
     finishActiveAuditSchema,
     identifyActiveAuditQuerySchema,
     addActiveAuditAssetSchema,
-    listActiveAuditQuerySchema
+    listActiveAuditQuerySchema,
+    assetTermStatusSchema
 } = require('../../schemas/gapp.schema');
 const {
     postTaskSchema, putTaskStateSchema, putTaskTitleSchema, putTaskDescriptionSchema, putTaskThemeSchema,
@@ -2795,6 +2796,18 @@ router.delete('/gapp/asset-term/:id',
     authMiddleware,
     canAll(['GAPP_DELETE_ASSET_TERM']),
     asyncHandler(gappAssetTermController.deleteAssetTerm));
+
+/**
+ * @route PATCH /gapp/asset-term/:id/status
+ * @description Vincula (`status_term: 1`) ou desvincula (`0`) o colaborador deste
+ * termo. Os outros termos do ativo não mudam: o ativo pode ter vários vinculados.
+ * @access Requer `GAPP_UPDATE_ASSET_TERM`
+ */
+router.patch('/gapp/asset-term/:id/status',
+    authMiddleware,
+    canAll(['GAPP_UPDATE_ASSET_TERM']),
+    validate(assetTermStatusSchema),
+    asyncHandler(gappAssetTermController.setAssetTermStatus));
 
 // ─── GAPP — Moldes de termo de ativo ──────────────────────────────────────────
 // Texto do termo com campos dinâmicos (`@nome@`, `@imei@`...) por tipo de ativo.
