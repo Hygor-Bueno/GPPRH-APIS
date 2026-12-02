@@ -26,4 +26,9 @@ async function listCategory(req, res) {
     return respond.ok(res, result);
 }
 
-module.exports = { list, create, update, listCategory }
+async function listSubCategory(req, res) {
+    const result = await useCases.getSubCostCenterCetegory(req.params.category, req.query, req.user);
+    return respond.ok(res, result);
+}
+
+module.exports = { list, create, update, listCategory, listSubCategory }

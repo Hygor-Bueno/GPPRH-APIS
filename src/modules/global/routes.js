@@ -3111,8 +3111,22 @@ router.get('/targets/percentages',
     asyncHandler(mgppPercentageController.list)
 );
 /**
+ * @route GET /targets/percentages/:id
+ * @description Setores da loja `:id` (= branch_code, ex.: '0201') com `subdivisions`
+ * (ativas) e `employees` (vínculos vigentes) — listas vazias vêm como `[]`.
+ * @access MG_PERCENTAGE_VIEW
+ */
+router.get('/targets/percentages/:id',
+    authMiddleware,
+    canAll(['MG_PERCENTAGE_VIEW']),
+    asyncHandler(mgppPercentageController.listByCode)
+);
+/**
  * @route POST /targets/percentage
- * @description Cria as porcentagens de cada setor registrando no banco mg_percentage
+ * @description Cria a porcentagem de um setor (mg_percentage). Aceita junto, na mesma
+ * transação, `subdivisions: [{ sub_code, sub_name }]` e
+ * `employees: [{ employee_branch_code, employee_mat, employee_name? }]` (encarregado novo
+ * precisa estar ativo no Protheus). Lista ausente = não mexe.
  * @access MG_PERCENTAGE_CREATE
  */
 router.post('/targets/percentages',
@@ -3123,7 +3137,9 @@ router.post('/targets/percentages',
 );
 /**
  * @route PUT /targets/percentage
- * @description Atualiza as porcentagens de cada setor registrado no banco mg_percentage
+ * @description Atualiza a porcentagem de um setor. `subdivisions` e `employees`, quando
+ * vêm, são a foto do que deve valer: o que saiu da lista é desativado/encerrado hoje
+ * (nada é apagado), o que entrou é criado/reativado. Lista ausente = não mexe.
  * @access MG_PERCENTAGE_UPDATE
  */
 router.put('/targets/percentages/:id',
@@ -3214,10 +3230,21 @@ router.put('/targets/inventory/:id',
  * @description Atualiza de inventarios registrados no banco (mg_inventory)
  * @access MG_INVENTORY_UPDATE
  */
-router.get('/targets/consinco/cetegories',
+router.get('/targets/consinco/categories',
     authMiddleware,
     canAll(['MG_INVENTORY_UPDATE']),
     asyncHandler(mgppInventoryController.listCategory)
+);
+
+/**
+ * @route GET /targets/consinco/subcetegories
+ * @description Atualiza de inventarios registrados no banco (mg_inventory)
+ * @access MG_INVENTORY_UPDATE
+ */
+router.get('/targets/consinco/subcategories/:category',
+    authMiddleware,
+    canAll(['MG_INVENTORY_MANAGER_VIEW']),
+    asyncHandler(mgppInventoryController.listSubCategory)
 );
 
 

@@ -63,6 +63,10 @@ class MgppInventoryUseCase {
         const res = this.oracleRepository.getCostCenterCetegory()
         return res
     }
+    async getSubCostCenterCetegory(category) {
+        const res = this.oracleRepository.getSubCostCenterCetegory(category)
+        return res
+    }
 }
 
 module.exports = { MgppInventoryUseCase }

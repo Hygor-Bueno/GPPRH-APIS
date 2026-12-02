@@ -50,7 +50,27 @@ class MysqlInventoryRepository {
         return await oracleQuery(
             `SELECT DISTINCT CATEGORIANIVEL1 as COSTCENTER_DESC, SEQCATEGORIANIVEL1 as COSTCENTER_CODE
                 FROM CONSINCODW.DWV_CATEGORIA
-                WHERE SEQCATEGORIANIVEL1 IN(7,123,127, 216, 354, 1111, 1227, 1405, 1922, 1988)`
+                WHERE SEQCATEGORIANIVEL1 IN(7,123,127, 216, 354, 1111, 1227, 1405, 1988)`
+        );
+    }
+
+    /** `category` vem da URL: vai como bind (:category), nunca concatenado. */
+    async getSubCostCenterCetegory(category) {
+        const seq = Number(category);
+        if (!Number.isInteger(seq) || seq <= 0) {
+            throw new AppError('Categoria inválida.', 400, { code: 'MGPP_INVALID_CATEGORY' });
+        }
+
+        const param = seq === 1227 ? `OR SEQCATEGORIANIVEL1 = 1922` : ''
+        
+        return await oracleQuery(
+            `SELECT DISTINCT SEQCATEGORIANIVEL2,
+                CATEGORIANIVEL2
+            FROM CONSINCODW.DWV_CATEGORIA
+            WHERE 
+                SEQCATEGORIANIVEL1 = :category ${param}
+            ORDER BY CATEGORIANIVEL2`,
+            { category: seq }
         );
     }
 
