@@ -8,6 +8,7 @@
  */
 
 const { AppError } = require('../../../../../errors/app.error');
+const { batchQuantity, batchError, batchWarning } = require('../../../domain/gapp/active-batch.rules');
 
 class GappActiveUseCases {
     /**
@@ -47,6 +48,27 @@ class GappActiveUseCases {
     }
 
     /**
+     * Lote (`quantity` > 1, só ativo sem tipo): grava um por vez. A procedure
+     * tem a própria transação, então não dá para desfazer os anteriores se um
+     * falhar no meio: os gravados ficam e a resposta traz `batch_warning`
+     * (como o `identifiers_warning`), para a tela não reenviar e duplicar.
+     * Falha no primeiro = erro normal, nada gravado.
+     */
+    async _persistMany(payload, quantity) {
+        const { quantity: _quantity, identifiers: _identifiers, ...activePayload } = payload;
+        const ids = [];
+        for (let index = 0; index < quantity; index += 1) {
+            try {
+                ids.push((await this.repository.saveActive(activePayload)).id);
+            } catch (error) {
+                if (!ids.length) throw error;
+                return { id: ids[0], ids, batch_warning: batchWarning(ids, quantity, error?.message || 'erro ao gravar') };
+            }
+        }
+        return { id: ids[0], ids };
+    }
+
+    /**
      * @throws {AppError} 404 se o usuário autenticado não estiver no GAPP.
      */
     async _resolveGappUser(currentUser) {
@@ -63,6 +85,8 @@ class GappActiveUseCases {
      */
     async save(data, currentUser) {
         const gappUser = await this._resolveGappUser(currentUser);
+        const invalidBatch = batchError(data);
+        if (invalidBatch) throw new AppError(invalidBatch, 400, { code: 'GAPP_ACTIVE_BATCH_INVALID' });
 
         let isVehicle = data.is_vehicle;
         if (data.active_id && isVehicle == null) {
@@ -87,7 +111,10 @@ class GappActiveUseCases {
             throw new AppError("Não foi possivel realizar ação, o ativo esta desabilitado.", 400)
         }
 
-        return this._persist(payload, data);
+        const quantity = batchQuantity(data);
+        if (quantity > 1) return this._persistMany(payload, quantity);
+        const { quantity: _quantity, ...single } = payload;
+        return this._persist(single, data);
     }
 
     /**
