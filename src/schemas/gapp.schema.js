@@ -31,7 +31,16 @@ const activeFieldsSchema = {
     id_active_class_fk: { type: 'number' },
 };
 
-const createActiveSchema = { ...activeFieldsSchema };
+// `quantity` (1 a 50): vários ativos iguais de uma vez — só ativo sem tipo (regras no use-case)
+const createActiveSchema = { ...activeFieldsSchema, quantity: { type: 'number', min: 1, max: 50 } };
+
+// Identificador do ativo (gapp_active_identifiers). Valores aceitos e espaços
+// nas pontas são conferidos no use-case.
+const createActiveIdentifierSchema = {
+    identifier_type:  { type: 'string', required: true, enum: ['PATRIMONIO', 'SERIAL'] },
+    identifier_value: { type: 'string', required: true, maxLength: 150 },
+    is_primary:       { type: 'number', enum: [0, 1] },
+};
 
 // No update, `is_vehicle` é opcional — se não vier, o service mantém o valor
 // atual do ativo (resolvido no banco), em vez de exigir reenvio a cada PUT.
@@ -141,6 +150,7 @@ const listActiveQuerySchema = {
     status_active:        { type: 'number' },
     units_id_fk:          { type: 'number' },
     id_active_class_fk:   { type: 'number' },
+    active_type_id_fk:    { type: 'number' },
     user_id_fk:           { type: 'number' },
     work_group_fk:        { type: 'number' },
     used_in:              { type: 'number' },
@@ -456,8 +466,80 @@ const listAssetTermTemplateQuerySchema = {
     name:            { type: 'string', maxLength: 100 },
 };
 
+// ─── Auditoria de ativos ────────────────────────────────────────────
+// `active_ids` (lista) e `additional_items` (objeto) não cabem no validador
+// genérico — são conferidos no use-case (domain/gapp/active-audit).
+// Valores aceitos de identifier_type/asset_condition/lifecycle_status também
+// ficam no domínio; vínculos (setor ∈ unidade, classe ∈ tipo) são lidos no banco.
+
+// Abertura: nome obrigatório; `scope` (lista de lojas do Protheus) e
+// `active_ids` são conferidos no domínio (audit-opening.rules). Sem
+// `active_ids` entram todos os ativos da classe/tipo.
+const openActiveAuditSchema = {
+    audit_name:         { type: 'string', required: true, maxLength: 150 },
+    date_deadline:      { type: 'string', pattern: DATE_PATTERN },
+    id_active_class_fk: { type: 'number', min: 1 },
+    active_type_id_fk:  { type: 'number', min: 1 },
+};
+
+const activeAuditItemFieldsSchema = {
+    identifier_type:  { type: 'string', maxLength: 30 },
+    identifier_value: { type: 'string', maxLength: 150 },
+    asset_condition:  { type: 'string', maxLength: 50 },
+    lifecycle_status: { type: 'string', maxLength: 30 },
+    observations:     { type: 'string', maxLength: 5000 },
+    // Transferência GAPP: motivo e setor de destino obrigatórios quando
+    // is_transfer = 1 (conferido no domínio). A origem vem de gapp_active.used_in.
+    is_transfer:         { type: 'number', enum: [0, 1] },
+    transfer_reason:     { type: 'string', maxLength: 500 },
+    transfer_dep_id_fk:  { type: 'number', min: 1 },
+};
+
+const registerActiveAuditItemSchema = {
+    ...activeAuditItemFieldsSchema,
+    active_id_fk:     { type: 'number', required: true, min: 1 },
+    identifier_type:  { ...activeAuditItemFieldsSchema.identifier_type, required: true },
+    asset_condition:  { ...activeAuditItemFieldsSchema.asset_condition, required: true },
+    lifecycle_status: { ...activeAuditItemFieldsSchema.lifecycle_status, required: true },
+};
+
+const updateActiveAuditItemSchema = { ...activeAuditItemFieldsSchema };
+
+// Conferência pelo identificador (valores e espaços conferidos no use-case)
+const identifyActiveAuditQuerySchema = {
+    identifier_type:  { type: 'string', required: true, enum: ['PATRIMONIO', 'SERIAL'] },
+    identifier_value: { type: 'string', required: true, maxLength: 150 },
+};
+
+const addActiveAuditAssetSchema = {
+    active_id: { type: 'number', required: true, min: 1 },
+};
+
+// Finalização: `apply_corrections` = aplicar no cadastro (gapp_active) as
+// transferências (used_in) e os descartes (status_active = 0) da conferência.
+const finishActiveAuditSchema = {
+    apply_corrections: { type: 'boolean' },
+};
+
+const cancelActiveAuditSchema = {
+    reason: { type: 'string', maxLength: 500 },
+};
+
+const listActiveAuditQuerySchema = {
+    audit_id:     { type: 'number', min: 1 },
+    active_id:    { type: 'number', min: 1 },
+    audit_name:   { type: 'string', maxLength: 150 },
+    status_audit: { type: 'number', enum: [0, 1, 2, 3] },
+    branch_code:  { type: 'string', maxLength: 12 },
+    date_start:   { type: 'string', pattern: DATE_PATTERN },
+    date_end:     { type: 'string', pattern: DATE_PATTERN },
+    page:         { type: 'number', min: 1 },
+    limit:        { type: 'number', min: 1, max: 100 },
+};
+
 module.exports = {
     createActiveSchema,
+    createActiveIdentifierSchema,
     updateActiveSchema,
     validateVehicleAndInsurancePayload,
     createInsuranceSchema,
@@ -494,5 +576,13 @@ module.exports = {
     listAssetTermQuerySchema,
     createAssetTermTemplateSchema,
     updateAssetTermTemplateSchema,
-    listAssetTermTemplateQuerySchema
+    listAssetTermTemplateQuerySchema,
+    openActiveAuditSchema,
+    registerActiveAuditItemSchema,
+    updateActiveAuditItemSchema,
+    cancelActiveAuditSchema,
+    finishActiveAuditSchema,
+    identifyActiveAuditQuerySchema,
+    addActiveAuditAssetSchema,
+    listActiveAuditQuerySchema
 };

@@ -46,6 +46,7 @@ const eppStockController = require('./controllers/epp-stock.controller');
 const bpppProductController = require('./controllers/bppp-product.controller');
 const shopController = require('./controllers/shop.controller');
 const gappActiveController = require('./controllers/gapp-active.controller');
+const gappActiveIdentifierController = require('./controllers/gapp-active-identifier.controller');
 const gappInsuranceController = require('./controllers/gapp-insurance.controller');
 const gappVehicleController = require('./controllers/gapp-vehicle.controller');
 const gappLookupController = require('./controllers/gapp-lookup.controller');
@@ -59,6 +60,7 @@ const gappOperatorController = require('./controllers/gapp-operator.controller')
 const gappMaintenanceProcessController = require('./controllers/gapp-maintenance-process.controller');
 const gappAssetTermController = require('./controllers/gapp-asset-term.controller');
 const gappAssetTermTemplateController = require('./controllers/gapp-asset-term-template.controller');
+const gappActiveAuditController = require('./controllers/gapp-active-audit.controller');
 const mgppAwardsController = require('./controllers/mgpp-awards.controller');
 const mgppPercentageController = require('./controllers/mgpp-percentage.controller');
 const mgppInventoryConfigsController = require('./controllers/mgpp-inventory-configs.controller');
@@ -98,7 +100,7 @@ const {
     postEcommerceOrderSchema,
 } = require('../../schemas/epp.schema');
 const {
-    createActiveSchema, updateActiveSchema, validateVehicleAndInsurancePayload,
+    createActiveSchema, updateActiveSchema, validateVehicleAndInsurancePayload, createActiveIdentifierSchema,
     createInsuranceSchema, updateInsuranceSchema,
     listActiveQuerySchema, listVehicleQuerySchema, listInsuranceQuerySchema,
     createExpenseSchema, updateExpenseSchema,
@@ -110,12 +112,20 @@ const {
     createOperatorSchema,
     updateOperatorSchema,
     createAssetTermSchema,
-    assetTermStatusSchema,
     updateAssetTermSchema,
     listAssetTermQuerySchema,
     createAssetTermTemplateSchema,
     updateAssetTermTemplateSchema,
-    listAssetTermTemplateQuerySchema
+    listAssetTermTemplateQuerySchema,
+    openActiveAuditSchema,
+    registerActiveAuditItemSchema,
+    updateActiveAuditItemSchema,
+    cancelActiveAuditSchema,
+    finishActiveAuditSchema,
+    identifyActiveAuditQuerySchema,
+    addActiveAuditAssetSchema,
+    listActiveAuditQuerySchema,
+    assetTermStatusSchema
 } = require('../../schemas/gapp.schema');
 const {
     postTaskSchema, putTaskStateSchema, putTaskTitleSchema, putTaskDescriptionSchema, putTaskThemeSchema,
@@ -2036,6 +2046,8 @@ router.get('/bppp/departments/:departmentId/products',
  * @route POST /gapp/active
  * @description Cria um ativo. Se `is_vehicle=1`, exige `vehicle` e cria o
  * veículo junto. Se vier `insurance`, cria o seguro na mesma transação.
+ * `quantity` (2 a 50) grava vários ativos iguais — só ativo sem tipo e sem
+ * identificadores; resposta `{ id, ids }` (+ `batch_warning` se parar no meio).
  * @access Requer `GAPP_CREATE_ACTIVE`
  */
 router.post('/gapp/active',
@@ -2111,6 +2123,52 @@ router.get('/gapp/active/:id',
     authMiddleware,
     canAll(['GAPP_VIEW_ACTIVE']),
     asyncHandler(gappActiveController.getActiveById));
+
+// ─── GAPP — Identificadores do ativo (gapp_active_identifiers) ─────────────────
+// Patrimônio (PATRIMONIO) e número de série (SERIAL). Um identificador pertence a
+// um único ativo; cada ativo tem no máximo um principal. Só ativos do grupo do usuário.
+
+/**
+ * @route GET /gapp/active/:id/identifiers
+ * @description Identificadores do ativo, o principal primeiro.
+ * @access Requer `GAPP_VIEW_ACTIVE`
+ */
+router.get('/gapp/active/:id/identifiers',
+    authMiddleware,
+    canAll(['GAPP_VIEW_ACTIVE']),
+    asyncHandler(gappActiveIdentifierController.listIdentifiers));
+
+/**
+ * @route POST /gapp/active/:id/identifiers
+ * @description Cadastra um identificador. Body: { identifier_type, identifier_value, is_primary? }.
+ * O primeiro do ativo já nasce principal. Devolve a lista atualizada.
+ * @access Requer `GAPP_UPDATE_ACTIVE`
+ */
+router.post('/gapp/active/:id/identifiers',
+    authMiddleware,
+    canAll(['GAPP_UPDATE_ACTIVE']),
+    validate(createActiveIdentifierSchema),
+    asyncHandler(gappActiveIdentifierController.createIdentifier));
+
+/**
+ * @route PATCH /gapp/active/:id/identifiers/:identifierId/primary
+ * @description Torna o identificador o principal do ativo (os outros deixam de ser).
+ * @access Requer `GAPP_UPDATE_ACTIVE`
+ */
+router.patch('/gapp/active/:id/identifiers/:identifierId/primary',
+    authMiddleware,
+    canAll(['GAPP_UPDATE_ACTIVE']),
+    asyncHandler(gappActiveIdentifierController.setPrimaryIdentifier));
+
+/**
+ * @route DELETE /gapp/active/:id/identifiers/:identifierId
+ * @description Remove o identificador; se era o principal, o mais antigo assume.
+ * @access Requer `GAPP_UPDATE_ACTIVE`
+ */
+router.delete('/gapp/active/:id/identifiers/:identifierId',
+    authMiddleware,
+    canAll(['GAPP_UPDATE_ACTIVE']),
+    asyncHandler(gappActiveIdentifierController.deleteIdentifier));
 
 /**
  * @route GET /gapp/vehicle
@@ -2708,8 +2766,7 @@ router.get('/gapp/asset-term/:id',
 /**
  * @route POST /gapp/asset-term
  * @description Cria um termo (multipart/form-data). Campos: `file` (obrigatório),
- * `reponsible_name`, `reponsible_registration`, `active_id_fk`. O termo nasce
- * vinculado; os outros termos do ativo não mudam.
+ * `reponsible_name`, `active_id_fk`.
  * @access Requer `GAPP_CREATE_ASSET_TERM`
  */
 router.post('/gapp/asset-term',
@@ -2733,6 +2790,16 @@ router.put('/gapp/asset-term/:id',
     asyncHandler(gappAssetTermController.updateAssetTerm));
 
 /**
+ * @route DELETE /gapp/asset-term/:id
+ * @description Exclui o termo e libera o arquivo, se nenhum outro termo o usar.
+ * @access Requer `GAPP_DELETE_ASSET_TERM`
+ */
+router.delete('/gapp/asset-term/:id',
+    authMiddleware,
+    canAll(['GAPP_DELETE_ASSET_TERM']),
+    asyncHandler(gappAssetTermController.deleteAssetTerm));
+
+/**
  * @route PATCH /gapp/asset-term/:id/status
  * @description Vincula (`status_term: 1`) ou desvincula (`0`) o colaborador deste
  * termo. Os outros termos do ativo não mudam: o ativo pode ter vários vinculados.
@@ -2743,16 +2810,6 @@ router.patch('/gapp/asset-term/:id/status',
     canAll(['GAPP_UPDATE_ASSET_TERM']),
     validate(assetTermStatusSchema),
     asyncHandler(gappAssetTermController.setAssetTermStatus));
-
-/**
- * @route DELETE /gapp/asset-term/:id
- * @description Exclui o termo e libera o arquivo, se nenhum outro termo o usar.
- * @access Requer `GAPP_DELETE_ASSET_TERM`
- */
-router.delete('/gapp/asset-term/:id',
-    authMiddleware,
-    canAll(['GAPP_DELETE_ASSET_TERM']),
-    asyncHandler(gappAssetTermController.deleteAssetTerm));
 
 // ─── GAPP — Moldes de termo de ativo ──────────────────────────────────────────
 // Texto do termo com campos dinâmicos (`@nome@`, `@imei@`...) por tipo de ativo.
@@ -2765,7 +2822,7 @@ router.delete('/gapp/asset-term/:id',
  */
 router.get('/gapp/asset-term-template/fields',
     authMiddleware,
-    canAll(['GAPP_VIEW_ASSET_TERM']),
+    canAll(['GAPP_VIEW_ASSET_TERM_TEMPLATE']),
     asyncHandler(gappAssetTermTemplateController.getTemplateFields));
 
 /**
@@ -2811,7 +2868,7 @@ router.put('/gapp/asset-term-template/:id',
     validate(updateAssetTermTemplateSchema),
     asyncHandler(gappAssetTermTemplateController.updateTemplate));
 
-/**
+    /**
  * @route PUT /gapp/asset-term-template/:id/logo
  * @description Logo do molde (imagem no alto do termo, como nos originais). Multipart, imagem em `file`.
  * @access Requer `GAPP_UPDATE_ASSET_TERM_TEMPLATE`
@@ -2831,6 +2888,182 @@ router.delete('/gapp/asset-term-template/:id/logo',
     authMiddleware,
     canAll(['GAPP_UPDATE_ASSET_TERM_TEMPLATE']),
     asyncHandler(gappAssetTermTemplateController.removeTemplateLogo));
+
+// ─── GAPP — Auditoria de ativos / inventário ──────────────────────────────────
+// gapp_active_audit (cabeçalho: nome, prazo, filtro de classe, JSON inicial/final),
+// gapp_active_audit_scope (lojas do Protheus: empresa, filial, centro de custo) e
+// gapp_active_audit_temp (uma conferência por ativo enquanto a auditoria está
+// aberta — limpa na finalização/cancelamento, depois de consolidada e conferida
+// no final_data). O cadastro em gapp_active nunca é alterado.
+// Status: 0 ABERTA · 1 EM ANDAMENTO · 2 FINALIZADA · 3 CANCELADA.
+// Usuários gravados são do sistema (_user.id). DDL: gapp-active-audit-deploy.sql (rev. 6, fora do repo)
+// Finalizar/cancelar: só quem abriu. Conferir: quem abriu e os responsáveis (gapp_active_audit_user).
+
+/**
+ * @route GET /gapp/active-audit
+ * @description Histórico de auditorias do grupo de trabalho do usuário, com paginação.
+ * Filtros: audit_id, audit_name (trecho), status_audit, branch_code (filial do Protheus no escopo),
+ * active_id (auditorias que incluíram o ativo), date_start/date_end (AAAA-MM-DD, sobre date_open), page, limit.
+ * Cada item traz `scope` (lojas com nomes do Protheus), `date_deadline` (AAAA-MM-DD) e `is_overdue`.
+ * @access Requer `GAPP_VIEW_ACTIVE_AUDIT`
+ */
+router.get('/gapp/active-audit',
+    authMiddleware,
+    canAll(['GAPP_VIEW_ACTIVE_AUDIT']),
+    validate(listActiveAuditQuerySchema, 'query'),
+    asyncHandler(gappActiveAuditController.listAudits));
+
+/**
+ * @route GET /gapp/active-audit/assignable-users
+ * @description Usuários ativos do grupo de trabalho que podem ser responsáveis por uma auditoria.
+ * Fica antes de /:id para não ser capturada por ela.
+ * @access Requer `GAPP_VIEW_ACTIVE_AUDIT`
+ */
+router.get('/gapp/active-audit/assignable-users',
+    authMiddleware,
+    canAll(['GAPP_VIEW_ACTIVE_AUDIT']),
+    asyncHandler(gappActiveAuditController.listAssignableUsers));
+
+/**
+ * @route GET /gapp/active-audit/:id
+ * @description Auditoria com initial_data, final_data e as conferências (da temporária
+ * enquanto aberta; do final_data depois de encerrada — mesmo formato).
+ * @access Requer `GAPP_VIEW_ACTIVE_AUDIT`
+ */
+router.get('/gapp/active-audit/:id',
+    authMiddleware,
+    canAll(['GAPP_VIEW_ACTIVE_AUDIT']),
+    asyncHandler(gappActiveAuditController.getAuditById));
+
+/**
+ * @route GET /gapp/active-audit/:id/review
+ * @description Revisão: previstos, conferidos, pendentes, divergências e conservação.
+ * @access Requer `GAPP_VIEW_ACTIVE_AUDIT`
+ */
+router.get('/gapp/active-audit/:id/review',
+    authMiddleware,
+    canAll(['GAPP_VIEW_ACTIVE_AUDIT']),
+    asyncHandler(gappActiveAuditController.getReview));
+
+/**
+ * @route GET /gapp/active-audit/:id/report
+ * @description Relatório da auditoria em PDF (cabeçalho, totais, resumo, divergências e
+ * ativos), gerado pelo mesmo renderizador Puppeteer do dossiê do GTPP. 503
+ * `GAPP_AUDIT_REPORT_BUSY` com a fila de geração cheia.
+ * @access Requer `GAPP_VIEW_ACTIVE_AUDIT`
+ */
+router.get('/gapp/active-audit/:id/report',
+    authMiddleware,
+    canAll(['GAPP_VIEW_ACTIVE_AUDIT']),
+    asyncHandler(gappActiveAuditController.downloadAuditReport));
+
+/**
+ * @route POST /gapp/active-audit
+ * @description Abre a auditoria. Body: { audit_name, date_deadline? (AAAA-MM-DD, >= hoje),
+ * scope: [{ company_code, branch_code, cost_center_code? }] (1 a 50 lojas do Protheus, conferidas
+ * lá; sem centro de custo = filial inteira), id_active_class_fk?, active_type_id_fk?, active_ids? }.
+ * O escopo só registra onde a auditoria acontece; os ativos são filtrados por classe/tipo.
+ * Com active_ids → só esses; sem → todos os ativos do grupo na classe/tipo (máx. 1000).
+ * user_assigned_ids? (lista de _user.id do grupo) = responsáveis, que conferem junto.
+ * @access Requer `GAPP_CREATE_ACTIVE_AUDIT`
+ */
+router.post('/gapp/active-audit',
+    authMiddleware,
+    canAll(['GAPP_CREATE_ACTIVE_AUDIT']),
+    validate(openActiveAuditSchema),
+    asyncHandler(gappActiveAuditController.openAudit));
+
+/**
+ * @route GET /gapp/active-audit/:id/identify
+ * @description Conferência pelo identificador: ?identifier_type (PATRIMONIO|SERIAL)&identifier_value.
+ * Devolve { in_audit, asset, identifier }. 404 se o identificador não estiver cadastrado em
+ * gapp_active_identifiers ou se o ativo for de outro grupo.
+ * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
+ */
+router.get('/gapp/active-audit/:id/identify',
+    authMiddleware,
+    canAll(['GAPP_REGISTER_ACTIVE_AUDIT']),
+    validate(identifyActiveAuditQuerySchema, 'query'),
+    asyncHandler(gappActiveAuditController.identifyAsset));
+
+/**
+ * @route POST /gapp/active-audit/:id/assets
+ * @description Inclui um ativo não previsto na auditoria (aberta/em andamento). Body: { active_id }.
+ * Entra em initial_data.assets com is_expected = false e vira divergência UNEXPECTED.
+ * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
+ */
+router.post('/gapp/active-audit/:id/assets',
+    authMiddleware,
+    canAll(['GAPP_REGISTER_ACTIVE_AUDIT']),
+    validate(addActiveAuditAssetSchema),
+    asyncHandler(gappActiveAuditController.addUnexpectedAsset));
+
+/**
+ * @route POST /gapp/active-audit/:id/items
+ * @description Registra a conferência de um ativo previsto. Body: { active_id_fk,
+ * identifier_type (SERIAL|PATRIMONIO|SEM_IDENTIFICACAO), identifier_value?,
+ * asset_condition (GOOD|REGULAR|BAD|UNUSABLE),
+ * lifecycle_status (IN_USE|IN_STOCK|IN_MAINTENANCE|DISCARDED), additional_items?, observations?,
+ * is_transfer?, transfer_reason?, transfer_unit_id_fk?, transfer_dep_id_fk? }
+ * Só quem abriu e os responsáveis registram (403 `GAPP_AUDIT_NOT_ASSIGNED`).
+ * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
+ */
+router.post('/gapp/active-audit/:id/items',
+    authMiddleware,
+    canAll(['GAPP_REGISTER_ACTIVE_AUDIT']),
+    validate(registerActiveAuditItemSchema),
+    asyncHandler(gappActiveAuditController.registerItem));
+
+/**
+ * @route PUT /gapp/active-audit/:id/items/:activeId
+ * @description Edita a conferência (auditoria aberta ou em andamento). Campos opcionais.
+ * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
+ */
+router.put('/gapp/active-audit/:id/items/:activeId',
+    authMiddleware,
+    canAll(['GAPP_REGISTER_ACTIVE_AUDIT']),
+    validate(updateActiveAuditItemSchema),
+    asyncHandler(gappActiveAuditController.updateItem));
+
+/**
+ * @route PATCH /gapp/active-audit/:id/finish
+ * @description Consolida as conferências em final_data, confere o gravado, finaliza e
+ * limpa a tabela temporária (tudo numa transação). Body: { apply_corrections? } — true
+ * corrige o cadastro na mesma transação: used_in dos transferidos (só se o cadastro
+ * ainda estiver na origem) e status_active = 0 dos descartados; o resultado fica em
+ * final_data.corrections ({ applied, moved, skipped, deactivated }).
+ * @access Requer `GAPP_FINISH_ACTIVE_AUDIT` e ser quem abriu (403 `GAPP_AUDIT_NOT_REQUESTER`)
+ */
+router.patch('/gapp/active-audit/:id/finish',
+    authMiddleware,
+    canAll(['GAPP_FINISH_ACTIVE_AUDIT']),
+    validate(finishActiveAuditSchema),
+    asyncHandler(gappActiveAuditController.finishAudit));
+
+/**
+ * @route PATCH /gapp/active-audit/:id/cancel
+ * @description Cancela a auditoria. Body: { reason? }. As conferências vão para o
+ * final_data e a temporária é limpa (mesma transação).
+ * @access Requer `GAPP_FINISH_ACTIVE_AUDIT` e ser quem abriu (403 `GAPP_AUDIT_NOT_REQUESTER`)
+ */
+router.patch('/gapp/active-audit/:id/cancel',
+    authMiddleware,
+    canAll(['GAPP_FINISH_ACTIVE_AUDIT']),
+    validate(cancelActiveAuditSchema),
+    asyncHandler(gappActiveAuditController.cancelAudit));
+
+/**
+ * @route PUT /gapp/active-audit/:id/assignees
+ * @description Grava a lista de responsáveis (aberta ou em andamento). Body:
+ * { user_assigned_ids: number[] } — usuários ativos do mesmo grupo (até 50); [] tira todos.
+ * Quem abriu é ignorado na lista (já confere). 403 `GAPP_AUDIT_NOT_REQUESTER` se não for
+ * quem abriu; 409 `GAPP_AUDIT_LOCKED` se encerrada; 400 `GAPP_AUDIT_INVALID_ASSIGNEE`.
+ * @access Requer `GAPP_CREATE_ACTIVE_AUDIT` (e ser quem abriu)
+ */
+router.put('/gapp/active-audit/:id/assignees',
+    authMiddleware,
+    canAll(['GAPP_CREATE_ACTIVE_AUDIT']),
+    asyncHandler(gappActiveAuditController.setAssignees));
 
 // ─── MGPP ─ Rotas do modulo metas gerentes ─────────────────
 

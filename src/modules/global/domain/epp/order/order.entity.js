@@ -68,7 +68,7 @@ class EppOrderEntity {
         const minDate = new Date(today);
         minDate.setDate(minDate.getDate() - 15);
 
-        const maxDate = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+        const maxDate = new Date(today.getFullYear(), today.getMonth() + 2, 0);
 
         if (date < minDate || date > maxDate) {
             throw new AppError(
