@@ -12,6 +12,21 @@ function sqlSaveActive() {
     return `CALL sp_gapp_save_active_v3(${placeholders}, @p_active_id_out, @p_id_insurance_out)`;
 }
 
+/**
+ * Ciclo de vida e condição, que a procedure não grava. Só os campos enviados.
+ * @param {number} activeId
+ * @param {{ lifecycle_status?: string|null, asset_condition?: string|null }} state
+ * @returns {{ sql: string, params: any[] } | null} null se não há o que gravar
+ */
+function buildUpdateAssetState(activeId, state = {}) {
+    const fields = ['lifecycle_status', 'asset_condition'].filter(field => field in state);
+    if (!fields.length) return null;
+    return {
+        sql: `UPDATE global.gapp_active SET ${fields.map(field => `${field} = ?`).join(', ')} WHERE active_id = ?`,
+        params: [...fields.map(field => state[field]), activeId],
+    };
+}
+
 function sqlSelectActiveIdOut() {
     return 'SELECT @p_active_id_out AS id, @p_id_insurance_out AS insurance_id';
 }
@@ -180,7 +195,8 @@ function sqlListActive(filters = {}) {
     const sql = `
         SELECT a.active_id, a.brand, a.model, a.number_nf, a.date_purchase, a.value_purchase,
                a.photo, a.is_vehicle, a.status_active, a.units_id_fk, a.id_active_class_fk,
-               a.user_id_fk, a.work_group_fk, a.used_in, a.change_date, a.created_at
+               a.user_id_fk, a.work_group_fk, a.used_in, a.change_date, a.created_at,
+               a.lifecycle_status, a.asset_condition
         FROM global.gapp_active a
         ${where}
         ORDER BY a.active_id DESC
@@ -256,7 +272,7 @@ function sqlGetIsVehicleByActiveId() {
 }
 
 module.exports = {
-    sqlSaveActive, sqlSelectActiveIdOut, buildSaveActiveParams,
+    sqlSaveActive, sqlSelectActiveIdOut, buildSaveActiveParams, buildUpdateAssetState,
     sqlListActive, sqlCountActive, sqlGetActiveById,
     sqlGetVehicleByActiveId, sqlGetNumbersyId,
     sqlGetIsVehicleByActiveId, sqlGetSmartphoneById, sqlGetSimById, sqlGetTypeActiveById

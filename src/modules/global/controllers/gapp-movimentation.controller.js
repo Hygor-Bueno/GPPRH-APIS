@@ -8,25 +8,29 @@ const useCases = new GappMovimentationUseCases({
     userRepository: new MysqlGappUserRepository(),
 });
 
-
 async function list(req, res) {
     const result = await useCases.list(req.query, req.user);
     return respond.ok(res, result);
 }
 
 async function listById(req, res) {
-    const result = await useCases.listById(Number(req.params.id), req.body, req.user);
+    const result = await useCases.findById(Number(req.params.id), req.user);
+    return respond.ok(res, result);
+}
+
+async function listReasons(req, res) {
+    const result = await useCases.listReasons();
     return respond.ok(res, result);
 }
 
 async function createMovimentation(req, res) {
-    const result = await useCases.createMovimentation(req.body, req.user);
+    const result = await useCases.create(req.body, req.user);
     return respond.created(res, result);
 }
 
-async function updateMovimentation(req, res) {
-    const result = await useCases.updateMovimentation(Number(req.params.id), req.body, req.user);
+async function cancelMovimentation(req, res) {
+    const result = await useCases.cancel(Number(req.params.id), req.body, req.user);
     return respond.ok(res, result);
 }
 
-module.exports = { list, listById, createMovimentation, updateMovimentation }
+module.exports = { list, listById, listReasons, createMovimentation, cancelMovimentation };

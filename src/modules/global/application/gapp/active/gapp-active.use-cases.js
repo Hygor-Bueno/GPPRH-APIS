@@ -9,6 +9,7 @@
 
 const { AppError } = require('../../../../../errors/app.error');
 const { batchQuantity, batchError, batchWarning } = require('../../../domain/gapp/active-batch.rules');
+const { pickAssetState } = require('../../../domain/gapp/asset-state.rules');
 
 class GappActiveUseCases {
     /**
@@ -95,8 +96,11 @@ class GappActiveUseCases {
             isVehicle = current.is_vehicle;
         }
 
+        // Ciclo de vida e condição não passam pela procedure: vão em `asset_state`.
+        const { lifecycle_status: _lifecycle, asset_condition: _condition, ...fields } = data;
         const payload = {
-            ...data,
+            ...fields,
+            asset_state: pickAssetState(data),
             is_vehicle: isVehicle,
             user_id_fk: gappUser.user_id,
             work_group_fk: gappUser.work_group_fk

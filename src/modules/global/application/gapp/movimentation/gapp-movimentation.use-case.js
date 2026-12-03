@@ -1,21 +1,26 @@
 const { AppError } = require('../../../../../errors/app.error');
+const {
+    normalizeMovement, applyReason, assertDestination, assertMovable, snapshotOrigin, assetChanges,
+    normalizeCancelReason, assertCancelable, cancelPlan, undoChanges,
+} = require('../../../domain/gapp/movimentation/movement.rules');
 
+/**
+ * Movimentação de ativo GAPP (v2): qualquer tipo de ativo, com motivo, ciclo
+ * de vida e condição. Registrar atualiza o ativo na mesma transação; não há
+ * edição — cancela (desfazendo o efeito quando é seguro).
+ */
 class GappMovimentationUseCases {
-
     /**
      * @param {Object} deps
      * @param {import('./ports/movimentation-repository.port').MovimentationRepositoryPort} deps.repository
      * @param {import('../ports/gapp-user-repository.port').GappUserRepositoryPort} deps.userRepository
      */
-
     constructor({ repository, userRepository }) {
         this.repository = repository;
         this.userRepository = userRepository;
     }
 
-    /**
-     * @throws {AppError} 404 se o usuário autenticado não estiver no GAPP.
-     */
+    /** @throws {AppError} 404 se o usuário autenticado não estiver no GAPP. */
     async _resolveGappUser(currentUser) {
         const gappUser = await this.userRepository.findAuthByAccessCode(currentUser?.id);
         if (!gappUser) {
@@ -24,60 +29,64 @@ class GappMovimentationUseCases {
         return gappUser;
     }
 
-    async list() {
-        const res = await this.repository.listMovimentation()
-        return res
+    async list(filters = {}, user) {
+        const { work_group_fk } = await this._resolveGappUser(user);
+        return this.repository.list(filters, work_group_fk);
     }
 
-    async listById(id) {
-        const res = await this.repository.listMovimentationById(id)
-        return res
+    async findById(movId, user) {
+        const { work_group_fk } = await this._resolveGappUser(user);
+        const movement = await this.repository.findById(movId, work_group_fk);
+        if (!movement) throw new AppError('Movimentação não encontrada.', 404, { code: 'GAPP_MOVEMENT_NOT_FOUND' });
+        return movement;
     }
 
-    async createMovimentation(data, user) {
+    async listReasons() {
+        return this.repository.listReasons();
+    }
+
+    /** Valida fora da transação o que não depende do ativo (motivo e destino). */
+    async _prepare(data) {
+        const movement = normalizeMovement(data);
+        const withReason = applyReason(movement, await this.repository.findReason(movement.reason_id_fk));
+        if (withReason.internal) assertDestination(withReason, await this.repository.findDepartment(withReason.dep_id_fk));
+        return withReason;
+    }
+
+    async create(data, user) {
         const gappUser = await this._resolveGappUser(user);
+        const movement = await this._prepare(data);
 
-        const isInternal = Number(data.internal);
-
-        const payload = {
-            ...data, user_id_fk: gappUser.user_id,
-            sale_value: isInternal ? 0 : data.sale_value,
-            unit_id_fk: isInternal ? data.unit_id_fk : null,
-            sub_dep_id_fk: isInternal ? data.sub_dep_id_fk : null
-        }
-        const active = { active_id: data.active_id_fk, status_active: Number(data.internal) }
-
-        const res = await this.repository.insertMovimentation(payload, active)
-        return res
+        const movId = await this.repository.runInTransaction(async tx => {
+            const asset = await tx.lockAsset(movement.active_id_fk, gappUser.work_group_fk);
+            assertMovable(asset);
+            const origin = await tx.findDepartment(asset.used_in);
+            const row = { ...movement, ...snapshotOrigin(asset, origin?.unit_id_fk), status_mov: 1, user_id_fk: gappUser.user_id };
+            const id = await tx.insertMovement(row);
+            await tx.updateAsset(asset.active_id, assetChanges(movement), id);
+            return id;
+        });
+        return this.repository.findById(movId, gappUser.work_group_fk);
     }
 
-    async updateMovimentation(id, data, user) {
+    async cancel(movId, data, user) {
         const gappUser = await this._resolveGappUser(user);
+        const reason = normalizeCancelReason(data?.cancel_reason);
 
-        const isInternal = Number(data.internal);
-        const isActive = Number(data.status_mov);
+        const plan = await this.repository.runInTransaction(async tx => {
+            const movement = await tx.lockMovement(movId, gappUser.work_group_fk);
+            assertCancelable(movement);
+            const asset = await tx.lockAsset(movement.active_id_fk, gappUser.work_group_fk);
+            const decision = cancelPlan(movement, asset, await tx.latestMovementId(movement.active_id_fk));
+            await tx.cancelMovement(movId, gappUser.user_id, reason);
+            if (decision.undo) await tx.updateAsset(movement.active_id_fk, undoChanges(movement), movId);
+            return decision;
+        });
 
-        const payload = {
-            ...data,
-            user_id_fk: gappUser.user_id,
-            sale_value: isInternal ? 0 : data.sale_value,
-            unit_id_fk: isInternal ? data.unit_id_fk : null,
-            sub_dep_id_fk: isInternal ? data.sub_dep_id_fk : null
-        };
-
-        const active = {
-            active_id: data.active_id_fk,
-            status_active: isInternal || (!isInternal && !isActive) ? 1 : 0
-        }
-        const hasExternal = await this.repository.hasExternalMovimentation(data.active_id_fk);
-
-        if (hasExternal && isInternal) {
-            throw new AppError('Não e possivel realizar a ação, a uma movimentação externa para esse ativo!', 404)
-        }
-
-        const res = await this.repository.updateMovimentation(id, payload, active);
-        return res
+        const canceled = await this.repository.findById(movId, gappUser.work_group_fk);
+        return plan.undo ? { ...canceled, asset_restored: true }
+            : { ...canceled, asset_restored: false, cancel_warning: `Cancelada sem alterar o ativo: ${plan.reason}` };
     }
 }
 
-module.exports = { GappMovimentationUseCases }
+module.exports = { GappMovimentationUseCases };

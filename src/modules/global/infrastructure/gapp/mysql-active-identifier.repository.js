@@ -9,6 +9,7 @@
 
 const { poolGlobal } = require('../../../../config/mysql');
 const { AppError } = require('../../../../errors/app.error');
+const { auditedQuery } = require('../../../../infra/mysql/gapp-audit-context');
 const { ActiveIdentifierRepositoryPort } = require('../../application/gapp/active-identifier/ports/active-identifier-repository.port');
 const {
     sqlActiveInGroup, sqlListByActive, sqlGetById, sqlFindByValue, sqlInsert, sqlSetPrimary, sqlDelete,
@@ -35,6 +36,15 @@ class MysqlActiveIdentifierRepository extends ActiveIdentifierRepositoryPort {
         }
     }
 
+    /** @private Escrita carimbada com o autor, para o histórico do ativo. */
+    async _write(sql, params = []) {
+        try {
+            return await auditedQuery(sql, params);
+        } catch (error) {
+            throw toAppError(error);
+        }
+    }
+
     async activeInGroup(activeId, workGroupFk) {
         const [rows] = await this._query(sqlActiveInGroup(), [activeId, workGroupFk]);
         return Boolean(rows[0]);
@@ -56,16 +66,16 @@ class MysqlActiveIdentifierRepository extends ActiveIdentifierRepositoryPort {
     }
 
     async insert(activeId, type, value) {
-        const [result] = await this._query(sqlInsert(), [activeId, type, value]);
+        const [result] = await this._write(sqlInsert(), [activeId, type, value]);
         return { insertId: result.insertId };
     }
 
     async setPrimary(identifierId, activeId) {
-        await this._query(sqlSetPrimary(), [identifierId, activeId]);
+        await this._write(sqlSetPrimary(), [identifierId, activeId]);
     }
 
     async delete(identifierId, activeId) {
-        const [result] = await this._query(sqlDelete(), [identifierId, activeId]);
+        const [result] = await this._write(sqlDelete(), [identifierId, activeId]);
         return { deleted: result.affectedRows };
     }
 }

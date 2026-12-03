@@ -6,6 +6,7 @@
 
 const { poolGlobal } = require('../../../../config/mysql');
 const { AppError } = require('../../../../errors/app.error');
+const { auditedQuery } = require('../../../../infra/mysql/gapp-audit-context');
 const { AssetTermRepositoryPort } = require('../../application/gapp/asset-term/ports/asset-term-repository.port');
 const {
     sqlListAssetTerms, sqlCountAssetTerms, sqlGetAssetTermById,
@@ -20,6 +21,19 @@ class MysqlAssetTermRepository extends AssetTermRepositoryPort {
     async _query(sql, params = []) {
         try {
             return await poolGlobal.query(sql, params);
+        } catch (error) {
+            if (error instanceof AppError) throw error;
+            throw new AppError(error.message || 'Erro ao acessar o banco de dados.', 500, {
+                code: 'GAPP_ASSET_TERM_MYSQL_ERROR',
+                details: error
+            });
+        }
+    }
+
+    /** @private Escrita carimbada com o autor, para o histórico do ativo. */
+    async _write(sql, params = []) {
+        try {
+            return await auditedQuery(sql, params);
         } catch (error) {
             if (error instanceof AppError) throw error;
             throw new AppError(error.message || 'Erro ao acessar o banco de dados.', 500, {
@@ -53,23 +67,23 @@ class MysqlAssetTermRepository extends AssetTermRepositoryPort {
     }
 
     async insert(fields) {
-        const [result] = await this._query(sqlInsertAssetTerm(), buildInsertAssetTermParams(fields));
+        const [result] = await this._write(sqlInsertAssetTerm(), buildInsertAssetTermParams(fields));
         return { insertId: result.insertId };
     }
 
     /** Vincula (1) ou desvincula (0) o colaborador de um termo. */
     async setStatus(id, status) {
-        const [result] = await this._query(sqlSetAssetTermStatus(), [status, id]);
+        const [result] = await this._write(sqlSetAssetTermStatus(), [status, id]);
         return { updated: result.affectedRows };
     }
 
     async update(id, fields) {
-        const [result] = await this._query(sqlUpdateAssetTerm(), buildUpdateAssetTermParams(fields, id));
+        const [result] = await this._write(sqlUpdateAssetTerm(), buildUpdateAssetTermParams(fields, id));
         return { updated: result.affectedRows };
     }
 
     async delete(id) {
-        const [result] = await this._query(sqlDeleteAssetTerm(), [id]);
+        const [result] = await this._write(sqlDeleteAssetTerm(), [id]);
         return { deleted: result.affectedRows };
     }
 }

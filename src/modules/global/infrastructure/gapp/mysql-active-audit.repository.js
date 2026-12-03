@@ -12,6 +12,7 @@
 
 const { poolGlobal } = require('../../../../config/mysql');
 const { AppError } = require('../../../../errors/app.error');
+const { GAPP_CHANGE_SOURCE, stampConnection, clearConnection } = require('../../../../infra/mysql/gapp-audit-context');
 const { ActiveAuditRepositoryPort } = require('../../application/gapp/active-audit/ports/active-audit-repository.port');
 const {
     sqlListActivesForAudit, sqlFindUnit, sqlFindDepartment, sqlFindActiveClass, sqlFindActiveType,
@@ -177,6 +178,8 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
 
     runLocked(auditId, fn) {
         return this._inTransaction(async conn => {
+            // A finalização pode corrigir o cadastro do ativo: o histórico aponta para a auditoria
+            await stampConnection(conn, { source: GAPP_CHANGE_SOURCE.AUDIT, refId: auditId });
             const [[locked]] = await conn.query(sqlLockAudit(), [auditId]);
             return fn(this._bindTransaction(conn, auditId, parseAudit(locked) ?? null));
         });
@@ -194,6 +197,7 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
             try { await conn.rollback(); } catch { /* conexão já perdida */ }
             throw toAppError(error);
         } finally {
+            await clearConnection(conn);
             conn.release();
         }
     }

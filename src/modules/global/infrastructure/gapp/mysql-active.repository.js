@@ -2,16 +2,21 @@
  * @fileoverview Adapter MySQL — implementa `ActiveRepositoryPort`.
  *
  * Traduz o SQLSTATE 45000 (erro de negócio sinalizado pela stored procedure
- * `sp_gapp_save_active_v2`) para `AppError(msg, 400)`.
+ * `sp_gapp_save_active_v3`) para `AppError(msg, 400)`.
+ *
+ * Ciclo de vida e condição (`asset_state`) não existem na procedure: são
+ * gravados logo depois dela, na mesma conexão carimbada (o histórico registra
+ * o autor). A procedure tem transação própria, então os dois não são atômicos.
  *
  * @module modules/global/infrastructure/gapp/mysql-active.repository
  */
 
 const { poolGlobal } = require('../../../../config/mysql');
 const { AppError } = require('../../../../errors/app.error');
+const { stampConnection, clearConnection } = require('../../../../infra/mysql/gapp-audit-context');
 const { ActiveRepositoryPort } = require('../../application/gapp/active/ports/active-repository.port');
 const {
-    sqlSaveActive, sqlSelectActiveIdOut, buildSaveActiveParams,
+    sqlSaveActive, sqlSelectActiveIdOut, buildSaveActiveParams, buildUpdateAssetState,
     sqlListActive, sqlCountActive, sqlGetActiveById,
     sqlGetVehicleByActiveId, sqlGetIsVehicleByActiveId,
     sqlGetSmartphoneById,
@@ -44,8 +49,12 @@ class MysqlActiveRepository extends ActiveRepositoryPort {
         let conn;
         try {
             conn = await poolGlobal.getConnection();
+            // Quem gravou vai para o histórico do ativo (triggers de gapp_active)
+            await stampConnection(conn);
             await conn.execute(sqlSaveActive(), buildSaveActiveParams(payload));
             const [[{ id, insurance_id }]] = await conn.query(sqlSelectActiveIdOut());
+            const stateUpdate = buildUpdateAssetState(id, payload.asset_state);
+            if (stateUpdate) await conn.query(stateUpdate.sql, stateUpdate.params);
             return insurance_id != null ? { id, insurance_id } : { id };
         } catch (error) {
             if (error instanceof AppError) throw error;
@@ -53,7 +62,10 @@ class MysqlActiveRepository extends ActiveRepositoryPort {
             const status = error.sqlState === '45000' ? 400 : 500;
             throw new AppError(error.sqlMessage || error.message, status);
         } finally {
-            if (conn) conn.release();
+            if (conn) {
+                await clearConnection(conn);
+                conn.release();
+            }
         }
     }
 

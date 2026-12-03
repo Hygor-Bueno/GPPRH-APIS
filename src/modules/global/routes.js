@@ -54,6 +54,7 @@ const gappExpensesController = require('./controllers/gapp-expenses.controller')
 const gappNfController = require('./controllers/gapp-nf.controller');
 const gappInfractionsController = require('./controllers/gapp-infractions.controller');
 const gappMovimentationController = require('./controllers/gapp-movimentation.controller');
+const gappActiveHistoryController = require('./controllers/gapp-active-history.controller');
 const gappStoreController = require('./controllers/gapp-store.controller');
 const gappSettingsController = require('./controllers/gapp-settings.controller');
 const gappOperatorController = require('./controllers/gapp-operator.controller');
@@ -76,6 +77,7 @@ const { canAll, canAny } = require('../../middlewares/permission.middleware');
 const { asyncHandler } = require('../../middlewares/async-handler.middleware');
 const { loginLimiter, loginIpLimiter, changePasswordLimiter } = require('../../middlewares/rate-limit.middleware');
 const { validate, validateSchema } = require('../../middlewares/validate.middleware');
+const { gappAuditActor, GAPP_CHANGE_SOURCE } = require('../../infra/mysql/gapp-audit-context');
 const { loginSchema, changePasswordSchema } = require('../../schemas/auth.schema');
 const {
     postCompensationSchema,
@@ -2048,6 +2050,8 @@ router.get('/bppp/departments/:departmentId/products',
  * veículo junto. Se vier `insurance`, cria o seguro na mesma transação.
  * `quantity` (2 a 50) grava vários ativos iguais — só ativo sem tipo e sem
  * identificadores; resposta `{ id, ids }` (+ `batch_warning` se parar no meio).
+ * `lifecycle_status` e `asset_condition` (opcionais, mesmos códigos da auditoria)
+ * são gravados logo depois da procedure; ausentes não mexem no valor atual.
  * @access Requer `GAPP_CREATE_ACTIVE`
  */
 router.post('/gapp/active',
@@ -2055,6 +2059,7 @@ router.post('/gapp/active',
     canAll(['GAPP_CREATE_ACTIVE']),
     validate(createActiveSchema),
     validateVehicleAndInsurancePayload,
+    gappAuditActor(GAPP_CHANGE_SOURCE.ASSET_FORM),
     asyncHandler(gappActiveController.createActive));
 
 /**
@@ -2068,6 +2073,7 @@ router.put('/gapp/active',
     canAll(['GAPP_UPDATE_ACTIVE']),
     validate(updateActiveSchema),
     validateVehicleAndInsurancePayload,
+    gappAuditActor(GAPP_CHANGE_SOURCE.ASSET_FORM),
     asyncHandler(gappActiveController.updateActive));
 
 // ─── GAPP — Seguro (standalone) ────────────────────────────────────────────────
@@ -2124,6 +2130,20 @@ router.get('/gapp/active/:id',
     canAll(['GAPP_VIEW_ACTIVE']),
     asyncHandler(gappActiveController.getActiveById));
 
+/**
+ * @route GET /gapp/active/:id/history
+ * @description Histórico completo do ativo (gapp_active_history, gravado por triggers):
+ * cadastro, movimentações, identificadores e termos, do mais novo para o mais antigo.
+ * Resposta `{ events, refs }`; `refs` traz os nomes dos ids citados (unidades, setores,
+ * motivos, classes). Em partes: `limit` (padrão 200, máx. 1000) e `before` (history_id —
+ * traz os eventos mais antigos que ele); `has_more` diz se há mais. Só ativo do grupo.
+ * @access Requer `GAPP_VIEW_ACTIVE`
+ */
+router.get('/gapp/active/:id/history',
+    authMiddleware,
+    canAll(['GAPP_VIEW_ACTIVE']),
+    asyncHandler(gappActiveHistoryController.list));
+
 // ─── GAPP — Identificadores do ativo (gapp_active_identifiers) ─────────────────
 // Patrimônio (PATRIMONIO) e número de série (SERIAL). Um identificador pertence a
 // um único ativo; cada ativo tem no máximo um principal. Só ativos do grupo do usuário.
@@ -2148,6 +2168,7 @@ router.post('/gapp/active/:id/identifiers',
     authMiddleware,
     canAll(['GAPP_UPDATE_ACTIVE']),
     validate(createActiveIdentifierSchema),
+    gappAuditActor(GAPP_CHANGE_SOURCE.IDENTIFIER),
     asyncHandler(gappActiveIdentifierController.createIdentifier));
 
 /**
@@ -2158,6 +2179,7 @@ router.post('/gapp/active/:id/identifiers',
 router.patch('/gapp/active/:id/identifiers/:identifierId/primary',
     authMiddleware,
     canAll(['GAPP_UPDATE_ACTIVE']),
+    gappAuditActor(GAPP_CHANGE_SOURCE.IDENTIFIER),
     asyncHandler(gappActiveIdentifierController.setPrimaryIdentifier));
 
 /**
@@ -2168,6 +2190,7 @@ router.patch('/gapp/active/:id/identifiers/:identifierId/primary',
 router.delete('/gapp/active/:id/identifiers/:identifierId',
     authMiddleware,
     canAll(['GAPP_UPDATE_ACTIVE']),
+    gappAuditActor(GAPP_CHANGE_SOURCE.IDENTIFIER),
     asyncHandler(gappActiveIdentifierController.deleteIdentifier));
 
 /**
@@ -2457,7 +2480,8 @@ router.put('/gapp/infractions/:id',
 
 /**
  * @route GET /gapp/movimentation
- * @description Lista todos os registros de movimentação 
+ * @description Movimentações de ativos de qualquer tipo, do grupo de trabalho do usuário
+ * (mais recentes primeiro, até 1000). Filtros: active_id_fk, internal, status_mov, reason_id_fk.
  * @access GAPP_VIEW_MOVIMENTATION
  */
 router.get('/gapp/movimentation',
@@ -2466,8 +2490,19 @@ router.get('/gapp/movimentation',
     asyncHandler(gappMovimentationController.list)
 );
 /**
+ * @route GET /gapp/movimentation/reasons
+ * @description Motivos de movimentação ativos (gapp_movement_reason), com o tipo
+ * (`applies_to`: INTERNAL | EXTERNAL) e o ciclo de vida sugerido.
+ * @access GAPP_VIEW_MOVIMENTATION
+ */
+router.get('/gapp/movimentation/reasons',
+    authMiddleware,
+    canAll(['GAPP_VIEW_MOVIMENTATION']),
+    asyncHandler(gappMovimentationController.listReasons)
+);
+/**
  * @route GET /gapp/movimentation/:id
- * @description Lista o registro de uma movimentação com base no id
+ * @description Uma movimentação do grupo de trabalho do usuário.
  * @access GAPP_VIEW_MOVIMENTATION
  */
 router.get('/gapp/movimentation/:id',
@@ -2477,23 +2512,31 @@ router.get('/gapp/movimentation/:id',
 );
 /**
  * @route POST /gapp/movimentation
- * @description Registra uma nova movimentação
+ * @description Registra a movimentação e atualiza o ativo na mesma transação.
+ * Body: { active_id_fk, internal (1|0), reason_id_fk, asset_condition, lifecycle_status?, notes?,
+ *   interna: unit_id_fk + dep_id_fk (setor = gapp_active.used_in);
+ *   externa: destiny, sale_value?, number_nf? }.
+ * Interna troca o local, o ciclo de vida e a condição; externa desabilita o ativo (DISCARDED).
  * @access GAPP_CREATE_MOVIMENTATION
  */
 router.post('/gapp/movimentation',
     authMiddleware,
     canAll(['GAPP_CREATE_MOVIMENTATION']),
+    gappAuditActor(GAPP_CHANGE_SOURCE.MOVEMENT),
     asyncHandler(gappMovimentationController.createMovimentation)
 );
 /**
- * @route PUT /gapp/movimentation/:id
- * @description Atualiza uma movimentação com base o id 
+ * @route PATCH /gapp/movimentation/:id/cancel
+ * @description Cancela a movimentação (não há edição). Body: { cancel_reason }.
+ * Desfaz o efeito no ativo se ela for a última e o ativo estiver como ela deixou;
+ * senão cancela sem mexer no ativo e devolve `cancel_warning`.
  * @access GAPP_UPDATE_MOVIMENTATION
  */
-router.put('/gapp/movimentation/:id',
+router.patch('/gapp/movimentation/:id/cancel',
     authMiddleware,
     canAll(['GAPP_UPDATE_MOVIMENTATION']),
-    asyncHandler(gappMovimentationController.updateMovimentation)
+    gappAuditActor(GAPP_CHANGE_SOURCE.MOVEMENT),
+    asyncHandler(gappMovimentationController.cancelMovimentation)
 );
 
 // ─── GAPP — Settins ───────────────────────────────────────────────────────────
@@ -2774,6 +2817,7 @@ router.post('/gapp/asset-term',
     canAll(['GAPP_CREATE_ASSET_TERM']),
     fileUpload.single('file'),
     validate(createAssetTermSchema),
+    gappAuditActor(GAPP_CHANGE_SOURCE.ASSET_TERM),
     asyncHandler(gappAssetTermController.createAssetTerm));
 
 /**
@@ -2787,6 +2831,7 @@ router.put('/gapp/asset-term/:id',
     canAll(['GAPP_UPDATE_ASSET_TERM']),
     fileUpload.single('file'),
     validate(updateAssetTermSchema),
+    gappAuditActor(GAPP_CHANGE_SOURCE.ASSET_TERM),
     asyncHandler(gappAssetTermController.updateAssetTerm));
 
 /**
@@ -2797,6 +2842,7 @@ router.put('/gapp/asset-term/:id',
 router.delete('/gapp/asset-term/:id',
     authMiddleware,
     canAll(['GAPP_DELETE_ASSET_TERM']),
+    gappAuditActor(GAPP_CHANGE_SOURCE.ASSET_TERM),
     asyncHandler(gappAssetTermController.deleteAssetTerm));
 
 /**
@@ -2809,6 +2855,7 @@ router.patch('/gapp/asset-term/:id/status',
     authMiddleware,
     canAll(['GAPP_UPDATE_ASSET_TERM']),
     validate(assetTermStatusSchema),
+    gappAuditActor(GAPP_CHANGE_SOURCE.ASSET_TERM),
     asyncHandler(gappAssetTermController.setAssetTermStatus));
 
 // ─── GAPP — Moldes de termo de ativo ──────────────────────────────────────────
@@ -3038,6 +3085,7 @@ router.patch('/gapp/active-audit/:id/finish',
     authMiddleware,
     canAll(['GAPP_FINISH_ACTIVE_AUDIT']),
     validate(finishActiveAuditSchema),
+    gappAuditActor(GAPP_CHANGE_SOURCE.AUDIT),
     asyncHandler(gappActiveAuditController.finishAudit));
 
 /**
