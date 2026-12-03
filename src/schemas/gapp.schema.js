@@ -31,7 +31,8 @@ const activeFieldsSchema = {
     id_active_class_fk: { type: 'number' },
 };
 
-const createActiveSchema = { ...activeFieldsSchema };
+// `quantity` (1 a 50): vários ativos iguais de uma vez — só ativo sem tipo (regras no use-case)
+const createActiveSchema = { ...activeFieldsSchema, quantity: { type: 'number', min: 1, max: 50 } };
 
 // Identificador do ativo (gapp_active_identifiers). Valores aceitos e espaços
 // nas pontas são conferidos no use-case.

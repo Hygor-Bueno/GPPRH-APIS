@@ -2046,6 +2046,8 @@ router.get('/bppp/departments/:departmentId/products',
  * @route POST /gapp/active
  * @description Cria um ativo. Se `is_vehicle=1`, exige `vehicle` e cria o
  * veículo junto. Se vier `insurance`, cria o seguro na mesma transação.
+ * `quantity` (2 a 50) grava vários ativos iguais — só ativo sem tipo e sem
+ * identificadores; resposta `{ id, ids }` (+ `batch_warning` se parar no meio).
  * @access Requer `GAPP_CREATE_ACTIVE`
  */
 router.post('/gapp/active',

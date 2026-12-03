@@ -14,6 +14,11 @@ function makeFakeRepository(overrides = {}) {
     repo.list = jest.fn().mockResolvedValue({ items: [], total: 0, page: 1, limit: 20 });
     repo.findById = jest.fn().mockResolvedValue({ active_id: 100, is_vehicle: 0 });
     repo.findVehicleByActiveId = jest.fn().mockResolvedValue({ vehicle_id: 200 });
+    // Tipo da classe: 1 = genérico (5 = smartphone, 11 = cartão SIM)
+    repo.findTypeActiveById = jest.fn().mockResolvedValue({ active_type_id: 1 });
+    repo.findSmartphoneByActiveId = jest.fn().mockResolvedValue({ smartphone_id: 300, sim_biding_id_fk: null });
+    repo.findSimByActiveId = jest.fn().mockResolvedValue({ sim_id: 400 });
+    repo.findNumbersById = jest.fn().mockResolvedValue([]);
     return Object.assign(repo, overrides);
 }
 
@@ -48,7 +53,8 @@ describe('GappActiveUseCases', () => {
                 repository, userRepository: makeFakeUserRepository(), insuranceRepository: makeFakeInsuranceRepository()
             });
 
-            await useCases.save({ brand: 'X', user_id_fk: 999, work_group_fk: 999 }, CURRENT_USER);
+            // Cadastro exige ativo habilitado (status_active)
+            await useCases.save({ brand: 'X', status_active: 1, user_id_fk: 999, work_group_fk: 999 }, CURRENT_USER);
 
             expect(repository.saveActive).toHaveBeenCalledWith(
                 expect.objectContaining({ user_id_fk: GAPP_USER.user_id, work_group_fk: GAPP_USER.work_group_fk })
@@ -61,7 +67,7 @@ describe('GappActiveUseCases', () => {
                 repository, userRepository: makeFakeUserRepository(), insuranceRepository: makeFakeInsuranceRepository()
             });
 
-            await useCases.save({ active_id: 100 }, CURRENT_USER);
+            await useCases.save({ active_id: 100, status_active: 1 }, CURRENT_USER);
 
             expect(repository.saveActive).toHaveBeenCalledWith(expect.objectContaining({ is_vehicle: 1 }));
         });
@@ -99,7 +105,7 @@ describe('GappActiveUseCases', () => {
             await expect(useCases.getById(1, CURRENT_USER)).rejects.toThrow(AppError);
         });
 
-        it('should attach vehicle and insurance only when is_vehicle === 1', async () => {
+        it('should attach vehicle when is_vehicle === 1 and the active insurance by active_id', async () => {
             const repository = makeFakeRepository({ findById: jest.fn().mockResolvedValue({ active_id: 1, is_vehicle: 1 }) });
             const insuranceRepository = makeFakeInsuranceRepository();
             const useCases = new GappActiveUseCases({ repository, userRepository: makeFakeUserRepository(), insuranceRepository });
@@ -107,11 +113,11 @@ describe('GappActiveUseCases', () => {
             const result = await useCases.getById(1, CURRENT_USER);
 
             expect(result.vehicle).toEqual({ vehicle_id: 200 });
-            expect(insuranceRepository.findActiveInsuranceByActiveId).toHaveBeenCalledWith(200);
+            expect(insuranceRepository.findActiveInsuranceByActiveId).toHaveBeenCalledWith(1);
             expect(result.insurance).toEqual({ id_insurance: 1 });
         });
 
-        it('should not attach vehicle/insurance when is_vehicle !== 1', async () => {
+        it('should not attach vehicle when is_vehicle !== 1', async () => {
             const repository = makeFakeRepository({ findById: jest.fn().mockResolvedValue({ active_id: 1, is_vehicle: 0 }) });
             const useCases = new GappActiveUseCases({
                 repository, userRepository: makeFakeUserRepository(), insuranceRepository: makeFakeInsuranceRepository()
@@ -121,6 +127,20 @@ describe('GappActiveUseCases', () => {
 
             expect(result.vehicle).toBeUndefined();
             expect(repository.findVehicleByActiveId).not.toHaveBeenCalled();
+            expect(repository.findSmartphoneByActiveId).not.toHaveBeenCalled();
+            expect(repository.findSimByActiveId).not.toHaveBeenCalled();
+        });
+
+        it('should attach smartphone (class type 5) and SIM (class type 11)', async () => {
+            const smartphone = makeFakeRepository({ findTypeActiveById: jest.fn().mockResolvedValue({ active_type_id: 5 }) });
+            const sim = makeFakeRepository({ findTypeActiveById: jest.fn().mockResolvedValue({ active_type_id: 11 }) });
+            const deps = { userRepository: makeFakeUserRepository(), insuranceRepository: makeFakeInsuranceRepository() };
+
+            const phone = await new GappActiveUseCases({ repository: smartphone, ...deps }).getById(1, CURRENT_USER);
+            const card = await new GappActiveUseCases({ repository: sim, ...deps }).getById(1, CURRENT_USER);
+
+            expect(phone.smartphone).toEqual({ smartphone_id: 300, sim_biding_id_fk: null, numbers: null });
+            expect(card.sim).toEqual({ sim_id: 400 });
         });
     });
 });
