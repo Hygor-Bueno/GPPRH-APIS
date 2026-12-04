@@ -12,11 +12,18 @@
  *   termo apontando para arquivo removido.
  * - O `FileService` deduplica por hash: o mesmo arquivo pode estar em mais de um
  *   termo. Só é liberado quando nenhum outro termo o referencia.
+ * - Vínculo sem termo ("Aguardando termo"): linha sem documento. Termo novo de
+ *   quem está pendente no ativo anexa na linha dele, sem duplicar o vínculo.
+ *   Pendente não se inativa: remove-se (DELETE). Regras em `asset-link.rules`.
  *
  * @module modules/global/application/gapp/asset-term/gapp-asset-term.use-cases
  */
 
 const { AppError } = require('../../../../../errors/app.error');
+const {
+    normalizeAssignee, normalizeAssigneeList, isPending,
+    assertNotLinked, assertStatusChangeAllowed, pendingRow,
+} = require('../../../domain/gapp/asset-term/asset-link.rules');
 
 /** `status_term`: 1 = termo ativo (colaborador vinculado ao ativo agora), 0 = inativo. */
 const STATUS_ACTIVE = 1;
@@ -46,6 +53,9 @@ class GappAssetTermUseCases {
         await this._assertActiveExists(data.active_id_fk);
 
         const stored = await this.storage.save(file, userId);
+        const attachedId = await this._attachToPending(data, stored);
+        if (attachedId) return this.getAssetTermById(attachedId);
+
         const { insertId } = await this.repository.insert({
             reponsible_name: data.reponsible_name,
             reponsible_registration: data.reponsible_registration ?? null,
@@ -78,9 +88,36 @@ class GappAssetTermUseCases {
         return this.getAssetTermById(current.asset_term_id);
     }
 
+    /**
+     * Vincula o colaborador ao ativo sem termo ("Aguardando termo"). Com o ativo
+     * travado, recusa quem já tem vínculo ativo nele (pendente ou com termo).
+     * @throws {AppError} 400 dados inválidos · 404 ativo · 409 GAPP_TERM_ALREADY_LINKED
+     */
+    async linkWithoutTerm(data, userId) {
+        const assignee = normalizeAssignee(data);
+        const activeId = Number(data.active_id_fk);
+        const insertId = await this.repository.runLocked(activeId, async tx => {
+            assertNotLinked(await tx.findActiveLinks(assignee.registration), assignee);
+            return (await tx.insert(pendingRow(activeId, assignee, userId))).insertId;
+        });
+        if (insertId == null) throw new AppError('Ativo não encontrado.', 404);
+        return this.getAssetTermById(insertId);
+    }
+
+    /** Rascunho do ativo novo (`assignees`): valida antes de gravar o ativo. */
+    prepareAssignees(list) {
+        return normalizeAssigneeList(list);
+    }
+
+    /** Grava o rascunho já validado no ativo recém-criado, todos aguardando termo. */
+    async addAssigneesToNewAsset(activeId, assignees, userId) {
+        for (const assignee of assignees) await this.repository.insert(pendingRow(activeId, assignee, userId));
+    }
+
     /** Vincula (1) ou desvincula (0) o colaborador de um termo; os demais termos do ativo não mudam. */
     async setTermStatus(id, status) {
         const term = await this.getAssetTermById(id);
+        assertStatusChangeAllowed(term, status);
         const next = Number(status) === STATUS_ACTIVE ? STATUS_ACTIVE : 0;
         if (Number(term.status_term) !== next) await this.repository.setStatus(term.asset_term_id, next);
         return this.getAssetTermById(term.asset_term_id);
@@ -90,6 +127,22 @@ class GappAssetTermUseCases {
         const current = await this.getAssetTermById(id);
         await this.repository.delete(current.asset_term_id);
         await this._releaseFile(current.file_id_fk, current.asset_term_id, userId);
+    }
+
+    /**
+     * Termo novo de quem está aguardando termo no ativo: o documento entra na
+     * linha pendente. Sem matrícula (migração do legado) não há como casar.
+     * @returns {Promise<number|null>} id do termo atribuído, ou null para inserir
+     * @private
+     */
+    async _attachToPending(data, stored) {
+        const registration = String(data.reponsible_registration ?? '').trim();
+        if (!registration) return null;
+        const links = await this.repository.findActiveLinks(Number(data.active_id_fk), registration);
+        const pending = links.find(isPending);
+        if (!pending) return null;
+        const { updated } = await this.repository.attachFile(pending.asset_term_id, stored.fileId, stored.fileName);
+        return updated ? pending.asset_term_id : null;
     }
 
     /** @private */

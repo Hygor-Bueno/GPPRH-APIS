@@ -20,6 +20,7 @@ const ASSET_TYPE_SQL = `
 const ASSET_TERM_COLUMNS = `
     t.asset_term_id, t.reponsible_registration, t.reponsible_name, t.status_term, t.created_by, 
     t.active_id_fk, t.file_id_fk, t.file_name, t.created_at, t.updated_at,
+    (t.file_id_fk IS NULL) AS awaiting_term,
     a.brand, a.model, ac.desc_active_class,
     ${ASSET_TYPE_SQL} AS asset_type,
     v.license_plates, sp.imei_1, sm.number AS sim_number, sm.serial_number AS sim_serial_number
@@ -73,8 +74,12 @@ const ASSET_DATA_FILTER_CLAUSES = {
     serial_number: { clause: '(sp.serial_number LIKE ? OR sm.serial_number LIKE ?)', params: value => [like(value), like(value)] },
 };
 
+/**
+ * Vínculo sem termo (pendente) só aparece quando pedido (`include_pending=1`,
+ * seção do ativo); a listagem geral de termos fica só com quem tem documento.
+ */
 function buildAssetTermFilters(filters = {}) {
-    const conditions = [];
+    const conditions = Number(filters.include_pending) === 1 ? [] : ['t.file_id_fk IS NOT NULL'];
     const params = [];
 
     for (const [key, clause] of Object.entries(ASSET_TERM_FILTER_CLAUSES)) {
@@ -104,7 +109,7 @@ function sqlListAssetTerms(filters = {}) {
         SELECT ${ASSET_TERM_COLUMNS}
         ${ASSET_TERM_FROM}
         ${where}
-        ORDER BY t.created_at DESC, t.asset_term_id DESC
+        ORDER BY t.created_at DESC, t.asset_term_id DESC, t.status_term DESC
         LIMIT ? OFFSET ?
     `;
     return { sql, params: [...params, limit, offset] };
@@ -121,6 +126,33 @@ function sqlGetAssetTermById() {
         ${ASSET_TERM_FROM}
         WHERE t.asset_term_id = ?
     `;
+}
+
+// ─── Vínculo sem termo ─────────────────────────────────────────────
+
+/** Trava o ativo: dois vínculos do mesmo colaborador não passam juntos. Params: [active_id]. */
+function sqlLockActive() {
+    return 'SELECT active_id FROM global.gapp_active WHERE active_id = ? FOR UPDATE';
+}
+
+/**
+ * Vínculos ativos do colaborador no ativo, o pendente primeiro.
+ * Params: [active_id, reponsible_registration].
+ */
+function sqlFindActiveLinks() {
+    return `SELECT asset_term_id, file_id_fk, reponsible_name
+              FROM global.gapp_asset_term
+             WHERE active_id_fk = ? AND reponsible_registration = ? AND status_term = 1
+             ORDER BY (file_id_fk IS NULL) DESC, asset_term_id DESC`;
+}
+
+/**
+ * Anexa o documento ao vínculo pendente. Só pega a linha que AINDA está sem
+ * documento — corrida com outra atribuição dá 0 linhas, e quem chamou decide.
+ * Params: [file_id_fk, file_name, asset_term_id].
+ */
+function sqlAttachTermFile() {
+    return 'UPDATE global.gapp_asset_term SET file_id_fk = ?, file_name = ? WHERE asset_term_id = ? AND file_id_fk IS NULL';
 }
 
 function sqlCheckActiveExists() {
@@ -190,4 +222,5 @@ module.exports = {
     sqlInsertAssetTerm, buildInsertAssetTermParams,
     sqlUpdateAssetTerm, buildUpdateAssetTermParams,
     sqlDeleteAssetTerm, sqlSetAssetTermStatus,
+    sqlLockActive, sqlFindActiveLinks, sqlAttachTermFile,
 };

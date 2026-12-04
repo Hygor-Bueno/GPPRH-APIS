@@ -4,6 +4,9 @@ const { MysqlGappUserRepository } = require('../infrastructure/gapp/mysql-gapp-u
 const { MysqlGappInsuranceRepository } = require('../infrastructure/gapp/mysql-gapp-insurance.repository');
 const { GappActiveIdentifierUseCases } = require('../application/gapp/active-identifier/gapp-active-identifier.use-cases');
 const { MysqlActiveIdentifierRepository } = require('../infrastructure/gapp/mysql-active-identifier.repository');
+const { GappAssetTermUseCases } = require('../application/gapp/asset-term/gapp-asset-term.use-cases');
+const { MysqlAssetTermRepository } = require('../infrastructure/gapp/mysql-asset-term.repository');
+const { GappAssetTermStorage } = require('../infrastructure/gapp/gapp-asset-term.storage');
 const { respond } = require('../../../utils/respond');
 
 const useCases = new GappActiveUseCases({
@@ -14,9 +17,13 @@ const useCases = new GappActiveUseCases({
         repository: new MysqlActiveIdentifierRepository(),
         userRepository: new MysqlGappUserRepository(),
     }),
+    termUseCases: new GappAssetTermUseCases({
+        repository: new MysqlAssetTermRepository(),
+        storage: new GappAssetTermStorage(),
+    }),
 });
 
-// 🔹 CREATE ACTIVE (+ vehicle + seguro, atômico; `identifiers` opcionais gravados logo após)
+// 🔹 CREATE ACTIVE (+ vehicle + seguro, atômico; `identifiers` e `assignees` opcionais gravados logo após)
 async function createActive(req, res) {
   const result = await useCases.save(req.body, req.user);
   return respond.created(res, result);

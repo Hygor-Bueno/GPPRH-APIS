@@ -115,6 +115,7 @@ const {
     updateOperatorSchema,
     createAssetTermSchema,
     updateAssetTermSchema,
+    linkAssetTermSchema,
     listAssetTermQuerySchema,
     createAssetTermTemplateSchema,
     updateAssetTermTemplateSchema,
@@ -2050,6 +2051,8 @@ router.get('/bppp/departments/:departmentId/products',
  * veículo junto. Se vier `insurance`, cria o seguro na mesma transação.
  * `quantity` (2 a 50) grava vários ativos iguais — só ativo sem tipo e sem
  * identificadores; resposta `{ id, ids }` (+ `batch_warning` se parar no meio).
+ * `assignees` (opcional, só no cadastro): `[{ name, registration }]` — colaboradores
+ * vinculados sem termo, gravados logo após o ativo (`assignees_warning` se falhar).
  * `lifecycle_status` e `asset_condition` (opcionais, mesmos códigos da auditoria)
  * são gravados logo depois da procedure; ausentes não mexem no valor atual.
  * @access Requer `GAPP_CREATE_ACTIVE`
@@ -2793,6 +2796,9 @@ router.put('/gapp/maintenance-process-logs/:id',
  * @description Lista/filtra termos de ativo, com paginação.
  * Filtros: asset_term_id, reponsible_name (parcial), active_id_fk,
  * date_start/date_end (AAAA-MM-DD, sobre created_at), page, limit.
+ * Vínculos sem termo ("Aguardando termo", sem documento) só vêm com
+ * `include_pending=1` — a seção do ativo pede; a listagem geral não.
+ * Cada linha traz `awaiting_term` (1 = sem documento).
  * @access Requer `GAPP_VIEW_ASSET_TERM`
  */
 router.get('/gapp/asset-term',
@@ -2814,7 +2820,8 @@ router.get('/gapp/asset-term/:id',
 /**
  * @route POST /gapp/asset-term
  * @description Cria um termo (multipart/form-data). Campos: `file` (obrigatório),
- * `reponsible_name`, `active_id_fk`.
+ * `reponsible_name`, `active_id_fk`. Se o colaborador está aguardando termo no
+ * ativo, o documento é anexado ao vínculo dele (não cria outra linha).
  * @access Requer `GAPP_CREATE_ASSET_TERM`
  */
 router.post('/gapp/asset-term',
@@ -2826,9 +2833,26 @@ router.post('/gapp/asset-term',
     asyncHandler(gappAssetTermController.createAssetTerm));
 
 /**
+ * @route POST /gapp/asset-term/link
+ * @description Vincula o colaborador ao ativo SEM termo ("Aguardando termo"):
+ * linha de gapp_asset_term sem documento. Body JSON: `active_id_fk`,
+ * `reponsible_name`, `reponsible_registration`. 409 `GAPP_TERM_ALREADY_LINKED`
+ * se ele já tem vínculo ativo no ativo. Atribuir o termo depois = `PUT /:id`
+ * com `file`; remover o vínculo = `DELETE /:id`.
+ * @access Requer `GAPP_CREATE_ASSET_TERM`
+ */
+router.post('/gapp/asset-term/link',
+    authMiddleware,
+    canAll(['GAPP_CREATE_ASSET_TERM']),
+    validate(linkAssetTermSchema),
+    gappAuditActor(GAPP_CHANGE_SOURCE.ASSET_TERM),
+    asyncHandler(gappAssetTermController.linkWithoutTerm));
+
+/**
  * @route PUT /gapp/asset-term/:id
  * @description Atualiza um termo (multipart/form-data). Todos os campos opcionais;
- * enviar `file` substitui o arquivo e libera o anterior.
+ * enviar `file` substitui o arquivo e libera o anterior. Num vínculo aguardando
+ * termo, enviar `file` é "atribuir o termo".
  * @access Requer `GAPP_UPDATE_ASSET_TERM`
  */
 router.put('/gapp/asset-term/:id',
@@ -2854,6 +2878,7 @@ router.delete('/gapp/asset-term/:id',
  * @route PATCH /gapp/asset-term/:id/status
  * @description Vincula (`status_term: 1`) ou desvincula (`0`) o colaborador deste
  * termo. Os outros termos do ativo não mudam: o ativo pode ter vários vinculados.
+ * Vínculo aguardando termo não se inativa (409 `GAPP_TERM_PENDING_UNLINK`): remova-o.
  * @access Requer `GAPP_UPDATE_ASSET_TERM`
  */
 router.patch('/gapp/asset-term/:id/status',

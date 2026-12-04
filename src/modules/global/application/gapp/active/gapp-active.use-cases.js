@@ -19,32 +19,55 @@ class GappActiveUseCases {
      * @param {import('../ports/gapp-insurance-repository.port').GappInsuranceRepositoryPort} deps.insuranceRepository
      * @param {import('../active-identifier/gapp-active-identifier.use-cases').GappActiveIdentifierUseCases} [deps.identifierUseCases]
      *        identificadores enviados junto com o cadastro do ativo novo (`identifiers`)
+     * @param {import('../asset-term/gapp-asset-term.use-cases').GappAssetTermUseCases} [deps.termUseCases]
+     *        colaboradores vinculados sem termo no cadastro do ativo novo (`assignees`)
      */
-    constructor({ repository, userRepository, insuranceRepository, identifierUseCases }) {
+    constructor({ repository, userRepository, insuranceRepository, identifierUseCases, termUseCases }) {
         this.repository = repository;
         this.userRepository = userRepository;
         this.insuranceRepository = insuranceRepository;
         this.identifierUseCases = identifierUseCases;
+        this.termUseCases = termUseCases;
     }
 
     /**
-     * Grava o ativo. No cadastro (sem `active_id`), os `identifiers` do body são
-     * validados ANTES e gravados DEPOIS (precisam do id). Se a gravação deles
-     * falhar com o ativo já criado, o cadastro não é desfeito: volta 201 com
-     * `identifiers_warning`, para a tela não reenviar e duplicar o ativo.
+     * Grava o ativo. No cadastro (sem `active_id`), os `identifiers` e os
+     * `assignees` (colaboradores vinculados sem termo) do body são validados
+     * ANTES e gravados DEPOIS (precisam do id). Se a gravação deles falhar com o
+     * ativo já criado, o cadastro não é desfeito: volta 201 com
+     * `identifiers_warning` / `assignees_warning`, para a tela não reenviar e
+     * duplicar o ativo. No PUT, as duas listas são ignoradas.
      */
-    async _persist(payload, data) {
-        const isNew = !data.active_id && this.identifierUseCases;
-        const identifiers = isNew ? await this.identifierUseCases.prepareForNewAsset(data.identifiers) : [];
-        const { identifiers: _ignored, ...activePayload } = payload;
+    async _persist(payload, data, userId) {
+        const isNew = !data.active_id;
+        const identifiers = isNew && this.identifierUseCases ? await this.identifierUseCases.prepareForNewAsset(data.identifiers) : [];
+        const assignees = isNew && this.termUseCases ? this.termUseCases.prepareAssignees(data.assignees) : [];
+        const { identifiers: _identifiers, assignees: _assignees, ...activePayload } = payload;
         const saved = await this.repository.saveActive(activePayload);
-        if (!identifiers.length) return saved;
+        return {
+            ...saved,
+            ...await this._afterCreate(saved.id, 'identifiers', identifiers, () => this.identifierUseCases.addToNewAsset(saved.id, identifiers)),
+            ...await this._afterCreate(saved.id, 'assignees', assignees, () => this.termUseCases.addAssigneesToNewAsset(saved.id, assignees, userId)),
+        };
+    }
+
+    /**
+     * Grava uma lista dependente do ativo recém-criado; falha vira aviso.
+     * @returns {Promise<object>} `{}` ou `{ <kind>_warning }`
+     * @private
+     */
+    async _afterCreate(activeId, kind, items, write) {
+        if (!items.length) return {};
         try {
-            await this.identifierUseCases.addToNewAsset(saved.id, identifiers);
-            return saved;
+            await write();
+            return {};
         } catch (error) {
             const reason = error?.message || 'erro ao gravar';
-            return { ...saved, identifiers_warning: `Ativo #${saved.id} registrado, mas os identificadores não foram gravados (${reason}). Cadastre-os editando o ativo.` };
+            const what = kind === 'identifiers'
+                ? 'os identificadores não foram gravados'
+                : 'os colaboradores vinculados não foram gravados';
+            const fix = kind === 'identifiers' ? 'Cadastre-os editando o ativo.' : 'Vincule-os editando o ativo.';
+            return { [`${kind}_warning`]: `Ativo #${activeId} registrado, mas ${what} (${reason}). ${fix}` };
         }
     }
 
@@ -56,7 +79,7 @@ class GappActiveUseCases {
      * Falha no primeiro = erro normal, nada gravado.
      */
     async _persistMany(payload, quantity) {
-        const { quantity: _quantity, identifiers: _identifiers, ...activePayload } = payload;
+        const { quantity: _quantity, identifiers: _identifiers, assignees: _assignees, ...activePayload } = payload;
         const ids = [];
         for (let index = 0; index < quantity; index += 1) {
             try {
@@ -118,7 +141,7 @@ class GappActiveUseCases {
         const quantity = batchQuantity(data);
         if (quantity > 1) return this._persistMany(payload, quantity);
         const { quantity: _quantity, ...single } = payload;
-        return this._persist(single, data);
+        return this._persist(single, data, currentUser?.id);
     }
 
     /**

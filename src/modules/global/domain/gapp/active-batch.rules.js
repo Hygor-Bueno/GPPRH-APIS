@@ -4,7 +4,8 @@
  * `quantity` > 1 no POST grava N ativos iguais. Só para ativo genérico: veículo,
  * smartphone, SIM e seguro têm dados que são de um ativo só (placa, IMEI,
  * linha, apólice), e os identificadores (patrimônio/série) também — por isso o
- * lote recusa todos eles.
+ * lote recusa todos eles. Colaborador vinculado sem termo (`assignees`) também
+ * é recusado: cada ativo do lote seria entregue a alguém diferente.
  *
  * @module modules/global/domain/gapp/active-batch.rules
  */
@@ -36,6 +37,9 @@ function batchError(data) {
     }
     if (Array.isArray(data.identifiers) && data.identifiers.length) {
         return 'Vários ativos de uma vez não aceitam identificadores: cada ativo tem o seu. Cadastre-os depois, em cada ativo.';
+    }
+    if (Array.isArray(data.assignees) && data.assignees.length) {
+        return 'Vários ativos de uma vez não aceitam colaboradores vinculados. Vincule depois, em cada ativo.';
     }
     return null;
 }

@@ -32,6 +32,18 @@ class AssetTermRepositoryPort {
 
     /** Vincula (1) ou desvincula (0) o colaborador de um termo. @returns {Promise<{ updated: number }>} */
     async setStatus(id, status) { throw new Error('AssetTermRepositoryPort.setStatus não implementado'); }
+
+    /** Vínculos ativos do colaborador no ativo, o pendente primeiro. @returns {Promise<object[]>} */
+    async findActiveLinks(activeId, registration) { throw new Error('AssetTermRepositoryPort.findActiveLinks não implementado'); }
+
+    /** Anexa o documento ao vínculo pendente (só se ainda estiver sem). @returns {Promise<{ updated: number }>} */
+    async attachFile(id, fileId, fileName) { throw new Error('AssetTermRepositoryPort.attachFile não implementado'); }
+
+    /**
+     * Transação com o ativo travado. `work(tx)` recebe `findActiveLinks(registration)`
+     * e `insert(fields)`. @returns {Promise<*>} retorno de `work`, ou `null` sem ativo
+     */
+    async runLocked(activeId, work) { throw new Error('AssetTermRepositoryPort.runLocked não implementado'); }
 }
 
 class AssetTermStoragePort {

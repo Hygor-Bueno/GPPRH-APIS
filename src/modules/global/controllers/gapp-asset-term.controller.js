@@ -11,6 +11,7 @@ const useCases = new GappAssetTermUseCases({
 /**
  * GET /gapp/asset-term
  * Query: ?asset_term_id=X&reponsible_name=X&active_id_fk=X&date_start=AAAA-MM-DD&date_end=AAAA-MM-DD&page=1&limit=20 (todos opcionais)
+ * Vínculos sem termo só vêm com `include_pending=1` (seção do ativo).
  */
 async function listAssetTerms(req, res) {
     const result = await useCases.listAssetTerms(req.query);
@@ -29,10 +30,22 @@ async function getAssetTermById(req, res) {
  * POST /gapp/asset-term (multipart/form-data)
  * Campos: file (obrigatório), reponsible_name, reponsible_registration, active_id_fk.
  * O termo nasce vinculado (status_term = 1); os outros termos do ativo não mudam.
+ * Se o colaborador está aguardando termo no ativo, o documento entra na linha dele.
  * `created_by`, `file_id_fk` e `file_name` saem do usuário autenticado e do upload.
  */
 async function createAssetTerm(req, res) {
     const result = await useCases.createAssetTerm(req.body ?? {}, req.file, req.user.id);
+    return respond.created(res, result);
+}
+
+/**
+ * POST /gapp/asset-term/link (JSON)
+ * Body: { active_id_fk, reponsible_name, reponsible_registration }.
+ * Vincula o colaborador ao ativo sem termo ("Aguardando termo"); 409 se ele já
+ * tem vínculo ativo no ativo.
+ */
+async function linkWithoutTerm(req, res) {
+    const result = await useCases.linkWithoutTerm(req.body ?? {}, req.user.id);
     return respond.created(res, result);
 }
 
@@ -63,4 +76,4 @@ async function deleteAssetTerm(req, res) {
     return respond.message(res, 'Termo excluído com sucesso');
 }
 
-module.exports = { listAssetTerms, getAssetTermById, createAssetTerm, updateAssetTerm, setAssetTermStatus, deleteAssetTerm };
+module.exports = { listAssetTerms, getAssetTermById, createAssetTerm, linkWithoutTerm, updateAssetTerm, setAssetTermStatus, deleteAssetTerm };

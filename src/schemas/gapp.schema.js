@@ -418,6 +418,9 @@ const createAssetTermSchema = {
 
 const updateAssetTermSchema = { ...assetTermFieldsSchema };
 
+/** Vínculo sem termo ("Aguardando termo"): JSON, sem arquivo. Matrícula decide o vínculo. */
+const linkAssetTermSchema = { ...createAssetTermSchema };
+
 /** Vincular (1) ou desvincular (0) o colaborador de um termo. */
 const assetTermStatusSchema = {
     status_term: { type: 'number', enum: [0, 1], required: true },
@@ -425,6 +428,7 @@ const assetTermStatusSchema = {
 
 const listAssetTermQuerySchema = {
     status_term:     { type: 'number', enum: [0, 1] },
+    include_pending: { type: 'number', enum: [0, 1] },
     asset_term_id:           { type: 'number' },
     reponsible_name:         { type: 'string', maxLength: 100 },
     reponsible_registration: { type: 'string', maxLength: 7 },
@@ -572,6 +576,7 @@ module.exports = {
     updateSimSchema,
     createAssetTermSchema,
     updateAssetTermSchema,
+    linkAssetTermSchema,
     assetTermStatusSchema,
     listAssetTermQuerySchema,
     createAssetTermTemplateSchema,

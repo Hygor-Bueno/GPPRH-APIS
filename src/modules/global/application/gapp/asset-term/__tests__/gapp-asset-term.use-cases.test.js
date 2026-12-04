@@ -16,6 +16,8 @@ function makeDeps(overrides = {}) {
         update: jest.fn().mockResolvedValue({ updated: 1 }),
         delete: jest.fn().mockResolvedValue({ deleted: 1 }),
         setStatus: jest.fn().mockResolvedValue({ updated: 1 }),
+        findActiveLinks: jest.fn().mockResolvedValue([]),
+        attachFile: jest.fn().mockResolvedValue({ updated: 1 }),
         ...overrides.repository,
     };
     const storage = {
