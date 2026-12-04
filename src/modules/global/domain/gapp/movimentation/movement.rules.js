@@ -6,6 +6,9 @@
  * - Externa: o ativo sai da empresa — `status_active = 0`, ciclo DISCARDED.
  * - Movimentação não se edita: cancela. O cancelamento desfaz o efeito no ativo
  *   só se ela ainda for a última e o ativo estiver como ela deixou.
+ * - O motivo amarra o ciclo de vida (v2.1): `default_lifecycle` é o destino,
+ *   fixo; `allowed_from` são as origens aceitas. Ativo com ciclo de vida não
+ *   informado (NULL) passa em qualquer motivo.
  *
  * Códigos de ciclo de vida e condição: os mesmos da auditoria.
  *
@@ -16,6 +19,21 @@ const { AppError } = require('../../../../../errors/app.error');
 const { LIFECYCLE_STATUSES, ASSET_CONDITIONS } = require('../active-audit/active-audit.rules');
 
 const EXTERNAL_LIFECYCLE = 'DISCARDED';
+
+/** Textos das mensagens de recusa — os mesmos rótulos da tela. */
+const LIFECYCLE_LABEL = Object.freeze({
+    IN_USE: 'Em uso', IN_STOCK: 'Em estoque', IN_MAINTENANCE: 'Em manutenção', DISCARDED: 'Descartado',
+});
+const label = code => LIFECYCLE_LABEL[code] ?? code;
+
+/** `allowed_from` vem do MySQL como SET ('IN_USE,IN_STOCK'); aqui vira lista. */
+function parseAllowedFrom(value) {
+    if (Array.isArray(value)) return value;
+    return String(value ?? '').split(',').map(item => item.trim()).filter(Boolean);
+}
+
+/** Motivo como a API devolve: origens em lista, para o front filtrar. */
+const toReasonView = reason => ({ ...reason, allowed_from: parseAllowedFrom(reason.allowed_from) });
 
 function invalid(message) {
     return new AppError(message, 400, { code: 'GAPP_MOVEMENT_INVALID' });
@@ -69,14 +87,39 @@ function normalizeMovement(data = {}) {
     };
 }
 
-/** Motivo existe, está ativo e é do mesmo tipo; completa o ciclo de vida. */
+/**
+ * Motivo existe, está ativo e é do mesmo tipo. O ciclo de vida de destino é o
+ * do motivo: se o corpo trouxer outro, recusa (não corrige calado).
+ */
 function applyReason(movement, reason) {
     if (!reason || !reason.is_active) throw invalid('Motivo de movimentação inválido ou inativo.');
     const expected = movement.internal ? 'INTERNAL' : 'EXTERNAL';
     if (reason.applies_to !== expected) throw invalid(`O motivo "${reason.description}" não é de movimentação ${movement.internal ? 'interna' : 'externa'}.`);
-    const lifecycle = movement.internal ? (movement.lifecycle_status ?? reason.default_lifecycle) : EXTERNAL_LIFECYCLE;
-    if (!lifecycle) throw invalid("Informe o ciclo de vida ('lifecycle_status').");
-    return { ...movement, lifecycle_status: lifecycle };
+    const target = reason.default_lifecycle;
+    if (!target || (!movement.internal && target !== EXTERNAL_LIFECYCLE)) {
+        throw invalid(`O motivo "${reason.description}" está sem ciclo de vida de destino válido. Ajuste o cadastro do motivo.`);
+    }
+    if (movement.lifecycle_status && movement.lifecycle_status !== target) {
+        throw invalid(`O motivo "${reason.description}" leva o ativo para "${label(target)}"; o ciclo de vida não pode ser "${label(movement.lifecycle_status)}".`);
+    }
+    return { ...movement, lifecycle_status: target };
+}
+
+/**
+ * O ativo precisa estar num ciclo de vida de origem aceito pelo motivo
+ * (`allowed_from`). Não informado (NULL) passa: a movimentação passa a informar.
+ * @throws {AppError} 409 GAPP_MOVEMENT_LIFECYCLE_MISMATCH
+ */
+function assertLifecycleOrigin(reason, asset) {
+    const current = asset.lifecycle_status;
+    if (current == null) return;
+    const allowed = parseAllowedFrom(reason.allowed_from);
+    if (allowed.includes(current)) return;
+    const accepted = allowed.length ? allowed.map(label).join(', ') : 'nenhum (ajuste o cadastro do motivo)';
+    throw new AppError(
+        `O ativo está "${label(current)}" e o motivo "${reason.description}" só vale para ativos: ${accepted}.`,
+        409, { code: 'GAPP_MOVEMENT_LIFECYCLE_MISMATCH' },
+    );
 }
 
 /** Setor de destino existe, está ativo e pertence à unidade informada. */
@@ -112,8 +155,9 @@ function assetChanges(movement) {
 }
 
 module.exports = {
-    EXTERNAL_LIFECYCLE,
-    normalizeMovement, applyReason, assertDestination, assertMovable,
+    EXTERNAL_LIFECYCLE, LIFECYCLE_LABEL,
+    parseAllowedFrom, toReasonView,
+    normalizeMovement, applyReason, assertLifecycleOrigin, assertDestination, assertMovable,
     snapshotOrigin, assetChanges,
     ...require('./movement-cancel.rules'),
 };

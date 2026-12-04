@@ -2492,7 +2492,10 @@ router.get('/gapp/movimentation',
 /**
  * @route GET /gapp/movimentation/reasons
  * @description Motivos de movimentação ativos (gapp_movement_reason), com o tipo
- * (`applies_to`: INTERNAL | EXTERNAL) e o ciclo de vida sugerido.
+ * (`applies_to`: INTERNAL | EXTERNAL), o ciclo de vida de destino, fixo
+ * (`default_lifecycle`), e as origens aceitas (`allowed_from`, lista). O POST
+ * recusa ciclo de destino diferente (400) e ativo fora das origens (409
+ * `GAPP_MOVEMENT_LIFECYCLE_MISMATCH`); ativo sem ciclo informado passa.
  * @access GAPP_VIEW_MOVIMENTATION
  */
 router.get('/gapp/movimentation/reasons',
@@ -2517,6 +2520,8 @@ router.get('/gapp/movimentation/:id',
  *   interna: unit_id_fk + dep_id_fk (setor = gapp_active.used_in);
  *   externa: destiny, sale_value?, number_nf? }.
  * Interna troca o local, o ciclo de vida e a condição; externa desabilita o ativo (DISCARDED).
+ * O ciclo de vida é o do motivo (`lifecycle_status`, se vier, tem de ser igual — senão 400),
+ * e o ativo precisa estar numa origem do motivo (409 `GAPP_MOVEMENT_LIFECYCLE_MISMATCH`).
  * @access GAPP_CREATE_MOVIMENTATION
  */
 router.post('/gapp/movimentation',

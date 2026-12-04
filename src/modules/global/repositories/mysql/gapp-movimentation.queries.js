@@ -56,12 +56,12 @@ function sqlGetMovement() {
 }
 
 function sqlListReasons() {
-    return `SELECT reason_id, reason_code, description, applies_to, default_lifecycle
+    return `SELECT reason_id, reason_code, description, applies_to, default_lifecycle, allowed_from
               FROM global.gapp_movement_reason WHERE is_active = 1 ORDER BY sort_order, description`;
 }
 
 function sqlGetReason() {
-    return 'SELECT reason_id, reason_code, description, applies_to, default_lifecycle, is_active FROM global.gapp_movement_reason WHERE reason_id = ?';
+    return 'SELECT reason_id, reason_code, description, applies_to, default_lifecycle, allowed_from, is_active FROM global.gapp_movement_reason WHERE reason_id = ?';
 }
 
 function sqlGetDepartment() {

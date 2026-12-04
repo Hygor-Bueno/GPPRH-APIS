@@ -8,9 +8,9 @@ const { GappMovimentationUseCases } = require('../gapp-movimentation.use-case');
 const { MovimentationRepositoryPort } = require('../ports/movimentation-repository.port');
 
 const REASONS = {
-    1: { reason_id: 1, description: 'Entrega para uso', applies_to: 'INTERNAL', default_lifecycle: 'IN_USE', is_active: 1 },
-    3: { reason_id: 3, description: 'Recolhimento', applies_to: 'INTERNAL', default_lifecycle: 'IN_STOCK', is_active: 1 },
-    6: { reason_id: 6, description: 'Venda', applies_to: 'EXTERNAL', default_lifecycle: 'DISCARDED', is_active: 1 },
+    1: { reason_id: 1, description: 'Entrega para uso', applies_to: 'INTERNAL', default_lifecycle: 'IN_USE', allowed_from: 'IN_STOCK', is_active: 1 },
+    3: { reason_id: 3, description: 'Recolhimento', applies_to: 'INTERNAL', default_lifecycle: 'IN_STOCK', allowed_from: 'IN_USE', is_active: 1 },
+    6: { reason_id: 6, description: 'Venda', applies_to: 'EXTERNAL', default_lifecycle: 'DISCARDED', allowed_from: 'IN_USE,IN_STOCK,IN_MAINTENANCE', is_active: 1 },
 };
 const DEPARTMENTS = { 10: { dep_id: 10, unit_id_fk: 1, status_dep: 1 }, 12: { dep_id: 12, unit_id_fk: 2, status_dep: 1 } };
 
@@ -22,6 +22,7 @@ class FakeRepository extends MovimentationRepositoryPort {
         this.nextId = 100;
     }
     async findReason(id) { return REASONS[id] ?? null; }
+    async listReasons() { return Object.values(REASONS); }
     async findDepartment(id) { return DEPARTMENTS[id] ?? null; }
     async findById(id) { return this.movements[id] ? { ...this.movements[id] } : null; }
     async runInTransaction(work) { return work(this._tx()); }
@@ -104,5 +105,48 @@ describe('GAPP — movimentação v2', () => {
         await expect(useCases.cancel(mov_id, {}, USER)).rejects.toMatchObject({ statusCode: 400 });
         await useCases.cancel(mov_id, { cancel_reason: 'x' }, USER);
         await expect(useCases.cancel(mov_id, { cancel_reason: 'x' }, USER)).rejects.toMatchObject({ statusCode: 409 });
+    });
+
+    describe('motivo × ciclo de vida', () => {
+        it('o destino é o do motivo: outro ciclo no corpo é recusado (400)', async () => {
+            const { useCases } = setup();
+            await expect(useCases.create({ ...DEPLOY, lifecycle_status: 'IN_STOCK' }, USER))
+                .rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/leva o ativo para "Em uso"/) });
+            await expect(useCases.create({ ...DEPLOY, lifecycle_status: 'IN_USE' }, USER)).resolves.toMatchObject({ lifecycle_status: 'IN_USE' });
+        });
+
+        it('ativo fora das origens do motivo é recusado (409) e nada é gravado', async () => {
+            const { useCases, repository } = setup();
+            repository.assets[5].lifecycle_status = 'IN_USE';
+            await expect(useCases.create(DEPLOY, USER)).rejects.toMatchObject({
+                statusCode: 409, code: 'GAPP_MOVEMENT_LIFECYCLE_MISMATCH',
+                message: expect.stringMatching(/está "Em uso".*só vale para ativos: Em estoque/),
+            });
+            expect(Object.keys(repository.movements)).toHaveLength(0);
+            expect(repository.assets[5]).toMatchObject({ used_in: 12, lifecycle_status: 'IN_USE' });
+        });
+
+        it('ativo numa origem aceita passa; sem ciclo informado também', async () => {
+            const { useCases, repository } = setup();
+            repository.assets[5].lifecycle_status = 'IN_STOCK';
+            await expect(useCases.create(DEPLOY, USER)).resolves.toMatchObject({ lifecycle_status: 'IN_USE' });
+            repository.assets[5] = { ...repository.assets[5], lifecycle_status: null };
+            await expect(useCases.create(DEPLOY, USER)).resolves.toMatchObject({ lifecycle_status: 'IN_USE' });
+        });
+
+        it('motivo sem origem configurada recusa ativo com ciclo informado', async () => {
+            const { useCases, repository } = setup();
+            repository.assets[5].lifecycle_status = 'IN_STOCK';
+            REASONS[9] = { ...REASONS[1], reason_id: 9, allowed_from: '' };
+            await expect(useCases.create({ ...DEPLOY, reason_id_fk: 9 }, USER)).rejects.toMatchObject({ statusCode: 409 });
+            delete REASONS[9];
+        });
+
+        it('a lista de motivos devolve as origens como lista', async () => {
+            const { useCases } = setup();
+            const reasons = await useCases.listReasons();
+            expect(reasons.find(r => r.reason_id === 6).allowed_from).toEqual(['IN_USE', 'IN_STOCK', 'IN_MAINTENANCE']);
+            expect(reasons.find(r => r.reason_id === 1).allowed_from).toEqual(['IN_STOCK']);
+        });
     });
 });

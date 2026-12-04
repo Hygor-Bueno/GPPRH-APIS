@@ -1,6 +1,7 @@
 const { AppError } = require('../../../../../errors/app.error');
 const {
-    normalizeMovement, applyReason, assertDestination, assertMovable, snapshotOrigin, assetChanges,
+    normalizeMovement, applyReason, assertLifecycleOrigin, assertDestination, assertMovable, snapshotOrigin, assetChanges,
+    toReasonView,
     normalizeCancelReason, assertCancelable, cancelPlan, undoChanges,
 } = require('../../../domain/gapp/movimentation/movement.rules');
 
@@ -41,25 +42,29 @@ class GappMovimentationUseCases {
         return movement;
     }
 
+    /** Cada motivo com `allowed_from` em lista: o front filtra pelo ciclo atual do ativo. */
     async listReasons() {
-        return this.repository.listReasons();
+        return (await this.repository.listReasons()).map(toReasonView);
     }
 
-    /** Valida fora da transação o que não depende do ativo (motivo e destino). */
+    /** Valida fora da transação o que não depende do ativo (motivo, destino, ciclo de destino). */
     async _prepare(data) {
-        const movement = normalizeMovement(data);
-        const withReason = applyReason(movement, await this.repository.findReason(movement.reason_id_fk));
-        if (withReason.internal) assertDestination(withReason, await this.repository.findDepartment(withReason.dep_id_fk));
-        return withReason;
+        const normalized = normalizeMovement(data);
+        const reason = await this.repository.findReason(normalized.reason_id_fk);
+        const movement = applyReason(normalized, reason);
+        if (movement.internal) assertDestination(movement, await this.repository.findDepartment(movement.dep_id_fk));
+        return { movement, reason };
     }
 
     async create(data, user) {
         const gappUser = await this._resolveGappUser(user);
-        const movement = await this._prepare(data);
+        const { movement, reason } = await this._prepare(data);
 
         const movId = await this.repository.runInTransaction(async tx => {
             const asset = await tx.lockAsset(movement.active_id_fk, gappUser.work_group_fk);
             assertMovable(asset);
+            // Origem conferida com o ativo travado: o ciclo de vida não muda no meio
+            assertLifecycleOrigin(reason, asset);
             const origin = await tx.findDepartment(asset.used_in);
             const row = { ...movement, ...snapshotOrigin(asset, origin?.unit_id_fk), status_mov: 1, user_id_fk: gappUser.user_id };
             const id = await tx.insertMovement(row);
