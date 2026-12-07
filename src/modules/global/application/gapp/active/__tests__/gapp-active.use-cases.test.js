@@ -54,7 +54,7 @@ describe('GappActiveUseCases', () => {
             });
 
             // Cadastro exige ativo habilitado (status_active)
-            await useCases.save({ brand: 'X', status_active: 1, user_id_fk: 999, work_group_fk: 999 }, CURRENT_USER);
+            await useCases.save({ brand: 'X', status_active: 1, user_id_fk: 999, work_group_fk: 999, identifiers: [{ identifier_type: 'SERIAL', identifier_value: 'S1' }] }, CURRENT_USER);
 
             expect(repository.saveActive).toHaveBeenCalledWith(
                 expect.objectContaining({ user_id_fk: GAPP_USER.user_id, work_group_fk: GAPP_USER.work_group_fk })

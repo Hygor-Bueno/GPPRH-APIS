@@ -9,7 +9,8 @@
  *
  * Mesmas regras de escopo do módulo: usuário do GAPP, ativos e auditoria do
  * grupo de trabalho dele; inclusão só com a auditoria aberta/em andamento,
- * dentro de `runLocked`.
+ * dentro de `runLocked`. Veículo não é auditado: fora da lista, identificar ou
+ * incluir um veículo é recusado (409); o que já estava na lista segue.
  *
  * @module modules/global/application/gapp/active-audit/gapp-active-audit-identify.use-cases
  */
@@ -20,6 +21,7 @@ const {
     lockedStatusMessage, toSnapshotAsset, toUnexpectedAsset, appendUnexpectedAsset, MAX_ACTIVES_PER_AUDIT,
 } = require('../../../domain/gapp/active-audit/active-audit.rules');
 const { ACCESS_ERROR, canRegister, NOT_ASSIGNED_MESSAGE } = require('../../../domain/gapp/active-audit/audit-access.rules');
+const { assertAuditable } = require('../../../domain/gapp/active-identifier/identifier-required.rules');
 
 const findInAudit = (initialData, activeId) =>
     (initialData?.assets ?? []).find(asset => Number(asset.active_id) === Number(activeId)) ?? null;
@@ -67,8 +69,11 @@ class GappActiveAuditIdentifyUseCases {
             throw new AppError('Identificador não cadastrado em nenhum ativo. Cadastre-o no formulário do ativo.', 404, { code: 'GAPP_AUDIT_IDENTIFIER_UNKNOWN' });
         }
         const planned = findInAudit(audit.initial_data, owner.active_id_fk);
-        const asset = planned ?? toSnapshotAsset(await this._findActive(owner.active_id_fk, gappUser.work_group_fk));
-        return { in_audit: Boolean(planned), asset, identifier: { identifier_type: value.type, identifier_value: value.value } };
+        if (planned) return { in_audit: true, asset: planned, identifier: { identifier_type: value.type, identifier_value: value.value } };
+        const row = await this._findActive(owner.active_id_fk, gappUser.work_group_fk);
+        assertAuditable(row);
+        const asset = toSnapshotAsset(row);
+        return { in_audit: false, asset, identifier: { identifier_type: value.type, identifier_value: value.value } };
     }
 
     /** Inclui o ativo como não previsto (só quem abriu ou o responsável) e devolve a fotografia gravada. */
@@ -76,6 +81,7 @@ class GappActiveAuditIdentifyUseCases {
         const { gappUser, audit } = await this._scope(auditId, currentUser);
         if (!canRegister(audit, currentUser.id)) throw new AppError(NOT_ASSIGNED_MESSAGE, 403, { code: ACCESS_ERROR.NOT_ASSIGNED });
         const row = await this._findActive(activeId, gappUser.work_group_fk);
+        assertAuditable(row);
         const asset = toUnexpectedAsset(row, currentUser.id); // _user.id de quem incluiu
 
         await this.repository.runLocked(audit.audit_id, async tx => {

@@ -83,3 +83,24 @@ describe('addUnexpected', () => {
         expect(tx.updateInitialData).not.toHaveBeenCalled();
     });
 });
+
+describe('veículo não é auditado', () => {
+    const VEHICLE = { active_id: 300, brand: 'Fiat', is_vehicle: 1 };
+
+    test('identificar veículo fora da lista → 409', async () => {
+        const { useCases } = makeDeps({ owner: { active_id_fk: 300 }, repository: { findActivesForAudit: jest.fn().mockResolvedValue([VEHICLE]) } });
+        await expect(useCases.identify(15, QUERY, CURRENT_USER)).rejects.toMatchObject({ statusCode: 409, code: 'GAPP_AUDIT_VEHICLE_NOT_AUDITED' });
+    });
+
+    test('veículo que já estava na lista (auditoria antiga) segue normal', async () => {
+        const initial = { assets: [{ active_id: 300, brand: 'Fiat', is_vehicle: 1 }] };
+        const { useCases } = makeDeps({ owner: { active_id_fk: 300 }, repository: { findById: jest.fn().mockResolvedValue({ ...AUDIT, initial_data: initial }) } });
+        await expect(useCases.identify(15, QUERY, CURRENT_USER)).resolves.toMatchObject({ in_audit: true });
+    });
+
+    test('incluir veículo como não previsto → 409, nada gravado', async () => {
+        const { useCases, tx } = makeDeps({ repository: { findActivesForAudit: jest.fn().mockResolvedValue([VEHICLE]) } });
+        await expect(useCases.addUnexpected(15, 300, CURRENT_USER)).rejects.toMatchObject({ statusCode: 409, code: 'GAPP_AUDIT_VEHICLE_NOT_AUDITED' });
+        expect(tx.updateInitialData).not.toHaveBeenCalled();
+    });
+});

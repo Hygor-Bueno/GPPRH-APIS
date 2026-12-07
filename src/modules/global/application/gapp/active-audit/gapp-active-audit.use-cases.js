@@ -26,6 +26,7 @@
  */
 
 const { AppError } = require('../../../../../errors/app.error');
+const { assertNoVehicleChosen } = require('../../../domain/gapp/active-identifier/identifier-required.rules');
 const {
     AUDIT_STATUS, AUDIT_STATUS_LABEL, MAX_ACTIVES_PER_AUDIT,
     lockedStatusMessage, validateAuditScope, validateTransferDestination,
@@ -217,16 +218,23 @@ class GappActiveAuditUseCases {
         });
     }
 
-    /** @private Ativos dos filtros (sem lista: busca um a mais que o teto para saber se estourou). */
+    /**
+     * @private Ativos dos filtros (sem lista: busca um a mais que o teto para
+     * saber se estourou). Veículo não é auditado: some da seleção automática e
+     * é recusado na lista escolhida.
+     */
     async _activesForAudit({ filters, active_ids: activeIds }, gappUser) {
         const rows = await this.repository.findActivesForAudit({
             scope: filters,
             workGroupFk: gappUser.work_group_fk,
             activeIds,
             limit: activeIds ? activeIds.length : MAX_ACTIVES_PER_AUDIT + 1,
+            ...(activeIds ? {} : { excludeVehicles: true }),
         });
-        if (activeIds) assertChosenFound(rows, activeIds);
-        else assertAutoSelection(rows);
+        if (activeIds) {
+            assertChosenFound(rows, activeIds);
+            assertNoVehicleChosen(rows);
+        } else assertAutoSelection(rows);
         return rows;
     }
 

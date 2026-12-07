@@ -12,6 +12,7 @@ function makeDeps(identifierOverrides = {}) {
     const identifierUseCases = {
         prepareForNewAsset: jest.fn().mockResolvedValue(PREPARED),
         addToNewAsset: jest.fn().mockResolvedValue(undefined),
+        countForActive: jest.fn().mockResolvedValue(1),
         ...identifierOverrides,
     };
     const userRepository = { findAuthByAccessCode: jest.fn().mockResolvedValue({ user_id: 10, work_group_fk: 5 }) };

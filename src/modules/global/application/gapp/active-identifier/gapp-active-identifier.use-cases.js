@@ -6,16 +6,20 @@
  * - Um identificador (tipo + valor) pertence a um único ativo.
  * - Cada ativo tem no máximo um principal; o primeiro cadastrado já nasce
  *   principal e, se o principal for removido, o mais antigo assume.
+ * - Ativo que não é veículo não fica sem identificador: o último não se remove
+ *   (`identifier-required.rules`).
  *
  * @module modules/global/application/gapp/active-identifier/gapp-active-identifier.use-cases
  */
 
 const { AppError } = require('../../../../../errors/app.error');
+const { MAX_BATCH } = require('../../../domain/gapp/active-batch.rules');
+const { assertCanRemoveLast } = require('../../../domain/gapp/active-identifier/identifier-required.rules');
 
 const IDENTIFIER_TYPES = Object.freeze(['PATRIMONIO', 'SERIAL']);
 const MAX_IDENTIFIER_LENGTH = 150;
-/** Teto de identificadores enviados junto com o cadastro do ativo. */
-const MAX_IDENTIFIERS_ON_CREATE = 20;
+/** Teto de identificadores no cadastro: o lote manda um por ativo, até o teto do lote. */
+const MAX_IDENTIFIERS_ON_CREATE = MAX_BATCH;
 
 const identifierKey = ({ type, value }) => `${type}|${value.toUpperCase()}`;
 
@@ -103,6 +107,11 @@ class GappActiveIdentifierUseCases {
         await this.repository.setPrimary(ids[primary], activeId);
     }
 
+    /** Quantos identificadores o ativo tem (uso interno: o escopo já foi conferido por quem chama). */
+    async countForActive(activeId) {
+        return (await this.repository.listByActive(Number(activeId))).length;
+    }
+
     async list(activeId, currentUser) {
         const id = await this._scopedActiveId(activeId, currentUser);
         return this.repository.listByActive(id);
@@ -129,9 +138,12 @@ class GappActiveIdentifierUseCases {
         return this.repository.listByActive(id);
     }
 
-    /** Remove; se era o principal, o mais antigo que sobrou assume. */
+    /** Remove; se era o principal, o mais antigo que sobrou assume. O último só sai de veículo. */
     async remove(activeId, identifierId, currentUser) {
         const id = await this._scopedActiveId(activeId, currentUser);
+        const current = await this.repository.listByActive(id);
+        const isLast = current.length === 1 && Number(current[0].identifier_id) === Number(identifierId);
+        if (isLast) assertCanRemoveLast(await this.repository.findActiveKind(id));
         const { deleted } = await this.repository.delete(Number(identifierId), id);
         if (!deleted) throw new AppError('Identificador não encontrado.', 404);
 

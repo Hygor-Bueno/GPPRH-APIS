@@ -124,4 +124,36 @@ describe('GappActiveIdentifierUseCases', () => {
             await expect(useCases.remove(120, 1, CURRENT_USER)).rejects.toMatchObject({ statusCode: 404 });
         });
     });
+
+    describe('último identificador', () => {
+        test('ativo que não é veículo não fica sem identificador (409, nada removido)', async () => {
+            const { useCases, repo } = makeDeps({
+                listByActive: jest.fn().mockResolvedValue([row(1, { is_primary: 1 })]),
+                findActiveKind: jest.fn().mockResolvedValue({ active_id: 120, is_vehicle: 0 }),
+            });
+            await expect(useCases.remove(120, 1, CURRENT_USER)).rejects.toMatchObject({ statusCode: 409, code: 'GAPP_ACTIVE_IDENTIFIER_LAST' });
+            expect(repo.delete).not.toHaveBeenCalled();
+        });
+
+        test('veículo pode ficar sem identificador', async () => {
+            const listByActive = jest.fn().mockResolvedValueOnce([row(1, { is_primary: 1 })]).mockResolvedValue([]);
+            const { useCases, repo } = makeDeps({ listByActive, findActiveKind: jest.fn().mockResolvedValue({ active_id: 120, is_vehicle: 1 }) });
+            await useCases.remove(120, 1, CURRENT_USER);
+            expect(repo.delete).toHaveBeenCalledWith(1, 120);
+        });
+
+        test('com outro identificador, remove sem consultar o tipo do ativo', async () => {
+            const findActiveKind = jest.fn();
+            const listByActive = jest.fn().mockResolvedValueOnce([row(1, { is_primary: 1 }), row(2)]).mockResolvedValue([row(2)]);
+            const { useCases, repo } = makeDeps({ listByActive, findActiveKind });
+            await useCases.remove(120, 1, CURRENT_USER);
+            expect(findActiveKind).not.toHaveBeenCalled();
+            expect(repo.delete).toHaveBeenCalled();
+        });
+    });
+
+    test('countForActive conta os identificadores do ativo', async () => {
+        const { useCases } = makeDeps({ listByActive: jest.fn().mockResolvedValue([row(1), row(2)]) });
+        await expect(useCases.countForActive(120)).resolves.toBe(2);
+    });
 });

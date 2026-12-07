@@ -12,8 +12,9 @@
 class ActiveAuditRepositoryPort {
     /**
      * Ativos do grupo filtrados por classe/tipo (`scope` = filtros de ativos).
-     * Com `activeIds` → só esses; sem → todos, até `limit`.
-     * @param {{ scope: object, workGroupFk: number, activeIds?: number[]|null, limit: number }} params
+     * Com `activeIds` → só esses; sem → todos, até `limit`. `excludeVehicles`
+     * tira os veículos (abertura automática: veículo não é auditado).
+     * @param {{ scope: object, workGroupFk: number, activeIds?: number[]|null, limit: number, excludeVehicles?: boolean }} params
      * @returns {Promise<object[]>} linhas de gapp_active com nomes de classe, tipo e setor
      */
     findActivesForAudit(params) { throw new Error('Not implemented'); }

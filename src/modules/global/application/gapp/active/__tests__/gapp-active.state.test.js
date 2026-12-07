@@ -24,7 +24,7 @@ describe('GappActiveUseCases.save — ciclo de vida e condição', () => {
 
     it('sem os campos (liga/desliga do menu) não mexe no estado', async () => {
         const { repository, useCases } = build();
-        await useCases.save({ active_id: 100, status_active: 0 }, { id: 1 });
+        await useCases.save({ active_id: 100, status_active: 0, status_reason: 'Equipamento quebrado' }, { id: 1 });
         expect(repository.saveActive.mock.calls[0][0].asset_state).toEqual({});
     });
 

@@ -12,6 +12,11 @@ function sqlActiveInGroup() {
     return 'SELECT active_id FROM global.gapp_active WHERE active_id = ? AND work_group_fk = ?';
 }
 
+/** O ativo é veículo (identificador não obrigatório)? Params: [active_id] */
+function sqlActiveKind() {
+    return 'SELECT active_id, is_vehicle FROM global.gapp_active WHERE active_id = ?';
+}
+
 /** Identificadores do ativo, o principal primeiro. Params: [active_id] */
 function sqlListByActive() {
     return `
@@ -61,6 +66,7 @@ function sqlDelete() {
 
 module.exports = {
     sqlActiveInGroup,
+    sqlActiveKind,
     sqlListByActive,
     sqlGetById,
     sqlFindByValue,

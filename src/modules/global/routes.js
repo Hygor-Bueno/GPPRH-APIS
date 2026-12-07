@@ -2049,8 +2049,11 @@ router.get('/bppp/departments/:departmentId/products',
  * @route POST /gapp/active
  * @description Cria um ativo. Se `is_vehicle=1`, exige `vehicle` e cria o
  * veículo junto. Se vier `insurance`, cria o seguro na mesma transação.
- * `quantity` (2 a 50) grava vários ativos iguais — só ativo sem tipo e sem
- * identificadores; resposta `{ id, ids }` (+ `batch_warning` se parar no meio).
+ * Exceto veículo, exige `identifiers` (pelo menos um; 400
+ * `GAPP_ACTIVE_IDENTIFIER_REQUIRED`). `quantity` (2 a 50) grava vários ativos
+ * iguais — só ativo sem tipo, com exatamente um identificador por ativo (o
+ * ativo i recebe o identificador i); resposta `{ id, ids }` (+ `batch_warning`
+ * se parar no meio, com os identificadores não usados).
  * `assignees` (opcional, só no cadastro): `[{ name, registration }]` — colaboradores
  * vinculados sem termo, gravados logo após o ativo (`assignees_warning` se falhar).
  * `lifecycle_status` e `asset_condition` (opcionais, mesmos códigos da auditoria)
@@ -2068,7 +2071,9 @@ router.post('/gapp/active',
 /**
  * @route PUT /gapp/active
  * @description Atualiza um ativo existente (`active_id` obrigatório). Mesma
- * lógica atômica do POST para veículo/seguro.
+ * lógica atômica do POST para veículo/seguro. Edição completa de ativo que não
+ * é veículo e está sem identificador: 409 `GAPP_ACTIVE_IDENTIFIER_REQUIRED`
+ * (cadastre um antes). Só `{ active_id, status_active }` (ativar/desativar) passa.
  * @access Requer `GAPP_UPDATE_ACTIVE`
  */
 router.put('/gapp/active',
@@ -2188,6 +2193,7 @@ router.patch('/gapp/active/:id/identifiers/:identifierId/primary',
 /**
  * @route DELETE /gapp/active/:id/identifiers/:identifierId
  * @description Remove o identificador; se era o principal, o mais antigo assume.
+ * O último de um ativo que não é veículo não sai (409 `GAPP_ACTIVE_IDENTIFIER_LAST`).
  * @access Requer `GAPP_UPDATE_ACTIVE`
  */
 router.delete('/gapp/active/:id/identifiers/:identifierId',
@@ -3041,6 +3047,8 @@ router.get('/gapp/active-audit/:id/report',
  * lá; sem centro de custo = filial inteira), id_active_class_fk?, active_type_id_fk?, active_ids? }.
  * O escopo só registra onde a auditoria acontece; os ativos são filtrados por classe/tipo.
  * Com active_ids → só esses; sem → todos os ativos do grupo na classe/tipo (máx. 1000).
+ * Veículo não é auditado: fica fora da seleção automática, e na lista escolhida
+ * dá 400 `GAPP_AUDIT_VEHICLE_NOT_AUDITED` (identificar/incluir na conferência: 409).
  * user_assigned_ids? (lista de _user.id do grupo) = responsáveis, que conferem junto.
  * @access Requer `GAPP_CREATE_ACTIVE_AUDIT`
  */

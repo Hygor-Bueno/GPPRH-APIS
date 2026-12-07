@@ -46,9 +46,11 @@ const ACTIVE_SCOPE_CLAUSES = {
  * @param {number} workGroupFk
  * @param {number[]|null} activeIds
  * @param {number} limit
+ * @param {{ excludeVehicles?: boolean }} [options] - abertura automática: veículo não é auditado
  */
-function sqlListActivesForAudit(scope, workGroupFk, activeIds, limit) {
+function sqlListActivesForAudit(scope, workGroupFk, activeIds, limit, { excludeVehicles = false } = {}) {
     const conditions = ['a.work_group_fk = ?'];
+    if (excludeVehicles) conditions.push('COALESCE(a.is_vehicle, 0) <> 1');
     const params = [workGroupFk];
 
     for (const [field, clause] of Object.entries(ACTIVE_SCOPE_CLAUSES)) {

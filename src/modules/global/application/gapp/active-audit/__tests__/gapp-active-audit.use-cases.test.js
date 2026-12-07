@@ -145,6 +145,20 @@ describe('GappActiveAuditUseCases', () => {
             expect(repo.createAudit.mock.calls[0][0].audit).toMatchObject({ id_active_class_fk: 7, quantity_active: 2 });
         });
 
+        test('sem lista: a seleção automática tira os veículos', async () => {
+            const { useCases, repo } = makeDeps();
+            await useCases.openAudit(OPEN_BODY, CURRENT_USER);
+            expect(repo.findActivesForAudit).toHaveBeenCalledWith(expect.objectContaining({ activeIds: null, excludeVehicles: true }));
+        });
+
+        test('com lista: veículo escolhido → 400 com os ids, nada gravado', async () => {
+            const rows = [{ active_id: 120, brand: 'Dell' }, { active_id: 121, brand: 'Fiat', is_vehicle: 1 }];
+            const { useCases, repo } = makeDeps({ repository: { findActivesForAudit: jest.fn().mockResolvedValue(rows) } });
+            await expect(useCases.openAudit({ ...OPEN_BODY, active_ids: [120, 121] }, CURRENT_USER))
+                .rejects.toMatchObject({ statusCode: 400, code: 'GAPP_AUDIT_VEHICLE_NOT_AUDITED', details: { active_ids: [121] } });
+            expect(repo.createAudit).not.toHaveBeenCalled();
+        });
+
         test('sem lista e sem nenhum ativo → 404', async () => {
             const { useCases, repo } = makeDeps({ repository: { findActivesForAudit: jest.fn().mockResolvedValue([]) } });
             await expect(useCases.openAudit(OPEN_BODY, CURRENT_USER)).rejects.toMatchObject({ statusCode: 404, code: 'GAPP_AUDIT_NO_ACTIVES' });

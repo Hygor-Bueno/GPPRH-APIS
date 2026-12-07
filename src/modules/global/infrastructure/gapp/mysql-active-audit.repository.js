@@ -94,8 +94,8 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
         }
     }
 
-    async findActivesForAudit({ scope, workGroupFk, activeIds = null, limit }) {
-        const { sql, params } = sqlListActivesForAudit(scope, workGroupFk, activeIds, limit);
+    async findActivesForAudit({ scope, workGroupFk, activeIds = null, limit, excludeVehicles = false }) {
+        const { sql, params } = sqlListActivesForAudit(scope, workGroupFk, activeIds, limit, { excludeVehicles });
         const [rows] = await this._query(sql, params);
         return rows;
     }
@@ -283,7 +283,12 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
                     (result.affectedRows ? moved : skipped).push(move.active_id);
                 }
                 const deactivated = discarded.map(item => item.active_id);
-                if (deactivated.length) await conn.query(sqlDeactivateActives(), [deactivated, workGroupFk]);
+                if (deactivated.length) {
+                    // Motivo da desativação no histórico; o clearConnection do fim também zera
+                    await conn.query('SET @gapp_reason = ?', [`Descartado na auditoria #${auditId}.`]);
+                    await conn.query(sqlDeactivateActives(), [deactivated, workGroupFk]);
+                    await conn.query('SET @gapp_reason = NULL');
+                }
                 return { moved, skipped, deactivated };
             },
 

@@ -49,8 +49,8 @@ class MysqlActiveRepository extends ActiveRepositoryPort {
         let conn;
         try {
             conn = await poolGlobal.getConnection();
-            // Quem gravou vai para o histórico do ativo (triggers de gapp_active)
-            await stampConnection(conn);
+            // Quem gravou (e o motivo da desativação) vai para o histórico do ativo (triggers de gapp_active)
+            await stampConnection(conn, payload.status_reason ? { reason: payload.status_reason } : {});
             await conn.execute(sqlSaveActive(), buildSaveActiveParams(payload));
             const [[{ id, insurance_id }]] = await conn.query(sqlSelectActiveIdOut());
             const stateUpdate = buildUpdateAssetState(id, payload.asset_state);

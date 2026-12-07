@@ -3,9 +3,10 @@
  *
  * `quantity` > 1 no POST grava N ativos iguais. Só para ativo genérico: veículo,
  * smartphone, SIM e seguro têm dados que são de um ativo só (placa, IMEI,
- * linha, apólice), e os identificadores (patrimônio/série) também — por isso o
- * lote recusa todos eles. Colaborador vinculado sem termo (`assignees`) também
- * é recusado: cada ativo do lote seria entregue a alguém diferente.
+ * linha, apólice) — por isso o lote recusa todos eles. Colaborador vinculado
+ * sem termo (`assignees`) também é recusado: cada ativo do lote seria entregue
+ * a alguém diferente. Identificadores vêm um por ativo (a conta é conferida em
+ * `identifier-required.rules`).
  *
  * @module modules/global/domain/gapp/active-batch.rules
  */
@@ -35,17 +36,18 @@ function batchError(data) {
     if (Number(data.is_vehicle) === 1 || ['vehicle', 'insurance', 'smartphone', 'sim'].some(key => hasData(data[key]))) {
         return 'Vários ativos de uma vez só para ativo sem tipo (sem veículo, smartphone, cartão SIM ou seguro).';
     }
-    if (Array.isArray(data.identifiers) && data.identifiers.length) {
-        return 'Vários ativos de uma vez não aceitam identificadores: cada ativo tem o seu. Cadastre-os depois, em cada ativo.';
-    }
     if (Array.isArray(data.assignees) && data.assignees.length) {
         return 'Vários ativos de uma vez não aceitam colaboradores vinculados. Vincule depois, em cada ativo.';
     }
     return null;
 }
 
-/** Aviso de lote interrompido: os já gravados ficam (não há como desfazer pela procedure). */
-const batchWarning = (ids, total, reason) =>
-    `${ids.length} de ${total} ativos registrados (#${ids[0]} a #${ids[ids.length - 1]}). O restante não foi gravado (${reason}).`;
+/**
+ * Aviso de lote interrompido: os já gravados ficam (não há como desfazer pela
+ * procedure). `unused`: identificadores que eram dos ativos não gravados.
+ */
+const batchWarning = (ids, total, reason, unused = []) =>
+    `${ids.length} de ${total} ativos registrados (#${ids[0]} a #${ids[ids.length - 1]}). O restante não foi gravado (${reason}).`
+    + (unused.length ? ` Identificadores não usados: ${unused.join(', ')}.` : '');
 
 module.exports = { MAX_BATCH, batchQuantity, batchError, batchWarning };

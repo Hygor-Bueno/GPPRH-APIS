@@ -47,7 +47,9 @@ const createActiveIdentifierSchema = {
 const updateActiveSchema = {
     ...activeFieldsSchema,
     is_vehicle: { type: 'number', required: false, enum: [0, 1] },
-    active_id: { type: 'number', required: true }
+    active_id: { type: 'number', required: true },
+    // Motivo da desativação (obrigatório ao desativar; mínimo conferido no use-case)
+    status_reason: { type: 'string', maxLength: 255 },
 };
 
 /**

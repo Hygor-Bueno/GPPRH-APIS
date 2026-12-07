@@ -2,10 +2,12 @@
  * @fileoverview Quem assina a mudança no histórico do ativo GAPP (MySQL).
  *
  * Os triggers de `gapp_active`, `gapp_movimentation`, `gapp_active_identifiers`
- * e `gapp_asset_term` gravam em `gapp_active_history` lendo três variáveis de
- * sessão: `@gapp_actor_user_id` (_user.id), `@gapp_change_source` e
+ * e `gapp_asset_term` gravam em `gapp_active_history` lendo as variáveis de
+ * sessão `@gapp_actor_user_id` (_user.id), `@gapp_change_source` e
  * `@gapp_ref_id`. Sem elas o evento nasce com `DIRECT_DATABASE` e ator nulo.
- * DDL: gapp-movimentacao-v2.sql (fora do repo).
+ * `@gapp_reason` (motivo da desativação) entra no evento do ativo quando
+ * `status_active` vai de 1 para 0.
+ * DDL: gapp-movimentacao-v2.sql e gapp-desativacao-motivo.sql (fora do repo).
  *
  * Mesmo cuidado do `infra/sqlserver/session-context`: a variável pertence à
  * CONEXÃO, então carimbo e operação vão na mesma conexão (`getConnection`, não
@@ -46,19 +48,20 @@ function currentActor() {
 }
 
 /**
- * Carimba a conexão. `overrides` troca a origem ou informa o registro de
- * referência (ex.: a movimentação que alterou o ativo).
+ * Carimba a conexão. `overrides` troca a origem, informa o registro de
+ * referência (ex.: a movimentação que alterou o ativo) ou o motivo da
+ * desativação (`reason`).
  */
 async function stampConnection(conn, overrides = {}) {
     const { actorUserId, source } = { ...currentActor(), ...overrides };
-    await conn.query('SET @gapp_actor_user_id = ?, @gapp_change_source = ?, @gapp_ref_id = ?',
-        [actorUserId ?? null, source ?? null, overrides.refId ?? null]);
+    await conn.query('SET @gapp_actor_user_id = ?, @gapp_change_source = ?, @gapp_ref_id = ?, @gapp_reason = ?',
+        [actorUserId ?? null, source ?? null, overrides.refId ?? null, overrides.reason ?? null]);
 }
 
 /** Limpa o carimbo. Nunca lança: a falha aqui não pode esconder o erro real. */
 async function clearConnection(conn) {
     try {
-        await conn.query('SET @gapp_actor_user_id = NULL, @gapp_change_source = NULL, @gapp_ref_id = NULL');
+        await conn.query('SET @gapp_actor_user_id = NULL, @gapp_change_source = NULL, @gapp_ref_id = NULL, @gapp_reason = NULL');
     } catch {
         // conexão quebrada: o pool descarta
     }

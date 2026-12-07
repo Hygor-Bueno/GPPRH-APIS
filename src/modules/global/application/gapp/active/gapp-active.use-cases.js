@@ -10,6 +10,15 @@
 const { AppError } = require('../../../../../errors/app.error');
 const { batchQuantity, batchError, batchWarning } = require('../../../domain/gapp/active-batch.rules');
 const { pickAssetState } = require('../../../domain/gapp/asset-state.rules');
+const { assertStatusChange } = require('../../../domain/gapp/active-status.rules');
+const {
+    REQUIRED_CODE, isStatusOnlyPayload, newAssetIdentifierError, assertEditHasIdentifier,
+} = require('../../../domain/gapp/active-identifier/identifier-required.rules');
+
+/** Ativos do lote cujo identificador não foi gravado (o ativo ficou). */
+const identifiersWarning = failed => (failed.length
+    ? { identifiers_warning: `Os identificadores dos ativos ${failed.map(id => `#${id}`).join(', ')} não foram gravados. Cadastre-os editando cada ativo.` }
+    : {});
 
 class GappActiveUseCases {
     /**
@@ -77,19 +86,53 @@ class GappActiveUseCases {
      * falhar no meio: os gravados ficam e a resposta traz `batch_warning`
      * (como o `identifiers_warning`), para a tela não reenviar e duplicar.
      * Falha no primeiro = erro normal, nada gravado.
+     *
+     * Identificadores: um por ativo, validados todos ANTES do primeiro (formato,
+     * repetidos, já usados em outro ativo); o ativo i recebe o identificador i.
      */
-    async _persistMany(payload, quantity) {
+    async _persistMany(payload, quantity, data) {
         const { quantity: _quantity, identifiers: _identifiers, assignees: _assignees, ...activePayload } = payload;
+        const items = this.identifierUseCases ? await this.identifierUseCases.prepareForNewAsset(data.identifiers) : [];
         const ids = [];
+        const failed = [];
         for (let index = 0; index < quantity; index += 1) {
             try {
                 ids.push((await this.repository.saveActive(activePayload)).id);
             } catch (error) {
                 if (!ids.length) throw error;
-                return { id: ids[0], ids, batch_warning: batchWarning(ids, quantity, error?.message || 'erro ao gravar') };
+                const unused = items.slice(index).map(item => item.value);
+                return { id: ids[0], ids, batch_warning: batchWarning(ids, quantity, error?.message || 'erro ao gravar', unused), ...identifiersWarning(failed) };
             }
+            if (items[index] && !(await this._addBatchIdentifier(ids[index], items[index]))) failed.push(ids[index]);
         }
-        return { id: ids[0], ids };
+        return { id: ids[0], ids, ...identifiersWarning(failed) };
+    }
+
+    /** @private Grava o identificador do ativo do lote; falha não interrompe o lote. */
+    async _addBatchIdentifier(activeId, item) {
+        try {
+            await this.identifierUseCases.addToNewAsset(activeId, [item]);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Regra do identificador obrigatório (exceto veículo), antes de gravar.
+     * Cadastro: confere a lista do corpo. Edição completa: o ativo precisa já
+     * ter um (a seção grava na hora). Ativar/desativar do menu: livre.
+     * @private
+     */
+    async _assertIdentifierRule(data, isVehicle) {
+        const vehicle = Number(isVehicle) === 1;
+        if (!data.active_id) {
+            const error = newAssetIdentifierError(data, vehicle);
+            if (error) throw new AppError(error, 400, { code: REQUIRED_CODE });
+            return;
+        }
+        if (vehicle || isStatusOnlyPayload(data) || !this.identifierUseCases) return;
+        assertEditHasIdentifier(vehicle, await this.identifierUseCases.countForActive(Number(data.active_id)));
     }
 
     /**
@@ -120,7 +163,8 @@ class GappActiveUseCases {
         }
 
         // Ciclo de vida e condição não passam pela procedure: vão em `asset_state`.
-        const { lifecycle_status: _lifecycle, asset_condition: _condition, ...fields } = data;
+        // O motivo da desativação não vai para a procedure: só carimba o histórico (`status_reason` abaixo).
+        const { lifecycle_status: _lifecycle, asset_condition: _condition, status_reason: _reason, ...fields } = data;
         const payload = {
             ...fields,
             asset_state: pickAssetState(data),
@@ -138,8 +182,13 @@ class GappActiveUseCases {
             throw new AppError("Não foi possivel realizar ação, o ativo esta desabilitado.", 400)
         }
 
+        // Situação só muda pelo menu; desativar exige motivo, que vai para o histórico
+        const statusReason = data.active_id ? assertStatusChange(isExists, data) : null;
+        if (statusReason) payload.status_reason = statusReason;
+
+        await this._assertIdentifierRule(data, isVehicle);
         const quantity = batchQuantity(data);
-        if (quantity > 1) return this._persistMany(payload, quantity);
+        if (quantity > 1) return this._persistMany(payload, quantity, data);
         const { quantity: _quantity, ...single } = payload;
         return this._persist(single, data, currentUser?.id);
     }

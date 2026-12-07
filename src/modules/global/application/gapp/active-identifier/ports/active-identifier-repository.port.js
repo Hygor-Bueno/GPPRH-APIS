@@ -25,6 +25,9 @@ class ActiveIdentifierRepositoryPort {
 
     /** @returns {Promise<{ deleted: number }>} */
     delete(identifierId, activeId) { throw new Error('Not implemented'); }
+
+    /** @returns {Promise<{ active_id: number, is_vehicle: number }|null>} o ativo é veículo? */
+    findActiveKind(activeId) { throw new Error('Not implemented'); }
 }
 
 module.exports = { ActiveIdentifierRepositoryPort };
