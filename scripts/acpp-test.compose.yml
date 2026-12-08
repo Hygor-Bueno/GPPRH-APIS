@@ -1,0 +1,95 @@
+# =============================================================================
+# Container de TESTE do ACPP — para testar as rotas /acpp no Postman ANTES do
+# deploy, sem tocar no container de produção.
+#
+# - Projeto Compose próprio (`acpp-test`): `up`/`down` daqui nunca mexem no
+#   `api-gipp-enterprises`.
+# - Roda SÓ o servidor HTTP (`node src/server.internal.js`), sem o pm2-runtime:
+#   os workers (coletor do ponto, lembretes do REPP, renderizador do MIEPP)
+#   NÃO sobem — senão rodariam em dobro com os da produção.
+# - Mesmo .env, mesmos bancos e mesmo Instant Client da produção. NODE_ENV fica
+#   `development` só para o cookie de sessão sair sem `Secure` (o teste é por
+#   http://localhost via túnel SSH).
+# - Porta só no loopback (127.0.0.1:4099), como as da produção.
+#
+# Uso, no servidor (192.168.0.99):
+#
+#   cd /home/administrador/Documents/gpprh/api-acpp
+#   docker compose -p acpp-test --env-file ../api/.env -f scripts/acpp-test.compose.yml up -d --build
+#   docker compose -p acpp-test --env-file ../api/.env -f scripts/acpp-test.compose.yml logs -f
+#
+# Sobem dois containers: `acpp-test` (rotas) e `acpp-test-worker` (fila de
+# análises em Excel + PDF; arquivos em api-acpp/storage/acpp).
+#
+# Na sua máquina (PowerShell), deixe aberto enquanto testa:
+#
+#   ssh -N -L 4099:127.0.0.1:4099 administrador@192.168.0.99
+#
+# Postman: baseUrl = http://localhost:4099/global
+#
+# Ao terminar (remove o container e a imagem de teste):
+#
+#   docker compose -p acpp-test --env-file ../api/.env -f scripts/acpp-test.compose.yml down --rmi local
+# =============================================================================
+
+name: acpp-test
+
+services:
+  acpp-test:
+    build:
+      context: ..
+      dockerfile: Dockerfile.internal
+    image: acpp-test:local
+    container_name: acpp-test
+    restart: "no"
+    command: ["node", "src/server.internal.js"]
+
+    ports:
+      - "127.0.0.1:4099:4099"
+
+    env_file: [../../api/.env]
+    environment:
+      NODE_ENV: development
+      PORT_INTERNAL: 4099
+      TZ: America/Sao_Paulo
+      LD_LIBRARY_PATH: /opt/oracle/instantclient_19_27
+      MYSQL_HOST: host.docker.internal
+      JWT_ACCESS_SECRET: ${INTERNAL_JWT_ACCESS_SECRET:?rode com --env-file ../api/.env}
+      JWT_REFRESH_SECRET: ${INTERNAL_JWT_REFRESH_SECRET:?rode com --env-file ../api/.env}
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    volumes:
+      - /opt/oracle/instantclient_19_27:/opt/oracle/instantclient_19_27:ro
+      # Planilhas e PDFs da fila de análises: a API lê o que o worker grava.
+      # Pasta de teste dentro do api-acpp (gitignored), separada da produção.
+      - ../storage/acpp:/app/storage/acpp
+
+    mem_limit: 1g
+
+  # Worker da fila de análises (Excel + PDF). Só ele, dos workers: a produção
+  # ainda não tem o `acpp-report-worker`, então não roda em dobro (e o
+  # GET_LOCK impediria). Os outros workers continuam fora.
+  acpp-test-worker:
+    image: acpp-test:local
+    container_name: acpp-test-worker
+    depends_on: [acpp-test]
+    restart: "no"
+    command: ["node", "src/workers/acpp-report-worker.js"]
+
+    env_file: [../../api/.env]
+    environment:
+      NODE_ENV: development
+      TZ: America/Sao_Paulo
+      LD_LIBRARY_PATH: /opt/oracle/instantclient_19_27
+      MYSQL_HOST: host.docker.internal
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    volumes:
+      - /opt/oracle/instantclient_19_27:/opt/oracle/instantclient_19_27:ro
+      - ../storage/acpp:/app/storage/acpp
+
+    mem_limit: 1g

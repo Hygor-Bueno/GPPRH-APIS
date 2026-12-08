@@ -1,0 +1,1350 @@
+{
+  "info": {
+    "_postman_id": "05bcf0fd-784c-423e-966b-ddf404cb99ba",
+    "name": "ACPP — Análise Comercial Peg Pese",
+    "description": "Rotas do módulo ACPP (branch feat/acpp). Todas GET, somente leitura no Consinco.\n\n**Ordem:** rode 0. Login primeiro; depois 1. Cadastros (eles preenchem as variáveis `plu`, `category`, `buyer`, `supplier` usadas nas demais). Dá para rodar a coleção inteira pelo Runner.\n\n**baseUrl:**\n- container de teste via túnel SSH: `http://localhost:4099/global` (ver `scripts/acpp-test.compose.yml`)\n- produção, depois do deploy: `https://gigpp.com.br:73/api/v1/global`\n\nDetalhes de cada parâmetro: `docs/acpp.md`.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "0. Login",
+      "description": "Sessão por cookie (accessToken/refreshToken). O Postman guarda os cookies de localhost sozinho; depois do login todas as outras chamadas vão autenticadas.\n\nPreencha as variáveis `username` e `password` da coleção (aba Variables, coluna Current value — não fica salvo no arquivo).\n\nPrecisa ter `ACPP_USE` (ou ser SYSTEM_OWNER). Permissão é lida no login: depois de rodar o seed, faça login de novo.",
+      "item": [
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "login"
+              ],
+              "query": []
+            },
+            "description": "POST /global/login — mesma rota de login do sistema.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('login OK', () => pm.response.to.have.status(200));",
+                  "pm.test('cookie de sessão recebido', () => pm.expect(pm.cookies.has('accessToken')).to.be.true);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1. Cadastros (achar o código)",
+      "item": [
+        {
+          "name": "Lojas",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/stores",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "stores"
+              ],
+              "query": []
+            },
+            "description": "Lojas da análise (ativas, sem CD/escritório)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "const s = pm.response.json().data.stores;",
+                  "pm.test('tem lojas', () => pm.expect(s.length).to.be.above(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Produto por descrição",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/products?q=coca cola&limit=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "products"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "coca cola",
+                  "description": "descrição (aceita % como no Consinco) ou PLU/EAN"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            },
+            "description": "Guarda o primeiro PLU achado na variável `plu`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "const p = pm.response.json().data.products;",
+                  "if (p.length) pm.collectionVariables.set('plu', p[0].code);",
+                  "pm.test('achou produto', () => pm.expect(p.length).to.be.above(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Produto por PLU/EAN",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/products?q={{plu}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "products"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "{{plu}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "pm.test('achado por código', () => pm.expect(pm.response.json().data.products[0].matched_by).to.be.oneOf(['PLU','EAN','DUN','Interno']));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Categorias",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/categories?q=bebidas",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "categories"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "bebidas"
+                }
+              ]
+            },
+            "description": "Todas as palavras precisam aparecer no caminho. Guarda a primeira em `category`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "const c = pm.response.json().data.categories;",
+                  "if (c.length) pm.collectionVariables.set('category', c[0].code);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Compradores",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/buyers?q=",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "buyers"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "",
+                  "description": "opcional: parte do nome"
+                }
+              ]
+            },
+            "description": "Guarda o primeiro comprador ativo em `buyer`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "const b = pm.response.json().data.buyers.filter(x => x.active);",
+                  "if (b.length) pm.collectionVariables.set('buyer', b[0].code);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fornecedores",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/suppliers?q=ambev&limit=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "suppliers"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "ambev"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            },
+            "description": "Guarda o primeiro em `supplier`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "const f = pm.response.json().data.suppliers;",
+                  "if (f.length) pm.collectionVariables.set('supplier', f[0].code);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Lucratividade",
+      "item": [
+        {
+          "name": "Referência Python (loja 1, out × nov)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?stores=1&start=2026-11-01&end=2026-11-10&base_start=2026-10-01&base_end=2026-10-10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "1"
+                },
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-10"
+                },
+                {
+                  "key": "base_start",
+                  "value": "2026-10-01"
+                },
+                {
+                  "key": "base_end",
+                  "value": "2026-10-10"
+                }
+              ]
+            },
+            "description": "Tem que bater com a Análise de Lucratividade em Python: 34,45% (base) → 34,60% (período)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "const t = pm.response.json().data.totals;",
+                  "pm.test('base = 34,45% (Python)', () => pm.expect(t.base.margin_pct).to.be.closeTo(34.45, 0.011));",
+                  "pm.test('período = 34,60% (Python)', () => pm.expect(t.period.margin_pct).to.be.closeTo(34.60, 0.011));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Últimos 7 dias com hoje, por canal",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?stores={{store}}&start={{days_ago_6}}&end={{today}}&group_by=channel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "start",
+                  "value": "{{days_ago_6}}"
+                },
+                {
+                  "key": "end",
+                  "value": "{{today}}"
+                },
+                {
+                  "key": "group_by",
+                  "value": "channel"
+                }
+              ]
+            },
+            "description": "Inclui hoje: o dia vem da base produção e o período sai marcado \"(hoje parcial, até HH:MM)\"."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = n => { const x = new Date(); x.setDate(x.getDate() + n);",
+                  "  return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };",
+                  "pm.collectionVariables.set('today', d(0));",
+                  "pm.collectionVariables.set('days_ago_6', d(-6));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "pm.test('marca hoje como parcial', () => pm.expect(pm.response.json().data.period).to.match(/hoje parcial/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Mês × mês anterior por categoria nível 1",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?stores={{store}}&start=2026-11-01&end=2026-11-30&base_start=2026-10-01&base_end=2026-10-30&group_by=category_level1&order_by=profit_change&order=asc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-30"
+                },
+                {
+                  "key": "base_start",
+                  "value": "2026-10-01"
+                },
+                {
+                  "key": "base_end",
+                  "value": "2026-10-30"
+                },
+                {
+                  "key": "group_by",
+                  "value": "category_level1"
+                },
+                {
+                  "key": "order_by",
+                  "value": "profit_change"
+                },
+                {
+                  "key": "order",
+                  "value": "asc"
+                }
+              ]
+            },
+            "description": "Ordenado pela maior queda de lucro primeiro."
+          },
+          "response": []
+        },
+        {
+          "name": "Top 10 produtos (others fecha o total)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?stores={{store}}&start=2026-11-01&end=2026-11-30&group_by=product&limit=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-30"
+                },
+                {
+                  "key": "group_by",
+                  "value": "product"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "const d = pm.response.json().data;",
+                  "const soma = d.groups.reduce((s, g) => s + g.sales, 0) + (d.others ? d.others.sales : 0);",
+                  "pm.test('grupos + others = total', () => pm.expect(soma).to.be.closeTo(d.totals.period.sales, 1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Comprador por fornecedor",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?start=2026-11-01&end=2026-11-30&buyers={{buyer}}&group_by=supplier&limit=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-30"
+                },
+                {
+                  "key": "buyers",
+                  "value": "{{buyer}}"
+                },
+                {
+                  "key": "group_by",
+                  "value": "supplier"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Produto por loja",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?start=2026-11-01&end=2026-11-30&products={{plu}}&group_by=store",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-30"
+                },
+                {
+                  "key": "products",
+                  "value": "{{plu}}"
+                },
+                {
+                  "key": "group_by",
+                  "value": "store"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Categoria por mês (série)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?stores=all&start=2026-09-01&end=2026-11-30&categories={{category}}&group_by=month",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "all"
+                },
+                {
+                  "key": "start",
+                  "value": "2026-09-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-30"
+                },
+                {
+                  "key": "categories",
+                  "value": "{{category}}"
+                },
+                {
+                  "key": "group_by",
+                  "value": "month"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Só iFood por dia",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?start=2026-11-01&end=2026-11-30&channels=ifood&group_by=day&limit=31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-30"
+                },
+                {
+                  "key": "channels",
+                  "value": "ifood"
+                },
+                {
+                  "key": "group_by",
+                  "value": "day"
+                },
+                {
+                  "key": "limit",
+                  "value": "31"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Todas as lojas por loja (a mais pesada)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?start=2026-11-01&end=2026-11-30&group_by=store&limit=50",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-30"
+                },
+                {
+                  "key": "group_by",
+                  "value": "store"
+                },
+                {
+                  "key": "limit",
+                  "value": "50"
+                }
+              ]
+            },
+            "description": "Mede o tempo da consulta mais pesada (todas as lojas, mês inteiro)."
+          },
+          "response": []
+        },
+        {
+          "name": "ERRO esperado: período > 92 dias",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?start=2026-01-01&end=2026-11-30",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "start",
+                  "value": "2026-01-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-30"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400 (erro esperado)', () => pm.response.to.have.status(400));",
+                  "pm.test('mensagem explica a correção', () => pm.expect(pm.response.json().message).to.match(/máximo é 92/i));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ERRO esperado: data futura",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?start=2026-11-01&end=2030-01-01",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2030-01-01"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400 (erro esperado)', () => pm.response.to.have.status(400));",
+                  "pm.test('mensagem explica a correção', () => pm.expect(pm.response.json().message).to.match(/depois de hoje/i));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ERRO esperado: loja fora da análise",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?stores=6&start=2026-11-01&end=2026-11-10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "6"
+                },
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-10"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400 (erro esperado)', () => pm.response.to.have.status(400));",
+                  "pm.test('mensagem explica a correção', () => pm.expect(pm.response.json().message).to.match(/Lojas válidas/i));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ERRO esperado: base sobrepõe período",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/profitability?start=2026-11-01&end=2026-11-10&base_start=2026-11-05&base_end=2026-11-15",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "profitability"
+              ],
+              "query": [
+                {
+                  "key": "start",
+                  "value": "2026-11-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-11-10"
+                },
+                {
+                  "key": "base_start",
+                  "value": "2026-11-05"
+                },
+                {
+                  "key": "base_end",
+                  "value": "2026-11-15"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400 (erro esperado)', () => pm.response.to.have.status(400));",
+                  "pm.test('mensagem explica a correção', () => pm.expect(pm.response.json().message).to.match(/sobrep/i));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Preço e concorrência",
+      "item": [
+        {
+          "name": "Simulação (preço e margem atuais)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/products/{{plu}}/price?store={{store}}&pack=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "products",
+                "{{plu}}",
+                "price"
+              ],
+              "query": [
+                {
+                  "key": "store",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "pack",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Mesmos números do Simulador de Preços para o produto/loja."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "pm.test('tem custo líquido', () => pm.expect(pm.response.json().data.net_cost).to.be.a('number'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Margem num preço informado",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/products/{{plu}}/price?store={{store}}&price=9.99",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "products",
+                "{{plu}}",
+                "price"
+              ],
+              "query": [
+                {
+                  "key": "store",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "price",
+                  "value": "9.99"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Preço para margem alvo",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/products/{{plu}}/price?store={{store}}&target_margin=25",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "products",
+                "{{plu}}",
+                "price"
+              ],
+              "query": [
+                {
+                  "key": "store",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "target_margin",
+                  "value": "25"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Cálculo reverso (custo NF máximo)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/products/{{plu}}/price?store={{store}}&price=9.99&target_margin=25",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "products",
+                "{{plu}}",
+                "price"
+              ],
+              "query": [
+                {
+                  "key": "store",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "price",
+                  "value": "9.99"
+                },
+                {
+                  "key": "target_margin",
+                  "value": "25"
+                }
+              ]
+            },
+            "description": "Com preço e margem juntos: quanto o fornecedor pode cobrar de custo NF."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "pm.test('tem cálculo reverso', () => pm.expect(pm.response.json().data.reverse_calculation).to.be.an('object'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Concorrentes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/products/{{plu}}/competitors?store={{store}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "products",
+                "{{plu}}",
+                "competitors"
+              ],
+              "query": [
+                {
+                  "key": "store",
+                  "value": "{{store}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "ERRO esperado: produto inexistente",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/products/999999999/price?store={{store}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "products",
+                "999999999",
+                "price"
+              ],
+              "query": [
+                {
+                  "key": "store",
+                  "value": "{{store}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404 (erro esperado)', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Estoque",
+      "item": [
+        {
+          "name": "Estoque do comprador na loja",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/stock?stores={{store}}&buyers={{buyer}}&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "stock"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "buyers",
+                  "value": "{{buyer}}"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 e error:false', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().error).to.eql(false);",
+                  "});",
+                  "pm.test('tem resumo por situação', () => pm.expect(pm.response.json().data.summary_by_situation).to.be.an('array'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Só rupturas da categoria",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/stock?stores={{store}}&categories={{category}}&situation=stockout&limit=50",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "stock"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "{{store}}"
+                },
+                {
+                  "key": "categories",
+                  "value": "{{category}}"
+                },
+                {
+                  "key": "situation",
+                  "value": "stockout"
+                },
+                {
+                  "key": "limit",
+                  "value": "50"
+                }
+              ]
+            },
+            "description": "situation: negative_stock, stockout, near_stockout, excess, no_sales, expiry_risk, normal"
+          },
+          "response": []
+        },
+        {
+          "name": "Produto em todas as lojas",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/stock?products={{plu}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "stock"
+              ],
+              "query": [
+                {
+                  "key": "products",
+                  "value": "{{plu}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "ERRO esperado: sem filtro",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/acpp/stock?stores={{store}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "acpp",
+                "stock"
+              ],
+              "query": [
+                {
+                  "key": "stores",
+                  "value": "{{store}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400 (erro esperado)', () => pm.response.to.have.status(400));",
+                  "pm.test('mensagem explica a correção', () => pm.expect(pm.response.json().message).to.match(/ao menos um filtro/i));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:4099/global"
+    },
+    {
+      "key": "username",
+      "value": ""
+    },
+    {
+      "key": "password",
+      "value": ""
+    },
+    {
+      "key": "store",
+      "value": "1"
+    },
+    {
+      "key": "plu",
+      "value": ""
+    },
+    {
+      "key": "category",
+      "value": ""
+    },
+    {
+      "key": "buyer",
+      "value": ""
+    },
+    {
+      "key": "supplier",
+      "value": ""
+    },
+    {
+      "key": "today",
+      "value": ""
+    },
+    {
+      "key": "days_ago_6",
+      "value": ""
+    }
+  ]
+}

@@ -131,6 +131,7 @@ Detalhes, rotas cobertas e roteiro de validação manual: [`docs/gipp-auditoria-
 - **GTPP** (Gestão de Tarefas) — tarefas, itens, usuários, histórico, score
 - **GIPP-RH** — compensações, beneficiários, recibos de pagamento
 - **BPPP** (Busca de Preço) — consulta de preço/estoque no Consinco (somente leitura)
+- **ACPP** (Análise Comercial) — venda, lucratividade, preço/margem, concorrência e estoque no Consinco (somente leitura; base do assistente virtual do comercial)
 - **miepp** (Mídia Interna e Externa) — mídia indoor digital: telas, playlists, agendamento, comandos remotos
 - **Auth** — login/logout/me via cookie
 
@@ -199,6 +200,25 @@ para uma query só com campos apagados depois.
 
 Detalhes: [`docs/repp.md`](docs/repp.md). DDL: `GIPP-SQL/re-reserva-espacos-deploy.sql`,
 `GIPP-SQL/re-notificacoes-deploy.sql` e `GIPP-SQL/re-lembrete-deploy.sql`.
+
+### ⚠️ ACPP (análise comercial) — pool Oracle próprio e trava srvora01
+
+- Lucratividade é o `vlrlucratividadeliq` do DW com os critérios do relatório
+  16127 (`domain/acpp/acpp.constants.js`) — não inventar fórmula. O DW só tem
+  até ontem; hoje vem da base produção, somado na mesma chave.
+- O ACPP **não** usa o `oracleQuery` compartilhado: tem pool próprio
+  (`createOraclePool`, 2 conexões) para não tirar conexão do BPPP, e cada
+  consulta confere `SERVER_HOST` = `srvora01` (o `srvora02` tem dados antigos e
+  responde sem erro). Ver `repositories/oracle/acpp.oracle.connection.js`.
+- Validar contra o Consinco real com `scripts/acpp-smoke.js` (imagem
+  descartável, só leitura) antes de deploy que mexa no módulo.
+- A análise de Lucratividade (Excel + PDF) é **fila**: `POST /acpp/reports`
+  só grava em `acpp_reports`; quem gera é o worker `acpp-report-worker` (app
+  PM2, `instances: 1`). Nunca gerar análise dentro da API (cluster de 2,
+  minutos de Oracle + Chromium). Arquivos em `storage/acpp/reports`, nada é
+  apagado automaticamente. DDL: `repositories/mysql/acpp-reports.sql`.
+
+Detalhes, rotas e decisões: [`docs/acpp.md`](docs/acpp.md).
 
 ### ⚠️ Gestão de Acessos (`/access/*`) — registro de alterações com revisão
 
@@ -269,3 +289,12 @@ Seed: `src/modules/global/repositories/mysql/bppp-permissions.sql`
 
 Papéis: `CPPP_RH` (USE + ADJUST) e `CPPP_MANAGER` (os três). Seed em
 `GIPP-SQL/cppp-deploy.sql`.
+
+## Permissões ACPP
+| Código | Escopo |
+|---|---|
+| `ACPP_USE` | Todas as rotas `/acpp` (leitura): venda, lucratividade, preço/margem, concorrência, estoque |
+| `ACPP_MANAGE` | Administração do módulo (hoje equivale a `ACPP_USE`) |
+
+Não herda de `EPP_USE` (margem é do comercial). Seed:
+`src/modules/global/repositories/mysql/acpp-permissions.sql`

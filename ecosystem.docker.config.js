@@ -154,6 +154,38 @@ module.exports = {
       env: {
         NODE_ENV: "production"
       }
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Fila de análises de Lucratividade do ACPP (Excel + PDF)
+    // ─────────────────────────────────────────────────────────────────────────
+    //
+    // ⚠️ `instances: 1`: a fila roda uma análise por vez, na ordem dos
+    //    pedidos. A rota da tela só enfileira (`acpp_reports`). Pesado
+    //    (minutos de Oracle pelo pool próprio do ACPP e um Chromium para o
+    //    PDF), mas fora do cluster da API — não tira processo de quem atende.
+    //
+    // Parar no meio (deploy) não perde nada: a análise "rodando" vira
+    // "interrompida" no próximo boot e a pessoa gera de novo.
+    {
+      name: "acpp-report-worker",
+      script: "./src/workers/acpp-report-worker.js",
+
+      exec_mode: "fork",
+      instances: 1,
+
+      kill_timeout: 30000,
+      exp_backoff_restart_delay: 100,
+      max_memory_restart: "1G",
+
+      error_file: "/app/logs/acpp-report-worker-error.log",
+      out_file: "/app/logs/acpp-report-worker-out.log",
+      merge_logs: true,
+      log_date_format: "YYYY-MM-DD HH:mm:ss",
+
+      env: {
+        NODE_ENV: "production"
+      }
     }
   ]
 };

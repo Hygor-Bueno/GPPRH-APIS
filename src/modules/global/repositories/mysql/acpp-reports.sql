@@ -1,0 +1,39 @@
+-- =============================================================================
+-- ACPP — fila de análises (relatório de Lucratividade em Excel + PDF)
+-- Banco: global (poolGlobal). Rodar UMA vez antes do deploy.
+--
+-- Quem grava: a API enfileira (POST /acpp/reports); só o worker
+-- `acpp-report-worker` (app PM2, instances: 1) executa. Todos com ACPP_USE
+-- veem todas as análises, com o nome de quem pediu (decisão de 2026-12-08).
+-- Os arquivos ficam em ACPP_REPORTS_DIR (padrão ./storage/acpp/reports) e
+-- nada é apagado automaticamente.
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS acpp_reports (
+    id                 INT UNSIGNED     NOT NULL AUTO_INCREMENT,
+    kind               VARCHAR(20)      NOT NULL DEFAULT 'profitability',
+    requested_by       INT              NOT NULL COMMENT '_user.id de quem pediu',
+    requested_by_name  VARCHAR(150)     NOT NULL,
+    params             JSON             NOT NULL COMMENT 'pedido como veio da tela',
+    request            JSON             NOT NULL COMMENT 'pedido validado: códigos + rótulos',
+    filters_label      VARCHAR(500)     NULL,
+    p1_start           DATE             NOT NULL,
+    p1_end             DATE             NOT NULL,
+    p2_start           DATE             NOT NULL,
+    p2_end             DATE             NOT NULL,
+    status             ENUM('queued','running','done','error','cancelled','interrupted') NOT NULL DEFAULT 'queued',
+    message            VARCHAR(500)     NULL,
+    cancel_requested   TINYINT(1)       NOT NULL DEFAULT 0,
+    margin0            DECIMAL(12,8)    NULL COMMENT 'lucratividade % do período 1 (fração)',
+    margin1            DECIMAL(12,8)    NULL COMMENT 'lucratividade % do período 2 (fração)',
+    xlsx_file          VARCHAR(100)     NULL COMMENT 'nome no disco, dentro de ACPP_REPORTS_DIR',
+    pdf_file           VARCHAR(100)     NULL,
+    warnings           JSON             NULL,
+    error_detail       VARCHAR(1000)    NULL COMMENT 'erro técnico (não vai para a tela)',
+    created_at         DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at         DATETIME         NULL,
+    finished_at        DATETIME         NULL,
+    PRIMARY KEY (id),
+    KEY idx_acpp_reports_status (status, id),
+    KEY idx_acpp_reports_user (requested_by, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

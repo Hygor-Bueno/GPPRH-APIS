@@ -119,4 +119,40 @@ function buildIntList(ids) {
     }).join(',');
 }
 
-module.exports = { getOraclePool, oracleQuery, buildIntList };
+/**
+ * Cria um pool Oracle PRÓPRIO, separado do compartilhado de `getOraclePool()`.
+ *
+ * Mesmas credenciais e mesma inicialização do Instant Client (Thick mode) do
+ * pool compartilhado — só o tamanho muda. Existe para que um módulo de
+ * consultas pesadas (ex.: ACPP, análise comercial) não ocupe as conexões que
+ * as telas rápidas (BPPP) usam. Quem chama guarda a promise e a reaproveita.
+ *
+ * @param {{poolMin?:number, poolMax?:number, queueTimeout?:number}} [options]
+ * @returns {Promise<oracledb.Pool>}
+ * @throws {Error} Se oracledb não estiver instalado ou variáveis de ambiente ausentes.
+ */
+function createOraclePool({ poolMin = 0, poolMax = 2, queueTimeout = 60000 } = {}) {
+    if (!oracledb) {
+        throw new Error(
+            'oracledb não está instalado. Execute: npm install oracledb ' +
+            'e instale o Oracle Instant Client no servidor.'
+        );
+    }
+    if (!process.env.ORACLE_USER || !process.env.ORACLE_CONNECT_STRING) {
+        throw new Error(
+            'Variáveis de ambiente Oracle não configuradas: ORACLE_USER, ORACLE_PASSWORD, ORACLE_CONNECT_STRING'
+        );
+    }
+    _initClient();
+    return oracledb.createPool({
+        user:          process.env.ORACLE_USER,
+        password:      process.env.ORACLE_PASSWORD,
+        connectString: process.env.ORACLE_CONNECT_STRING,
+        poolMin,
+        poolMax,
+        poolIncrement: 1,
+        queueTimeout,
+    });
+}
+
+module.exports = { getOraclePool, oracleQuery, buildIntList, createOraclePool };

@@ -53,6 +53,9 @@ const DOSSIER_ERRORS = Object.freeze({
 /** Pior caso medido no design: 53 páginas, ~1,4 MB. Folga para o servidor carregado. */
 const PAGE_TIMEOUT_MS = 90000;
 
+/** Margem do dossiê (cabeçalho com logo). */
+const DEFAULT_MARGIN = Object.freeze({ top: '24mm', right: '14mm', bottom: '18mm', left: '14mm' });
+
 const MAX_ACTIVE = 2;
 const MAX_QUEUED = 4;
 
@@ -84,7 +87,9 @@ class PuppeteerTaskDossierRenderer extends DossierPdfRendererPort {
 
     /**
      * HTML pronto → PDF A4 com cabeçalho e rodapé do Puppeteer.
-     * @param {{ html: string, headerTemplate: string, footerTemplate: string }} input
+     * @param {{ html: string, headerTemplate: string, footerTemplate: string,
+     *   margin?: { top: string, right: string, bottom: string, left: string } }} input
+     *   `margin` opcional (o relatório de Lucratividade do ACPP usa a da ferramenta antiga).
      * @returns {Promise<Buffer>}
      */
     async renderPdf(input) {
@@ -108,7 +113,7 @@ class PuppeteerTaskDossierRenderer extends DossierPdfRendererPort {
     }
 
     /** @private */
-    async _print(page, { html, headerTemplate, footerTemplate }) {
+    async _print(page, { html, headerTemplate, footerTemplate, margin = DEFAULT_MARGIN }) {
         page.setDefaultTimeout(PAGE_TIMEOUT_MS);
         // Sem rede: tudo é inline (miniaturas e logo em data URI).
         await page.setContent(html, { waitUntil: 'load', timeout: PAGE_TIMEOUT_MS });
@@ -118,7 +123,7 @@ class PuppeteerTaskDossierRenderer extends DossierPdfRendererPort {
             printBackground: true,
             displayHeaderFooter: true,
             preferCSSPageSize: false,
-            margin: { top: '24mm', right: '14mm', bottom: '18mm', left: '14mm' },
+            margin,
             headerTemplate,
             footerTemplate,
             timeout: PAGE_TIMEOUT_MS,

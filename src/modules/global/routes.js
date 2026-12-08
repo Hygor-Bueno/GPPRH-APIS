@@ -70,6 +70,7 @@ const activeDirectoryUsersController = require('./controllers/ActiveDirectoryUse
 const mieppRoutes = require('./miepp.routes');
 const cpppRoutes = require('./cppp.routes');
 const reppRoutes = require('./repp.routes');
+const acppRoutes = require('./acpp.routes');
 const { upload: fileUpload } = require('../../utils/file/file.service');
 const authMiddleware = require('../../middlewares/auth.middleware');
 const upload = require('../../middlewares/upload.middleware');
@@ -3458,6 +3459,18 @@ router.use('/cppp', cpppRoutes);
  * Prefixo final: `/api/v1/global/spaces/...`
  */
 router.use('/spaces', reppRoutes);
+
+/**
+ * Suite ACPP — Análise Comercial Peg Pese (venda, lucratividade, preço,
+ * concorrência e estoque no Consinco; base do assistente virtual do comercial).
+ *
+ * Roteador próprio (`acpp.routes.js`): a suite é auto-contida, somente leitura,
+ * e usa um pool Oracle próprio com trava de servidor — o cabeçalho de lá
+ * documenta o porquê.
+ *
+ * Prefixo final: `/api/v1/global/acpp/...`
+ */
+router.use('/acpp', acppRoutes);
 
 /**
  * @route GET /active-directory-users
