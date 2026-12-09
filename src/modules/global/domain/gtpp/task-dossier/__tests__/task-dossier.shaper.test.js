@@ -193,6 +193,17 @@ describe('task-dossier.shaper', () => {
             expect(html).toContain('Abrir a tarefa no GTPP');
         });
 
+        it('should draw the WhatsApp marks of comments and chat, escaped', () => {
+            const data = makeData({
+                responses: [{ id: 100, task_item_id_fk: 11, comment: '*feito* <script>x</script>\n- um', created_at: '2026-10-14T07:50:00', author: 'FULANO' }],
+                messages: [{ id: 1, description: '_oi_', date_time: '2026-10-14 16:09:39', author: 'FULANO', file_id: null }],
+            });
+            const html = renderTaskDossierHtml(buildTaskDossier({ data, generatedAt: new Date(), viewer: { id: 1, name: 'X' } }));
+            expect(html).toContain('<b>feito</b> &lt;script&gt;x&lt;/script&gt;</div><ul><li>um</li></ul>');
+            expect(html).toContain('<i>oi</i>');
+            expect(html).not.toContain('<script>x');
+        });
+
         it('should drop a non-http url in the template', () => {
             const d = { ...withLinks, task: { ...withLinks.task, url: 'javascript:alert(1)' } };
             expect(renderTaskDossierHtml(d)).not.toContain('javascript:alert(1)');
