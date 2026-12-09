@@ -220,6 +220,26 @@ Detalhes: [`docs/repp.md`](docs/repp.md). DDL: `GIPP-SQL/re-reserva-espacos-depl
 
 Detalhes, rotas e decisões: [`docs/acpp.md`](docs/acpp.md).
 
+### ⚠️ OCPP (ocorrências e B.O.s) — referência ao Protheus, anexo restrito
+
+Tabelas `ocpp_*` no MySQL `global`; rotas `/ocpp/*` declaradas direto no
+`modules/global/routes.js` (sem roteador próprio).
+
+- Filial e representante são **referência** ao Protheus (VARCHAR com zeros à
+  esquerda), nunca cópia. A matrícula só identifica o colaborador **com a
+  filial** (`representative_branch_code` + `representative_mat`).
+- Ocorrências, B.O.s e naturezas têm permissões **independentes**
+  (`OCPP_*_OCCURRENCE` / `OCPP_BO_*` / `OCPP_NATURE_*`). Vincular B.O. a
+  ocorrência exige também `OCPP_CREATE_OCCURRENCE`.
+- Ocorrência finalizada não recebe atualização (409); reabrir exige motivo.
+  Situação e "virou processo" gravam linha no histórico na mesma transação.
+  Atualização não tem DELETE.
+- `OCPP` está em `RESTRICTED_MODULES` do `files.controller`: o PDF do B.O. só
+  sai por `/ocpp/.../file`.
+
+Detalhes: [`docs/ocpp.md`](docs/ocpp.md). Seed:
+`src/modules/global/repositories/mysql/ocpp-permissions.sql`.
+
 ### ⚠️ Gestão de Acessos (`/access/*`) — registro de alterações com revisão
 
 Desde 28/10/2026 **toda** escrita em `/access/*` vale na hora e grava uma
@@ -298,3 +318,18 @@ Papéis: `CPPP_RH` (USE + ADJUST) e `CPPP_MANAGER` (os três). Seed em
 
 Não herda de `EPP_USE` (margem é do comercial). Seed:
 `src/modules/global/repositories/mysql/acpp-permissions.sql`
+
+## Permissões OCPP
+| Código | Escopo |
+|---|---|
+| `OCPP_VIEW_OCCURRENCE` | Consultar ocorrências, atualizações e naturezas; B.O.s vinculados |
+| `OCPP_CREATE_OCCURRENCE` | Registrar ocorrência e lançar atualização |
+| `OCPP_UPDATE_OCCURRENCE` | Editar, finalizar/reabrir, marcar processo, corrigir atualização |
+| `OCPP_BO_VIEW` | Consultar B.O.s e abrir os PDFs |
+| `OCPP_BO_CREATE` | Lançar B.O. |
+| `OCPP_BO_UPDATE` | Editar B.O. e vincular/desvincular de ocorrência |
+| `OCPP_NATURE_VIEW` | Consultar naturezas |
+| `OCPP_NATURE_CREATE` | Cadastrar natureza |
+| `OCPP_NATURE_UPDATE` | Editar e ativar/desativar natureza |
+
+Papéis: `OCPP_VIEWER`, `OCPP_OPERATOR`, `OCPP_MANAGER`, `OCPP_BO_OPERATOR`, `OCPP_NATURE_MANAGER`.

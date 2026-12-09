@@ -22,12 +22,16 @@ const { AppError }    = require('../../../errors/app.error');
  * não existisse — e só é servido pela rota do próprio módulo, com permissão
  * (`GET /cppp/adjustments/:id/attachment`).
  *
+ * `OCPP`: PDF de boletim de ocorrência (dados pessoais) e anexos das
+ * ocorrências — saem só por `GET /ocpp/police-reports/:id/file` e
+ * `GET /ocpp/occurrences/:id/updates/:updateId/file`, com permissão.
+ *
  * O módulo sai do `file_path` (`storage/uploads/<MÓDULO>/...`). Efeito da
  * deduplicação por hash do `FileService`: se os MESMOS bytes já tinham sido
  * enviados por outro módulo, o registro é o antigo e não fica restrito — mas
  * aí o conteúdo já estava exposto antes.
  */
-const RESTRICTED_MODULES = new Set(['CPPP']);
+const RESTRICTED_MODULES = new Set(['CPPP', 'OCPP']);
 
 function assertServableHere(record) {
     const module = /^storage\/uploads\/([A-Z]{2,8})\//.exec(String(record?.file_path ?? ''))?.[1];

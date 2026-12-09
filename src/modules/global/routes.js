@@ -71,6 +71,11 @@ const mieppRoutes = require('./miepp.routes');
 const cpppRoutes = require('./cppp.routes');
 const reppRoutes = require('./repp.routes');
 const acppRoutes = require('./acpp.routes');
+const ocppNatureController = require('./controllers/ocpp-nature.controller');
+const ocppOccurrenceController = require('./controllers/ocpp-occurrence.controller');
+const ocppPoliceReportController = require('./controllers/ocpp-police-report.controller');
+const ocppAccess = require('./domain/ocpp/ocpp-access.rules');
+const ocppSchema = require('../../schemas/ocpp.schema');
 const { upload: fileUpload } = require('../../utils/file/file.service');
 const authMiddleware = require('../../middlewares/auth.middleware');
 const upload = require('../../middlewares/upload.middleware');
@@ -3471,6 +3476,265 @@ router.use('/spaces', reppRoutes);
  * Prefixo final: `/api/v1/global/acpp/...`
  */
 router.use('/acpp', acppRoutes);
+
+// ─── OCPP — Ocorrências e boletins de ocorrência ─────────────────────────────
+// Tabelas `ocpp_*` no MySQL `global`. Filial e colaborador são referência ao
+// Protheus (texto com zeros à esquerda). Permissões em
+// `domain/ocpp/ocpp-access.rules.js` (seed `ocpp-permissions.sql`): ocorrências
+// e B.O.s são grupos independentes. Anexos ficam no `_files` (módulo OCPP,
+// restrito na rota genérica `/files/:fileId`) e só saem pelas rotas `.../file`.
+
+// ─── OCPP — Naturezas ────────────────────────────────────────────────────────
+
+/**
+ * @route GET /ocpp/natures
+ * @description Naturezas, ativas primeiro. Filtros: `active` (0/1; vazio = todas), `search` (título).
+ * @access OCPP_NATURE_VIEW / CREATE / UPDATE, ou qualquer permissão de ocorrência (filtro e seletor)
+ */
+router.get('/ocpp/natures',
+    authMiddleware,
+    canAny(ocppAccess.CAN_VIEW_NATURES),
+    validate(ocppSchema.listNatureQuerySchema, 'query'),
+    asyncHandler(ocppNatureController.list));
+
+/**
+ * @route GET /ocpp/natures/:id
+ * @access OCPP_NATURE_VIEW / CREATE / UPDATE, ou qualquer permissão de ocorrência (filtro e seletor)
+ */
+router.get('/ocpp/natures/:id',
+    authMiddleware,
+    canAny(ocppAccess.CAN_VIEW_NATURES),
+    asyncHandler(ocppNatureController.get));
+
+/**
+ * @route POST /ocpp/natures
+ * @description Cria. Body: `title`, `description`, `generates_bo` (0/1), `insurance_covered` (0/1).
+ * Título repetido → 409 `OCPP_NATURE_TITLE_TAKEN`.
+ * @access OCPP_NATURE_CREATE
+ */
+router.post('/ocpp/natures',
+    authMiddleware,
+    canAny(ocppAccess.CAN_CREATE_NATURES),
+    validate(ocppSchema.createNatureSchema),
+    asyncHandler(ocppNatureController.create));
+
+/**
+ * @route PUT /ocpp/natures/:id
+ * @description Edita os campos enviados (os mesmos do POST, todos opcionais).
+ * @access OCPP_NATURE_UPDATE
+ */
+router.put('/ocpp/natures/:id',
+    authMiddleware,
+    canAny(ocppAccess.CAN_UPDATE_NATURES),
+    validate(ocppSchema.updateNatureSchema),
+    asyncHandler(ocppNatureController.update));
+
+/**
+ * @route PATCH /ocpp/natures/:id/active
+ * @description Ativa ou desativa. Body: `{ active: 0 | 1 }`. Natureza não tem exclusão.
+ * @access OCPP_NATURE_UPDATE
+ */
+router.patch('/ocpp/natures/:id/active',
+    authMiddleware,
+    canAny(ocppAccess.CAN_UPDATE_NATURES),
+    validate(ocppSchema.natureActiveSchema),
+    asyncHandler(ocppNatureController.setActive));
+
+// ─── OCPP — Ocorrências ───────────────────────────────────────────────────────
+
+/**
+ * @route GET /ocpp/occurrences
+ * @description Lista paginada. Filtros: `date_start`, `date_end` (AAAA-MM-DD, sobre
+ * `occurred_at`), `branch_code`, `nature_id`, `status` (0 em andamento / 1 finalizada),
+ * `resulted_in_criminal_proceedings`, `search` (título), `page`, `limit`.
+ * @access OCPP_VIEW_OCCURRENCE, OCPP_CREATE_OCCURRENCE ou OCPP_UPDATE_OCCURRENCE
+ */
+router.get('/ocpp/occurrences',
+    authMiddleware,
+    canAny(ocppAccess.CAN_VIEW_OCCURRENCES),
+    validate(ocppSchema.listOccurrenceQuerySchema, 'query'),
+    asyncHandler(ocppOccurrenceController.list));
+
+/**
+ * @route GET /ocpp/occurrences/:id
+ * @description Detalhe: ocorrência, B.O.s vinculados e histórico de atualizações.
+ * @access OCPP_VIEW_OCCURRENCE, OCPP_CREATE_OCCURRENCE ou OCPP_UPDATE_OCCURRENCE
+ */
+router.get('/ocpp/occurrences/:id',
+    authMiddleware,
+    canAny(ocppAccess.CAN_VIEW_OCCURRENCES),
+    asyncHandler(ocppOccurrenceController.get));
+
+/**
+ * @route POST /ocpp/occurrences
+ * @description Cria em andamento. Body: `occurred_at`, `branch_code`, `nature_id`
+ * (ativa), `title`, `description?`.
+ * @access OCPP_CREATE_OCCURRENCE
+ */
+router.post('/ocpp/occurrences',
+    authMiddleware,
+    canAny(ocppAccess.CAN_CREATE_OCCURRENCES),
+    validate(ocppSchema.createOccurrenceSchema),
+    asyncHandler(ocppOccurrenceController.create));
+
+/**
+ * @route PUT /ocpp/occurrences/:id
+ * @description Edita os campos enviados (os mesmos do POST, todos opcionais).
+ * @access OCPP_UPDATE_OCCURRENCE
+ */
+router.put('/ocpp/occurrences/:id',
+    authMiddleware,
+    canAny(ocppAccess.CAN_UPDATE_OCCURRENCES),
+    validate(ocppSchema.updateOccurrenceSchema),
+    asyncHandler(ocppOccurrenceController.update));
+
+/**
+ * @route PATCH /ocpp/occurrences/:id/status
+ * @description Finaliza (1) ou reabre (0). Body: `{ status, reason? }` — reabrir
+ * exige `reason` (400 `OCPP_REOPEN_REASON_REQUIRED`). Grava linha no histórico.
+ * @access OCPP_UPDATE_OCCURRENCE
+ */
+router.patch('/ocpp/occurrences/:id/status',
+    authMiddleware,
+    canAny(ocppAccess.CAN_UPDATE_OCCURRENCES),
+    validate(ocppSchema.occurrenceStatusSchema),
+    asyncHandler(ocppOccurrenceController.setStatus));
+
+/**
+ * @route PATCH /ocpp/occurrences/:id/criminal-proceedings
+ * @description Marca (1) ou desmarca (0) que a ocorrência virou processo. Body:
+ * `{ value }`. Grava linha no histórico.
+ * @access OCPP_UPDATE_OCCURRENCE
+ */
+router.patch('/ocpp/occurrences/:id/criminal-proceedings',
+    authMiddleware,
+    canAny(ocppAccess.CAN_UPDATE_OCCURRENCES),
+    validate(ocppSchema.criminalProceedingsSchema),
+    asyncHandler(ocppOccurrenceController.setCriminalProceedings));
+
+// ─── OCPP — Atualizações da ocorrência ───────────────────────────────────────
+
+/**
+ * @route GET /ocpp/occurrences/:id/updates
+ * @description Histórico da ocorrência, mais recente primeiro.
+ * @access OCPP_VIEW_OCCURRENCE, OCPP_CREATE_OCCURRENCE ou OCPP_UPDATE_OCCURRENCE
+ */
+router.get('/ocpp/occurrences/:id/updates',
+    authMiddleware,
+    canAny(ocppAccess.CAN_VIEW_OCCURRENCES),
+    asyncHandler(ocppOccurrenceController.listUpdates));
+
+/**
+ * @route POST /ocpp/occurrences/:id/updates
+ * @description Lança atualização (multipart): `action_date`, `description?`,
+ * `file?` (PDF ou imagem) — descrição ou anexo. Ocorrência finalizada → 409
+ * `OCPP_OCCURRENCE_CLOSED`.
+ * @access OCPP_CREATE_OCCURRENCE
+ */
+router.post('/ocpp/occurrences/:id/updates',
+    authMiddleware,
+    canAny(ocppAccess.CAN_CREATE_OCCURRENCES),
+    fileUpload.single('file'),
+    validate(ocppSchema.createOccurrenceUpdateSchema),
+    asyncHandler(ocppOccurrenceController.createUpdate));
+
+/**
+ * @route PUT /ocpp/occurrences/:id/updates/:updateId
+ * @description Corrige (multipart): `action_date?`, `description?`, `file?`
+ * (substitui), `remove_file?` (1 tira o anexo). Não existe exclusão. Só até
+ * 1 hora depois de gravada → 409 `OCPP_UPDATE_EDIT_EXPIRED`.
+ * Ocorrência finalizada → 409 `OCPP_OCCURRENCE_CLOSED`.
+ * @access OCPP_UPDATE_OCCURRENCE
+ */
+router.put('/ocpp/occurrences/:id/updates/:updateId',
+    authMiddleware,
+    canAny(ocppAccess.CAN_UPDATE_OCCURRENCES),
+    fileUpload.single('file'),
+    validate(ocppSchema.updateOccurrenceUpdateSchema),
+    asyncHandler(ocppOccurrenceController.updateUpdate));
+
+/**
+ * @route GET /ocpp/occurrences/:id/updates/:updateId/file
+ * @description Abre o anexo da atualização (sem cache).
+ * @access OCPP_VIEW_OCCURRENCE, OCPP_CREATE_OCCURRENCE ou OCPP_UPDATE_OCCURRENCE
+ */
+router.get('/ocpp/occurrences/:id/updates/:updateId/file',
+    authMiddleware,
+    canAny(ocppAccess.CAN_VIEW_OCCURRENCES),
+    asyncHandler(ocppOccurrenceController.updateFile));
+
+// ─── OCPP — Boletins de ocorrência ───────────────────────────────────────────
+
+/**
+ * @route GET /ocpp/police-reports
+ * @description Lista paginada. Filtros: `report_number` (parte), `branch_code`,
+ * `representative_branch_code` + `representative_mat`, `representative_name`,
+ * `date_start`, `date_end`, `occurrence_id`, `linked` (1 vinculado / 0 avulso).
+ * @access OCPP_BO_VIEW, OCPP_BO_CREATE ou OCPP_BO_UPDATE
+ */
+router.get('/ocpp/police-reports',
+    authMiddleware,
+    canAny(ocppAccess.CAN_VIEW_POLICE_REPORTS),
+    validate(ocppSchema.listPoliceReportQuerySchema, 'query'),
+    asyncHandler(ocppPoliceReportController.list));
+
+/**
+ * @route GET /ocpp/police-reports/:id
+ * @access OCPP_BO_VIEW, OCPP_BO_CREATE ou OCPP_BO_UPDATE
+ */
+router.get('/ocpp/police-reports/:id',
+    authMiddleware,
+    canAny(ocppAccess.CAN_VIEW_POLICE_REPORTS),
+    asyncHandler(ocppPoliceReportController.get));
+
+/**
+ * @route POST /ocpp/police-reports
+ * @description Lança (multipart): `report_number`, `report_date`, `branch_code`,
+ * `representative_branch_code`, `representative_mat`, `occurrence_id?` (exige
+ * também OCPP_CREATE_OCCURRENCE), `file` (PDF, obrigatório). Número repetido não bloqueia:
+ * volta em `warnings`.
+ * @access OCPP_BO_CREATE
+ */
+router.post('/ocpp/police-reports',
+    authMiddleware,
+    canAny(ocppAccess.CAN_CREATE_POLICE_REPORTS),
+    fileUpload.single('file'),
+    validate(ocppSchema.createPoliceReportSchema),
+    asyncHandler(ocppPoliceReportController.create));
+
+/**
+ * @route PUT /ocpp/police-reports/:id
+ * @description Edita os dados enviados (multipart); `file` substitui o PDF.
+ * @access OCPP_BO_UPDATE
+ */
+router.put('/ocpp/police-reports/:id',
+    authMiddleware,
+    canAny(ocppAccess.CAN_UPDATE_POLICE_REPORTS),
+    fileUpload.single('file'),
+    validate(ocppSchema.updatePoliceReportSchema),
+    asyncHandler(ocppPoliceReportController.update));
+
+/**
+ * @route PATCH /ocpp/police-reports/:id/occurrence
+ * @description Vincula ou desvincula. Body: `{ occurrence_id: <id> | null }`.
+ * @access OCPP_BO_UPDATE **e** OCPP_CREATE_OCCURRENCE
+ */
+router.patch('/ocpp/police-reports/:id/occurrence',
+    authMiddleware,
+    canAll(ocppAccess.CAN_LINK_POLICE_REPORT),
+    validate(ocppSchema.policeReportOccurrenceSchema),
+    asyncHandler(ocppPoliceReportController.setOccurrence));
+
+/**
+ * @route GET /ocpp/police-reports/:id/file
+ * @description Abre o PDF (sem cache). Quem só vê ocorrências abre apenas B.O.
+ * vinculado a uma ocorrência.
+ * @access OCPP_BO_VIEW / OCPP_BO_CREATE / OCPP_BO_UPDATE, ou OCPP_VIEW_OCCURRENCE se o B.O. estiver vinculado
+ */
+router.get('/ocpp/police-reports/:id/file',
+    authMiddleware,
+    canAny(ocppAccess.CAN_OPEN_POLICE_REPORT_FILE),
+    asyncHandler(ocppPoliceReportController.file));
 
 /**
  * @route GET /active-directory-users

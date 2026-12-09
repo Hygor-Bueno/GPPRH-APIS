@@ -1,0 +1,177 @@
+/**
+ * @fileoverview Regras puras do OCPP — sem I/O, testáveis sem banco.
+ *
+ * Datas: tudo é hora local sem fuso (o container roda em America/Sao_Paulo e o
+ * MySQL grava DATETIME local). Entrada aceita `AAAA-MM-DD`, `AAAA-MM-DDTHH:mm`
+ * ou `AAAA-MM-DD HH:mm[:ss]`; saída para o banco é `AAAA-MM-DD HH:mm:ss`.
+ *
+ * @module modules/global/domain/ocpp/ocpp.rules
+ */
+
+const { AppError } = require('../../../../errors/app.error');
+const { OcppErrorCode, OccurrenceStatus, DEFAULT_LIMIT, MAX_LIMIT, UPDATE_EDIT_WINDOW_MINUTES } = require('./ocpp.enums');
+
+const DATE_TIME_INPUT = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
+
+/** Folga para relógio de estação um pouco adiantado. */
+const FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
+
+const pad = (n) => String(n).padStart(2, '0');
+
+/**
+ * Valida e normaliza data/hora local.
+ * @param {string} value
+ * @param {string} field - nome do campo, para a mensagem.
+ * @returns {{ db: string, date: Date }} `db` = `AAAA-MM-DD HH:mm:ss`.
+ */
+function parseLocalDateTime(value, field) {
+    const match = DATE_TIME_INPUT.exec(String(value ?? '').trim());
+    if (!match) {
+        throw new AppError(`O campo '${field}' deve estar no formato AAAA-MM-DD ou AAAA-MM-DDTHH:mm.`, 400, {
+            code: OcppErrorCode.InvalidDate,
+        });
+    }
+    const [, y, mo, d, h = '00', mi = '00', s = '00'] = match;
+    const date = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
+    // `new Date` "conserta" 31/02 para 03/03 — aqui isso é data inválida.
+    if (date.getFullYear() !== Number(y) || date.getMonth() !== Number(mo) - 1 || date.getDate() !== Number(d)
+        || Number(h) > 23 || Number(mi) > 59 || Number(s) > 59) {
+        throw new AppError(`O campo '${field}' tem uma data inexistente.`, 400, { code: OcppErrorCode.InvalidDate });
+    }
+    return { db: `${y}-${mo}-${d} ${h}:${mi}:${s}`, date };
+}
+
+/**
+ * Data/hora do fato não pode estar no futuro.
+ * @returns {string} valor para o banco.
+ */
+function pastDateTime(value, field, now = new Date()) {
+    const { db, date } = parseLocalDateTime(value, field);
+    if (date.getTime() > now.getTime() + FUTURE_TOLERANCE_MS) {
+        throw new AppError(`O campo '${field}' não pode estar no futuro.`, 400, { code: OcppErrorCode.DateInFuture });
+    }
+    return db;
+}
+
+/** `Date` → `AAAA-MM-DD HH:mm:ss` local. */
+function toDbDateTime(date) {
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+        + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** Filial/matrícula do Protheus: texto, sem espaço, zeros à esquerda preservados. */
+function protheusCode(value) {
+    if (value === undefined || value === null) return null;
+    const code = String(value).trim();
+    return code === '' ? null : code;
+}
+
+/** Texto opcional: vazio vira `null`. */
+function optionalText(value) {
+    if (value === undefined || value === null) return null;
+    const text = String(value).trim();
+    return text === '' ? null : text;
+}
+
+/** `0`/`1` a partir de booleano, número ou texto (`'1'`, `'true'`). */
+function toFlag(value) {
+    return value === true || value === 1 || value === '1' || value === 'true' ? 1 : 0;
+}
+
+/** Página e limite saneados (limite com teto). */
+function pagination(filters = {}) {
+    const page = Math.max(1, Number.parseInt(filters.page, 10) || 1);
+    const limit = Math.min(MAX_LIMIT, Math.max(1, Number.parseInt(filters.limit, 10) || DEFAULT_LIMIT));
+    return { page, limit, offset: (page - 1) * limit };
+}
+
+/** Ocorrência finalizada não recebe atualização nova nem correção. */
+function assertOccurrenceOpen(occurrence) {
+    if (Number(occurrence.status) === OccurrenceStatus.CLOSED) {
+        throw new AppError('A ocorrência está finalizada. Reabra-a antes de alterá-la.', 409, {
+            code: OcppErrorCode.OccurrenceClosed,
+        });
+    }
+}
+
+/**
+ * Ação do histórico só se corrige até `UPDATE_EDIT_WINDOW_MINUTES` depois de
+ * gravada. Depois disso fica como está — o histórico vira registro.
+ * @param {{created_at: string}} update - `created_at` local (`AAAA-MM-DDTHH:mm:ss`).
+ * @throws {AppError} 409 `OCPP_UPDATE_EDIT_EXPIRED`
+ */
+function assertUpdateEditable(update, now = new Date()) {
+    const { date } = parseLocalDateTime(update.created_at, 'created_at');
+    const limit = date.getTime() + UPDATE_EDIT_WINDOW_MINUTES * 60 * 1000;
+    if (now.getTime() > limit) {
+        throw new AppError(`Esta ação só podia ser corrigida até ${UPDATE_EDIT_WINDOW_MINUTES} minutos depois de registrada.`, 409, {
+            code: OcppErrorCode.UpdateEditExpired,
+        });
+    }
+}
+
+/**
+ * Decide a troca de situação e o texto que vai para o histórico.
+ * @param {{status: number}} occurrence
+ * @param {number} nextStatus
+ * @param {?string} reason
+ * @returns {?{ status: number, description: string }} `null` = nada a fazer.
+ */
+function planStatusChange(occurrence, nextStatus, reason) {
+    const next = Number(nextStatus) === OccurrenceStatus.CLOSED ? OccurrenceStatus.CLOSED : OccurrenceStatus.IN_PROGRESS;
+    if (Number(occurrence.status) === next) return null;
+
+    const why = optionalText(reason);
+    if (next === OccurrenceStatus.IN_PROGRESS) {
+        if (!why) {
+            throw new AppError('Informe o motivo para reabrir a ocorrência.', 400, {
+                code: OcppErrorCode.ReopenReasonRequired,
+            });
+        }
+        return { status: next, description: `Ocorrência reaberta: ${why}` };
+    }
+    return { status: next, description: why ? `Ocorrência finalizada: ${why}` : 'Ocorrência finalizada.' };
+}
+
+/**
+ * Decide a troca do indicativo "virou processo" e o texto do histórico.
+ * @returns {?{ value: number, description: string }} `null` = nada a fazer.
+ */
+function planCriminalProceedingsChange(occurrence, value) {
+    const next = toFlag(value);
+    if (Number(occurrence.resulted_in_criminal_proceedings) === next) return null;
+    return { value: next, description: next ? 'Ocorrência marcada como processo.' : 'Ocorrência desmarcada como processo.' };
+}
+
+/**
+ * Tipo do anexo pelos primeiros bytes (o nome e o Content-Type vêm do cliente).
+ * O `FileService` revalida tudo depois; isto só decide o que cada rota aceita
+ * ANTES de gravar, para não deixar arquivo recusado em `_files`.
+ * @param {Buffer} head - ao menos 12 bytes iniciais.
+ * @returns {'pdf'|'image'|null}
+ */
+function sniffAttachment(head) {
+    if (!head || head.length < 4) return null;
+    if (head.slice(0, 5).toString('latin1') === '%PDF-') return 'pdf';
+    if (head[0] === 0xFF && head[1] === 0xD8 && head[2] === 0xFF) return 'image';
+    if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4E && head[3] === 0x47) return 'image';
+    if (head.length >= 12 && head.slice(0, 4).toString('latin1') === 'RIFF' && head.slice(8, 12).toString('latin1') === 'WEBP') {
+        return 'image';
+    }
+    return null;
+}
+
+module.exports = {
+    parseLocalDateTime,
+    pastDateTime,
+    toDbDateTime,
+    protheusCode,
+    optionalText,
+    toFlag,
+    pagination,
+    assertOccurrenceOpen,
+    assertUpdateEditable,
+    planStatusChange,
+    planCriminalProceedingsChange,
+    sniffAttachment,
+};
