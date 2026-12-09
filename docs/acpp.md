@@ -225,7 +225,8 @@ gerar Excel e PDF em segundo plano. Roda no worker, não na API.
 - Máximo de `ACPP_REPORT_MAX_ACTIVE_PER_USER` (3) na fila/rodando por pessoa → 429.
 - Estimativa: menor e maior duração das últimas 15 prontas ("2 a 5 min"); precisa de 2.
 - Worker `acpp-report-worker` (PM2, `instances: 1`, `GET_LOCK('acpp_report_worker')`
-  segurado a vida toda). Uma análise por vez, na ordem dos pedidos.
+  segurado a vida toda). Uma análise por vez, na ordem dos pedidos. Ver
+  "A trava do worker" abaixo.
 - Arquivos pelo **FileService** (desde 09/12/2026): o worker gera planilha e PDF
   em memória e grava os dois em `_files`, módulo `ACPP`
   (`storage/uploads/ACPP/AAAA/MM/DD/<hash>.<ext>`, bind mount, sobrevive a
@@ -257,6 +258,49 @@ gerar Excel e PDF em segundo plano. Roda no worker, não na API.
   Tabela criada antes de 09/12/2026: `acpp-reports-file-service.sql` (só
   adiciona `xlsx_file_id` e `pdf_file_id`; as colunas `xlsx_file`/`pdf_file`
   ficam como legado até a migração).
+
+### A trava do worker
+
+`GET_LOCK('acpp_report_worker')` numa conexão dedicada do `poolGlobal`
+(`infrastructure/acpp/report/acpp-report-worker.lock.js`). A cada ciclo o
+worker confere `IS_USED_LOCK = CONNECTION_ID()`; se a conferência falha, abre
+outra conexão e pede a trava de novo.
+
+- **O problema** (08/12/2026): a trava do MySQL é da *sessão*. Numa queda de
+  rede o Node fecha o socket, mas o FIN não chega ao servidor, e a sessão
+  antiga continua viva segurando a trava até o keepalive TCP do Linux do
+  servidor derrubá-la (7200s + 9×75s ≈ 2h11). A queda foi das 23:04 às 23:07;
+  a fila ficou parada até 01:17, com o log repetindo "outro worker está com a
+  fila" sem outro worker nenhum.
+- **A correção** (09/12/2026): o worker guarda o `CONNECTION_ID()` de toda
+  sessão sua que segurou (ou pode ter segurado) a trava. Ao reabrir, se o
+  `GET_LOCK` falha e `IS_USED_LOCK` devolve exatamente um desses ids, a sessão
+  é órfã do próprio worker: ele dá `KILL <id>` pela conexão nova e pede a
+  trava de novo, esperando até 5s (o KILL é assíncrono). A fila volta no
+  primeiro ciclo depois que a rede volta (~5s), não em 2h.
+- **Nunca mata quem não é seu**: id que o processo não guardou é outro worker
+  de verdade (log "outro worker está com a fila (sessão N do MySQL)") e
+  continua esperando. Também não mata se o MySQL reiniciou depois que o id
+  foi guardado (`SHOW GLOBAL STATUS LIKE 'Uptime'` menor que o tempo
+  decorrido): o id pode ter sido reaproveitado por outra conexão. Se o KILL
+  for recusado, o id continua guardado e tenta no próximo ciclo.
+- Se a resposta do próprio `GET_LOCK` se perder, a conexão é destruída (não
+  volta ao pool) e o id dela é guardado — o MySQL pode ter concedido a trava a
+  ela.
+- O mesmo usuário MySQL pode dar `KILL` nas próprias sessões; não precisa de
+  `PROCESS`/`CONNECTION_ADMIN`.
+- **Keepalive curto foi avaliado e não adotado.** O `enableKeepAlive` do
+  mysql2 já vem ligado (atraso inicial = padrão do SO); encurtar o
+  `keepAliveInitialDelay` só faz o lado do *Node* perceber a queda mais cedo —
+  e o timeout de consulta (15s) já faz isso. Quem segura a trava é a sessão
+  no *servidor*, que só cai pelo keepalive do kernel do servidor (sysctl
+  `net.ipv4.tcp_keepalive_*` do 10.10.10.99, afeta tudo naquele host) ou por
+  `wait_timeout`. Um `wait_timeout` curto na sessão da trava a derrubaria no
+  meio de uma análise (a conexão fica ociosa por minutos enquanto o Oracle
+  trabalha). Além disso, o keepalive é opção do pool inteiro, compartilhado
+  com o resto da API.
+- Ao (re)obter a trava, o worker marca as "rodando" órfãs como interrompidas;
+  se isso falhar, tenta de novo no ciclo seguinte (antes ficava sem fazer).
 
 ---
 
