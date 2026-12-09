@@ -707,13 +707,13 @@ function buildProfitabilityWorkbook(ctx, texts) {
 }
 
 /**
- * Grava a planilha em disco.
- * @param {string} filePath
+ * Planilha pronta, em memória — quem grava é o `FileService`.
  * @param {object} ctx
  * @param {object} texts
+ * @returns {Promise<Buffer>}
  */
-async function writeProfitabilityXlsx(filePath, ctx, texts) {
-    await buildProfitabilityWorkbook(ctx, texts).xlsx.writeFile(filePath);
+async function renderProfitabilityXlsx(ctx, texts) {
+    return Buffer.from(await buildProfitabilityWorkbook(ctx, texts).xlsx.writeBuffer());
 }
 
-module.exports = { buildProfitabilityWorkbook, writeProfitabilityXlsx, col };
+module.exports = { buildProfitabilityWorkbook, renderProfitabilityXlsx, col };

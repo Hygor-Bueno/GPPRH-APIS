@@ -3,10 +3,8 @@
 /**
  * Fila de análises do ACPP: regras (estimativa, nome do arquivo, formato da
  * tela), casos de uso da API e o executor do worker — tudo com repositório
- * em memória, sem MySQL, Oracle nem Chromium.
+ * e `_files` em memória, sem MySQL, Oracle, Chromium nem disco.
  */
-
-const path = require('path');
 
 const {
     REPORT_STATUS, MESSAGES, estimateFromDurations, downloadFileName, storedFileName, toPublicJob,
@@ -36,7 +34,7 @@ class MemoryRepo {
             params: job.params, request: job.request, filters_label: job.filtersLabel,
             p1_start: job.p1.start, p1_end: job.p1.end, p2_start: job.p2.start, p2_end: job.p2.end,
             status: 'queued', message: job.message, cancel_requested: 0, created_at: '2026-12-08 10:00:00',
-            started_at: null, finished_at: null, margin0: null, margin1: null, xlsx_file: null, pdf_file: null, warnings: [],
+            started_at: null, finished_at: null, margin0: null, margin1: null, xlsx_file: null, pdf_file: null, xlsx_file_id: null, pdf_file_id: null, warnings: [],
         });
         return this.seq;
     }
@@ -82,7 +80,7 @@ class MemoryRepo {
     async finishDone(id, data) {
         Object.assign(await this.findById(id), {
             status: 'done', message: data.message, margin0: data.margin0, margin1: data.margin1,
-            xlsx_file: data.xlsxFile, pdf_file: data.pdfFile, warnings: data.warnings, finished_at: '2026-12-08 10:05:00',
+            xlsx_file_id: data.xlsxFileId, pdf_file_id: data.pdfFileId, warnings: data.warnings, finished_at: '2026-12-08 10:05:00',
         });
     }
 
@@ -90,6 +88,27 @@ class MemoryRepo {
         Object.assign(await this.findById(id), { status, message, error_detail: errorDetail });
     }
 }
+
+/** `_files` em memória, com o contrato do `AcppReportFileStorage`. */
+class MemoryFiles {
+    constructor() {
+        this.saved = [];
+        this.gone = new Set();   // ids cujo arquivo "saiu do disco"
+        this.reject = null;      // erro que o FileService devolveria
+    }
+
+    async save(file, userId) {
+        if (this.reject) throw this.reject;
+        this.saved.push({ ...file, userId });
+        return { fileId: 100 + this.saved.length };
+    }
+
+    async resolve(fileId) {
+        return this.gone.has(fileId) ? null : `/app/storage/uploads/ACPP/f${fileId}`;
+    }
+}
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const builderStub = (overrides = {}) => ({
     resolveRequest: jest.fn(async () => REQUEST),
@@ -100,7 +119,7 @@ const builderStub = (overrides = {}) => ({
     ...overrides,
 });
 
-const CONFIG = { reportsDir: '/tmp/acpp', maxActivePerUser: 2, listLimit: 60, cancelCheckMs: 5 };
+const CONFIG = { maxActivePerUser: 2, listLimit: 60, cancelCheckMs: 5 };
 const USER = { id: 7, name: 'Ana', permissions: ['ACPP_USE'] };
 const OTHER = { id: 8, name: 'Bia', permissions: ['ACPP_USE'] };
 const MANAGER = { id: 9, name: 'Gestor', permissions: ['ACPP_MANAGE'] };
@@ -123,15 +142,20 @@ describe('report-job.rules', () => {
     });
 
     it('a tela só recebe arquivos quando a análise está pronta', () => {
-        const base = { id: 1, status: 'running', request: {}, requested_by: 7, elapsed_seconds: 40, xlsx_file: 'a', pdf_file: 'b' };
+        const base = { id: 1, status: 'running', request: {}, requested_by: 7, elapsed_seconds: 40, xlsx_file_id: 11, pdf_file_id: 12 };
         expect(toPublicJob(base, { canCancel: true })).toMatchObject({ files: null, elapsed_seconds: 40, can_cancel: true });
-        expect(toPublicJob({ ...base, status: 'done' }, { canCancel: true }).can_cancel).toBe(false);
+        const done = toPublicJob({ ...base, status: 'done' }, { canCancel: true });
+        expect(done.can_cancel).toBe(false);
+        expect(done.files).toMatchObject({ xlsx: expect.stringMatching(/\.xlsx$/), pdf: expect.stringMatching(/\.pdf$/) });
+        // pronta de antes do FileService, ainda sem migrar: só o nome antigo
+        const legacy = { ...base, status: 'done', xlsx_file_id: null, pdf_file_id: null, xlsx_file: 'a', pdf_file: 'b' };
+        expect(toPublicJob(legacy).files).toBeNull();
     });
 });
 
 describe('AcppReportUseCases', () => {
-    const make = (repo = new MemoryRepo(), fileExists = () => true) => ({
-        repo, uc: new AcppReportUseCases({ repository: repo, builder: builderStub(), config: CONFIG, fileExists }),
+    const make = (repo = new MemoryRepo(), files = new MemoryFiles()) => ({
+        repo, files, uc: new AcppReportUseCases({ repository: repo, builder: builderStub(), files, config: CONFIG }),
     });
 
     it('enfileira com rótulos e posição na fila', async () => {
@@ -175,24 +199,39 @@ describe('AcppReportUseCases', () => {
         await expect(uc.cancelReport(99, USER)).rejects.toMatchObject({ statusCode: 404 });
     });
 
-    it('arquivo só de análise pronta, dentro da pasta, 410 se sumiu do disco', async () => {
-        const { uc, repo } = make();
+    it('arquivo só de análise pronta, achado pelo _files.id; 410 sem id ou sem arquivo', async () => {
+        const { uc, repo, files } = make();
         await uc.createProfitabilityReport({}, USER);
         await expect(uc.getReportFile(1, 'xlsx')).rejects.toMatchObject({ statusCode: 404 });
-        Object.assign(repo.rows[0], { status: 'done', xlsx_file: '../../etc/acpp-report-000001.xlsx', pdf_file: 'acpp-report-000001.pdf' });
+
+        // A análise #1 de 2026-12-08: pronta, com o nome antigo e sem _files.
+        Object.assign(repo.rows[0], { status: 'done', xlsx_file: 'acpp-report-000001.xlsx', pdf_file: 'acpp-report-000001.pdf' });
+        await expect(uc.getReportFile(1, 'pdf')).rejects.toMatchObject({ statusCode: 410, code: 'ACPP_REPORT_FILE_GONE' });
+
+        Object.assign(repo.rows[0], { xlsx_file_id: 11, pdf_file_id: 12 });
         const file = await uc.getReportFile(1, 'xlsx');
-        expect(file.filePath).toBe(path.join(CONFIG.reportsDir, 'acpp-report-000001.xlsx'));
+        expect(file.filePath).toBe('/app/storage/uploads/ACPP/f11');
         expect(file.fileName).toMatch(/^Analise_Lucratividade_Loja_1_Bebidas_.*\.xlsx$/);
+        expect((await uc.getReportFile(1, 'pdf')).filePath).toBe('/app/storage/uploads/ACPP/f12');
         await expect(uc.getReportFile(1, 'csv')).rejects.toMatchObject({ statusCode: 404 });
 
-        const gone = make(repo, () => false).uc;
-        await expect(gone.getReportFile(1, 'pdf')).rejects.toMatchObject({ statusCode: 410 });
+        files.gone.add(12);
+        await expect(uc.getReportFile(1, 'pdf')).rejects.toMatchObject({ statusCode: 410, code: 'ACPP_REPORT_FILE_GONE' });
     });
 });
 
 describe('AcppReportRunner', () => {
     const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
-    const fakeFs = () => ({ mkdir: jest.fn(async () => {}), writeFile: jest.fn(async () => {}), rm: jest.fn(async () => {}) });
+    const make = (repo, overrides = {}) => {
+        const files = overrides.files || new MemoryFiles();
+        const deps = {
+            repository: repo, builder: builderStub(), files, config: CONFIG, logger,
+            renderXlsx: jest.fn(async () => Buffer.from('PK')),
+            renderPdf: jest.fn(async () => Buffer.from('%PDF')),
+            ...overrides,
+        };
+        return { runner: new AcppReportRunner(deps), deps, files };
+    };
 
     async function queued(repo, n = 1) {
         for (let i = 0; i < n; i += 1) {
@@ -203,29 +242,27 @@ describe('AcppReportRunner', () => {
         }
     }
 
-    it('roda a fila em ordem e grava planilha, PDF e margens', async () => {
+    it('roda a fila em ordem e grava planilha e PDF pelo _files, em nome de quem pediu', async () => {
         const repo = new MemoryRepo();
         await queued(repo, 2);
-        const fs = fakeFs();
-        const writeXlsx = jest.fn(async () => {});
-        const runner = new AcppReportRunner({
-            repository: repo, builder: builderStub(), writeXlsx, renderPdf: async () => Buffer.from('%PDF'), config: CONFIG, logger, fs,
-        });
+        const { runner, deps, files } = make(repo);
         expect(await runner.runNext()).toEqual({ id: 1, status: 'done' });
         expect(repo.rows[0]).toMatchObject({
-            status: 'done', margin0: 0.3445, margin1: 0.346, xlsx_file: 'acpp-report-000001.xlsx', pdf_file: 'acpp-report-000001.pdf', warnings: ['aviso'],
+            status: 'done', margin0: 0.3445, margin1: 0.346, xlsx_file_id: 101, pdf_file_id: 102, warnings: ['aviso'],
         });
-        expect(writeXlsx).toHaveBeenCalledWith(path.join(CONFIG.reportsDir, 'acpp-report-000001.xlsx'), expect.any(Object), { texts: true });
-        expect(fs.writeFile).toHaveBeenCalledWith(path.join(CONFIG.reportsDir, 'acpp-report-000001.pdf'), Buffer.from('%PDF'));
+        expect(deps.renderXlsx).toHaveBeenCalledWith(expect.any(Object), { texts: true });
+        expect(files.saved).toEqual([
+            { buffer: Buffer.from('PK'), fileName: 'acpp-report-000001.xlsx', mimeType: XLSX_MIME, userId: 7 },
+            { buffer: Buffer.from('%PDF'), fileName: 'acpp-report-000001.pdf', mimeType: 'application/pdf', userId: 7 },
+        ]);
         expect(repo.rows[1].status).toBe('queued');
         expect((await runner.runNext()).id).toBe(2);
         expect(await runner.runNext()).toBeNull();
     });
 
-    it('cancelamento durante a consulta aborta o signal e apaga os arquivos', async () => {
+    it('cancelamento durante a consulta aborta o signal e não grava nada', async () => {
         const repo = new MemoryRepo();
         await queued(repo);
-        const fs = fakeFs();
         let seenSignal = null;
         const builder = builderStub({
             build: jest.fn((req, { signal }) => new Promise((resolve, reject) => {
@@ -234,11 +271,43 @@ describe('AcppReportRunner', () => {
                 signal.addEventListener('abort', () => reject(new Error('ORA-01013')));
             })),
         });
-        const runner = new AcppReportRunner({ repository: repo, builder, writeXlsx: jest.fn(), renderPdf: jest.fn(), config: CONFIG, logger, fs });
+        const { runner, files } = make(repo, { builder });
         expect(await runner.runNext()).toEqual({ id: 1, status: 'cancelled' });
         expect(seenSignal.aborted).toBe(true);
         expect(repo.rows[0]).toMatchObject({ status: 'cancelled', message: MESSAGES.cancelled });
-        expect(fs.rm).toHaveBeenCalledTimes(2);
+        expect(files.saved).toHaveLength(0);
+    });
+
+    it('cancelamento enquanto o PDF é gerado: nada vai para o _files', async () => {
+        const repo = new MemoryRepo();
+        await queued(repo);
+        const renderPdf = jest.fn(async () => {
+            repo.rows[0].cancel_requested = 1;
+            return Buffer.from('%PDF');
+        });
+        const { runner, files } = make(repo, { renderPdf });
+        expect(await runner.runNext()).toEqual({ id: 1, status: 'cancelled' });
+        expect(files.saved).toHaveLength(0);
+        expect(repo.rows[0].pdf_file_id).toBeNull();
+    });
+
+    it('recusa do FileService (4xx) aparece para a pessoa com contexto; falha de I/O vira genérica', async () => {
+        const repo = new MemoryRepo();
+        await queued(repo, 2);
+        const files = new MemoryFiles();
+        files.reject = Object.assign(new Error('Arquivo excede o tamanho máximo permitido de 50 MB.'), { statusCode: 400 });
+        const { runner } = make(repo, { files });
+        expect(await runner.runNext()).toEqual({ id: 1, status: 'error' });
+        expect(repo.rows[0]).toMatchObject({
+            status: 'error',
+            message: 'Não foi possível guardar a planilha da análise: Arquivo excede o tamanho máximo permitido de 50 MB.',
+            xlsx_file_id: null,
+        });
+
+        files.reject = Object.assign(new Error('EACCES: permission denied'), { statusCode: 500 });
+        await runner.runNext();
+        expect(repo.rows[1]).toMatchObject({ status: 'error', message: MESSAGES.failed });
+        expect(repo.rows[1].error_detail).toContain('EACCES');
     });
 
     it('erro de negócio aparece para a pessoa; erro técnico vira mensagem genérica com detalhe', async () => {
@@ -250,7 +319,7 @@ describe('AcppReportRunner', () => {
                 .mockRejectedValueOnce(noSales)
                 .mockRejectedValueOnce(new Error('ORA-12170: TNS timeout')),
         });
-        const runner = new AcppReportRunner({ repository: repo, builder, writeXlsx: jest.fn(), renderPdf: jest.fn(), config: CONFIG, logger, fs: fakeFs() });
+        const { runner } = make(repo, { builder });
         await runner.runNext();
         await runner.runNext();
         expect(repo.rows[0]).toMatchObject({ status: 'error', message: noSales.message });
@@ -263,7 +332,7 @@ describe('AcppReportRunner', () => {
         const repo = new MemoryRepo();
         await queued(repo, 2);
         repo.rows[0].status = 'running';
-        const runner = new AcppReportRunner({ repository: repo, builder: builderStub(), writeXlsx: jest.fn(), renderPdf: jest.fn(), config: CONFIG, logger, fs: fakeFs() });
+        const { runner } = make(repo);
         expect(await runner.recoverInterrupted()).toBe(1);
         expect(repo.rows[0]).toMatchObject({ status: REPORT_STATUS.INTERRUPTED, message: MESSAGES.interrupted });
         expect(repo.rows[1].status).toBe('queued');

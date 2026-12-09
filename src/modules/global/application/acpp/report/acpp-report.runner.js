@@ -6,20 +6,28 @@
  * em que foram pedidas. Porte do `_worker` do `app.py` da ferramenta Python.
  *
  * Um ciclo: pega a próxima da fila → consulta o Consinco → monta os textos →
- * grava a planilha e o PDF → marca como pronta. Durante a análise, confere a
- * cada `cancelCheckMs` se alguém pediu para cancelar; se pediu, aborta a
- * consulta em andamento (o `signal` chega no `oracledb`) e apaga o que já
- * tinha sido gravado.
+ * gera a planilha e o PDF em memória → grava os dois pelo `FileService`
+ * (`_files`, módulo ACPP) → marca como pronta com os `_files.id`. Durante a
+ * análise, confere a cada `cancelCheckMs` se alguém pediu para cancelar; se
+ * pediu, aborta a consulta em andamento (o `signal` chega no `oracledb`).
+ *
+ * Nada vai para o disco antes da última conferência de cancelamento: depois
+ * dela os arquivos são gravados e a análise fecha como pronta em seguida. Não
+ * há "apagar o que já foi gravado" — o `FileService` deduplica por hash e não
+ * se dá soft-delete em `_files` que pode ser de outro registro.
  *
  * @module modules/global/application/acpp/report/acpp-report.runner
  */
 
-const path = require('path');
-const fsp = require('fs/promises');
-
+const { AppError } = require('../../../../../errors/app.error');
 const { buildReportTexts } = require('../../../domain/acpp/report/report-texts');
 const { buildPdfContent } = require('../../../domain/acpp/report/report-pdf-content');
 const { REPORT_STATUS, MESSAGES, storedFileName } = require('../../../domain/acpp/report/report-job.rules');
+
+const MIME = {
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pdf: 'application/pdf',
+};
 
 /** Erro de cancelamento: não é falha, não vai para `error_detail`. */
 class ReportCancelledError extends Error {
@@ -41,21 +49,40 @@ class AcppReportRunner {
      * @param {{
      *   repository: import('./ports/report-job-repository.port').ReportJobRepositoryPort,
      *   builder: { build: (request: object, opts: object) => Promise<object> },
-     *   writeXlsx: (filePath: string, ctx: object, texts: object) => Promise<void>,
+     *   renderXlsx: (ctx: object, texts: object) => Promise<Buffer>,
      *   renderPdf: (content: object) => Promise<Buffer>,
-     *   config: { reportsDir: string, cancelCheckMs: number },
+     *   files: import('./ports/report-file-storage.port').ReportFileStoragePort,
+     *   config: { cancelCheckMs: number },
      *   logger?: Pick<Console, 'log'|'warn'|'error'>,
-     *   fs?: { mkdir: Function, writeFile: Function, rm: Function },
      * }} deps
      */
-    constructor({ repository, builder, writeXlsx, renderPdf, config, logger = console, fs = fsp }) {
+    constructor({ repository, builder, renderXlsx, renderPdf, files, config, logger = console }) {
         this.repository = repository;
         this.builder = builder;
-        this.writeXlsx = writeXlsx;
+        this.renderXlsx = renderXlsx;
         this.renderPdf = renderPdf;
+        this.files = files;
         this.config = config;
         this.logger = logger;
-        this.fs = fs;
+    }
+
+    /**
+     * Grava um arquivo pronto no `_files`. Recusa do `FileService` (tamanho,
+     * varredura) é 4xx: vai para a tela com contexto, não como mensagem solta.
+     */
+    async _store(id, ext, buffer, userId) {
+        try {
+            return (await this.files.save({ buffer, fileName: storedFileName(id, ext), mimeType: MIME[ext] }, userId)).fileId;
+        } catch (err) {
+            const status = Number(err?.statusCode || err?.status);
+            if (status >= 400 && status < 500) {
+                throw new AppError(
+                    `Não foi possível guardar ${ext === 'pdf' ? 'o PDF' : 'a planilha'} da análise: ${err.message}`,
+                    422, { code: 'ACPP_REPORT_FILE_REJECTED', details: err.message },
+                );
+            }
+            throw err;
+        }
     }
 
     /**
@@ -85,8 +112,6 @@ class AcppReportRunner {
         const id = Number(job.id);
         const started = Date.now();
         const controller = new AbortController();
-        const files = { xlsx: storedFileName(id, 'xlsx'), pdf: storedFileName(id, 'pdf') };
-        const paths = { xlsx: path.join(this.config.reportsDir, files.xlsx), pdf: path.join(this.config.reportsDir, files.pdf) };
 
         let watcherBusy = false;
         const watcher = setInterval(async () => {
@@ -113,22 +138,25 @@ class AcppReportRunner {
             await checkpoint();
             const texts = buildReportTexts(ctx);
 
-            await this.fs.mkdir(this.config.reportsDir, { recursive: true });
             await progress(MESSAGES.excel);
-            await this.writeXlsx(paths.xlsx, ctx, texts);
+            const xlsx = await this.renderXlsx(ctx, texts);
             await checkpoint();
 
             await progress(MESSAGES.pdf);
             const pdf = await this.renderPdf(buildPdfContent(ctx, texts));
+            // Última conferência: daqui em diante a análise só termina como pronta.
             await checkpoint();
-            await this.fs.writeFile(paths.pdf, pdf);
+
+            const userId = Number(job.requested_by);
+            const xlsxFileId = await this._store(id, 'xlsx', xlsx, userId);
+            const pdfFileId = await this._store(id, 'pdf', pdf, userId);
 
             await this.repository.finishDone(id, {
                 message: MESSAGES.done,
                 margin0: ctx.totals.all.margin0,
                 margin1: ctx.totals.all.margin1,
-                xlsxFile: files.xlsx,
-                pdfFile: files.pdf,
+                xlsxFileId,
+                pdfFileId,
                 warnings: ctx.warnings || [],
             });
             this.logger.log(`[acpp:report] #${id} pronta em ${Math.round((Date.now() - started) / 1000)}s.`);
@@ -137,7 +165,6 @@ class AcppReportRunner {
             const cancelled = err instanceof ReportCancelledError
                 || controller.signal.aborted
                 || await this.repository.isCancelRequested(id).catch(() => false);
-            await this._removeFiles(paths);
             if (cancelled) {
                 await this.repository.finish(id, REPORT_STATUS.CANCELLED, MESSAGES.cancelled);
                 this.logger.log(`[acpp:report] #${id} cancelada.`);
@@ -150,10 +177,6 @@ class AcppReportRunner {
         } finally {
             clearInterval(watcher);
         }
-    }
-
-    async _removeFiles(paths) {
-        await Promise.all(Object.values(paths).map(p => this.fs.rm(p, { force: true }).catch(() => {})));
     }
 }
 

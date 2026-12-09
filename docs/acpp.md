@@ -226,12 +226,37 @@ gerar Excel e PDF em segundo plano. Roda no worker, não na API.
 - Estimativa: menor e maior duração das últimas 15 prontas ("2 a 5 min"); precisa de 2.
 - Worker `acpp-report-worker` (PM2, `instances: 1`, `GET_LOCK('acpp_report_worker')`
   segurado a vida toda). Uma análise por vez, na ordem dos pedidos.
-- Arquivos em `storage/acpp/reports/acpp-report-NNNNNN.{xlsx,pdf}` (bind mount,
-  sobrevive a rebuild). **Nada é apagado automaticamente** (decisão de 08/12/2026).
-  O nome de download é montado na hora, no formato do Python.
+- Arquivos pelo **FileService** (desde 09/12/2026): o worker gera planilha e PDF
+  em memória e grava os dois em `_files`, módulo `ACPP`
+  (`storage/uploads/ACPP/AAAA/MM/DD/<hash>.<ext>`, bind mount, sobrevive a
+  rebuild), com as validações de qualquer arquivo (MIME real, varredura de PDF,
+  zip bomb, teto de 50 MB). A fila guarda só `xlsx_file_id` / `pdf_file_id`
+  (`infrastructure/acpp/report/acpp-report-file.storage.js`). **Nada é apagado
+  automaticamente** (decisão de 08/12/2026). O nome de download é montado na
+  hora, no formato do Python.
+- O módulo `ACPP` é restrito na rota genérica `/files/:fileId`
+  (`RESTRICTED_MODULES`): margem é do comercial, os arquivos só saem pelas
+  rotas acima, com `ACPP_USE`.
+- Sem `_files.id` ou com o arquivo fora do disco, o download responde 410
+  `ACPP_REPORT_FILE_GONE` ("gere a análise de novo").
+- Cancelar não apaga nada do `_files`: o worker só grava depois da última
+  conferência de cancelamento, e não se dá soft-delete em `_files` deduplicado
+  por hash (pode ser de outro registro).
+- **Por que mudou** (09/12/2026): o worker gravava direto em
+  `storage/acpp/reports` e a fila guardava só o nome. O antigo container de
+  teste (`acpp-test`, removido) usava o mesmo banco `global` e gerou a análise
+  #1 na pasta dele; a produção registrava a análise como pronta e respondia
+  410. As análises dessa época se migram com
+  `scripts/acpp-migrate-report-files.js` (instruções no cabeçalho).
+- **Não suba outro worker contra o banco de produção** (container de teste,
+  máquina de desenvolvimento): quem pegar o `GET_LOCK` processa a fila de
+  produção com o disco dele.
 - Erro de negócio (sem venda, período inválido) aparece para a pessoa; erro
   técnico vira mensagem genérica, com o detalhe em `acpp_reports.error_detail`.
 - DDL: `src/modules/global/repositories/mysql/acpp-reports.sql` (rodar uma vez no `global`).
+  Tabela criada antes de 09/12/2026: `acpp-reports-file-service.sql` (só
+  adiciona `xlsx_file_id` e `pdf_file_id`; as colunas `xlsx_file`/`pdf_file`
+  ficam como legado até a migração).
 
 ---
 
@@ -245,7 +270,6 @@ resto da API (`ORACLE_*`).
 | `ACPP_ORACLE_EXPECTED_HOST` | `srvora01` | servidor aceito; `*` desliga a trava |
 | `ACPP_ORACLE_POOL_MAX` | `2` | conexões do pool do ACPP |
 | `ACPP_ORACLE_CALL_TIMEOUT_MS` | `120000` | tempo máximo de uma consulta (rotas) |
-| `ACPP_REPORTS_DIR` | `storage/acpp/reports` | onde a fila grava planilha e PDF |
 | `ACPP_REPORT_POLL_SECONDS` | `5` | intervalo em que o worker olha a fila |
 | `ACPP_REPORT_CANCEL_CHECK_SECONDS` | `3` | intervalo da conferência de cancelamento |
 | `ACPP_REPORT_QUERY_TIMEOUT_MINUTES` | `30` | teto de cada consulta da análise |

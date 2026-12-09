@@ -22,12 +22,16 @@ const { AppError }    = require('../../../errors/app.error');
  * não existisse — e só é servido pela rota do próprio módulo, com permissão
  * (`GET /cppp/adjustments/:id/attachment`).
  *
+ * `ACPP`: planilha e PDF das análises de Lucratividade trazem margem e custo,
+ * que são do comercial. Saem só por `GET /acpp/reports/:id/{xlsx,pdf}`, com
+ * `ACPP_USE`.
+ *
  * O módulo sai do `file_path` (`storage/uploads/<MÓDULO>/...`). Efeito da
  * deduplicação por hash do `FileService`: se os MESMOS bytes já tinham sido
  * enviados por outro módulo, o registro é o antigo e não fica restrito — mas
  * aí o conteúdo já estava exposto antes.
  */
-const RESTRICTED_MODULES = new Set(['CPPP']);
+const RESTRICTED_MODULES = new Set(['CPPP', 'ACPP']);
 
 function assertServableHere(record) {
     const module = /^storage\/uploads\/([A-Z]{2,8})\//.exec(String(record?.file_path ?? ''))?.[1];

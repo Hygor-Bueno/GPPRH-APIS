@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "05bcf0fd-784c-423e-966b-ddf404cb99ba",
     "name": "ACPP — Análise Comercial Peg Pese",
-    "description": "Rotas do módulo ACPP (branch feat/acpp). Todas GET, somente leitura no Consinco.\n\n**Ordem:** rode 0. Login primeiro; depois 1. Cadastros (eles preenchem as variáveis `plu`, `category`, `buyer`, `supplier` usadas nas demais). Dá para rodar a coleção inteira pelo Runner.\n\n**baseUrl:**\n- container de teste via túnel SSH: `http://localhost:4099/global` (ver `scripts/acpp-test.compose.yml`)\n- produção, depois do deploy: `https://gigpp.com.br:73/api/v1/global`\n\nDetalhes de cada parâmetro: `docs/acpp.md`.",
+    "description": "Rotas do módulo ACPP (branch feat/acpp). Todas GET, somente leitura no Consinco.\n\n**Ordem:** rode 0. Login primeiro; depois 1. Cadastros (eles preenchem as variáveis `plu`, `category`, `buyer`, `supplier` usadas nas demais). Dá para rodar a coleção inteira pelo Runner.\n\n**baseUrl:**\n- produção: `https://gigpp.com.br:73/api/v1/global`\n\nDetalhes de cada parâmetro: `docs/acpp.md`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -1308,7 +1308,7 @@
   "variable": [
     {
       "key": "baseUrl",
-      "value": "http://localhost:4099/global"
+      "value": "https://gigpp.com.br:73/api/v1/global"
     },
     {
       "key": "username",

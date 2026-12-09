@@ -17,6 +17,7 @@ const { AcppCatalogUseCases } = require('../application/acpp/catalog/acpp-catalo
 const { MysqlReportJobRepository } = require('../infrastructure/acpp/mysql-report-job.repository');
 const { OracleReportRepository } = require('../infrastructure/acpp/oracle-report.repository');
 const { OracleCatalogRepository } = require('../infrastructure/acpp/oracle-catalog.repository');
+const { AcppReportFileStorage } = require('../infrastructure/acpp/report/acpp-report-file.storage');
 
 const useCases = new AcppReportUseCases({
     repository: new MysqlReportJobRepository(),
@@ -25,6 +26,7 @@ const useCases = new AcppReportUseCases({
         oracleRepository: new OracleReportRepository(),
         catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
     }),
+    files: new AcppReportFileStorage(),
     config: acppReportsConfig,
 });
 

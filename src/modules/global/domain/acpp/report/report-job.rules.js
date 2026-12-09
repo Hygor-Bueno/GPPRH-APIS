@@ -71,7 +71,11 @@ function downloadFileName(job, ext) {
     return name.replace(/ /g, '_').replace(/[,:]/g, '').replace(/\//g, '-').replace(/[\\?*"<>|]/g, '');
 }
 
-/** Nome do arquivo gravado no disco (o de download é montado na hora). */
+/**
+ * Nome curto com que o arquivo entra no `_files` (o de download é montado na
+ * hora). Curto de propósito: o `FileService` corta o nome em 200 caracteres,
+ * e o de download, com filtros, passa disso e perderia a extensão.
+ */
 const storedFileName = (id, ext) => `acpp-report-${String(id).padStart(6, '0')}.${ext}`;
 
 /**
@@ -102,8 +106,8 @@ function toPublicJob(row, { position = null, canCancel = false } = {}) {
         margin1: row.margin1 === null || row.margin1 === undefined ? null : Number(row.margin1),
         warnings: Array.isArray(row.warnings) ? row.warnings : [],
         can_cancel: canCancel && ACTIVE_STATUSES.includes(row.status),
-        files: done && row.xlsx_file && row.pdf_file
-            ? { xlsx: downloadFileName(row, 'xlsx'), pdf: downloadFileName(row, 'pdf') }
+        files: done && row.xlsx_file_id && row.pdf_file_id
+            ?{ xlsx: downloadFileName(row, 'xlsx'), pdf: downloadFileName(row, 'pdf') }
             : null,
     };
 }

@@ -11,9 +11,6 @@
  * @module modules/global/application/acpp/report/acpp-report.use-cases
  */
 
-const path = require('path');
-const fs = require('fs');
-
 const { AppError } = require('../../../../../errors/app.error');
 const { ACPP_MANAGE } = require('../../../domain/acpp/acpp-access.rules');
 const {
@@ -30,15 +27,15 @@ class AcppReportUseCases {
      * @param {{
      *   repository: import('./ports/report-job-repository.port').ReportJobRepositoryPort,
      *   builder: { resolveRequest: (q: object) => Promise<object> },
-     *   config: { reportsDir: string, maxActivePerUser: number, listLimit: number },
-     *   fileExists?: (p: string) => boolean,
+     *   files: import('./ports/report-file-storage.port').ReportFileStoragePort,
+     *   config: { maxActivePerUser: number, listLimit: number },
      * }} deps
      */
-    constructor({ repository, builder, config, fileExists = p => fs.existsSync(p) }) {
+    constructor({ repository, builder, files, config }) {
         this.repository = repository;
         this.builder = builder;
+        this.files = files;
         this.config = config;
-        this.fileExists = fileExists;
     }
 
     _canManage(user) {
@@ -132,11 +129,13 @@ class AcppReportUseCases {
     async getReportFile(id, type) {
         if (!REPORT_FILE_TYPES.includes(type)) throw notFound();
         const row = await this.repository.findById(id);
-        const stored = row && row[`${type}_file`];
-        if (!row || row.status !== REPORT_STATUS.DONE || !stored) throw notFound();
-        // O nome gravado é sempre `acpp-report-NNNNNN.ext` (worker); `basename` impede sair da pasta.
-        const filePath = path.join(this.config.reportsDir, path.basename(stored));
-        if (!this.fileExists(filePath)) {
+        if (!row || row.status !== REPORT_STATUS.DONE) throw notFound();
+        // Sem `_files.id`: análise de antes de 2026-12-09 ainda não migrada
+        // (`scripts/acpp-migrate-report-files.js`). Com id e sem arquivo: o
+        // registro de `_files` foi desativado ou o arquivo saiu do disco.
+        const fileId = row[`${type}_file_id`];
+        const filePath = fileId ? await this.files.resolve(Number(fileId)) : null;
+        if (!filePath) {
             throw new AppError('O arquivo desta análise não está mais no servidor. Gere a análise de novo.', 410, { code: 'ACPP_REPORT_FILE_GONE' });
         }
         return { filePath, fileName: downloadFileName(row, type) };

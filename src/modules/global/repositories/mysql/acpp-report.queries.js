@@ -12,7 +12,7 @@ const COLUMNS = `
     id, kind, requested_by, requested_by_name, request, filters_label,
     DATE_FORMAT(p1_start, '%Y-%m-%d') AS p1_start, DATE_FORMAT(p1_end, '%Y-%m-%d') AS p1_end,
     DATE_FORMAT(p2_start, '%Y-%m-%d') AS p2_start, DATE_FORMAT(p2_end, '%Y-%m-%d') AS p2_end,
-    status, message, cancel_requested, margin0, margin1, xlsx_file, pdf_file, warnings,
+    status, message, cancel_requested, margin0, margin1, xlsx_file_id, pdf_file_id, warnings,
     DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s') AS created_at,
     DATE_FORMAT(started_at, '%Y-%m-%dT%H:%i:%s') AS started_at,
     DATE_FORMAT(finished_at, '%Y-%m-%dT%H:%i:%s') AS finished_at,
@@ -69,12 +69,25 @@ const SQL_CANCEL_REQUESTED = `SELECT cancel_requested FROM acpp_reports WHERE id
 
 const SQL_FINISH_DONE = `
     UPDATE acpp_reports
-       SET status = 'done', message = ?, margin0 = ?, margin1 = ?, xlsx_file = ?, pdf_file = ?,
+       SET status = 'done', message = ?, margin0 = ?, margin1 = ?, xlsx_file_id = ?, pdf_file_id = ?,
            warnings = ?, finished_at = NOW()
      WHERE id = ?`;
 
 const SQL_FINISH = `
     UPDATE acpp_reports SET status = ?, message = ?, error_detail = ?, finished_at = NOW() WHERE id = ?`;
+
+// ─── migração (scripts/acpp-migrate-report-files.js) ─────────────────────────
+
+/** Prontas de antes de 2026-12-09: arquivo pelo nome em storage/acpp/reports, sem `_files`. */
+const SQL_LEGACY_FILE_ROWS = `
+    SELECT id, requested_by, xlsx_file, pdf_file FROM acpp_reports
+     WHERE status = 'done' AND (xlsx_file_id IS NULL OR pdf_file_id IS NULL)
+       AND xlsx_file IS NOT NULL AND pdf_file IS NOT NULL
+     ORDER BY id`;
+
+const SQL_SET_FILE_IDS = `
+    UPDATE acpp_reports SET xlsx_file_id = ?, pdf_file_id = ?
+     WHERE id = ? AND xlsx_file_id IS NULL AND pdf_file_id IS NULL`;
 
 module.exports = {
     SQL_INSERT_REPORT,
@@ -92,4 +105,6 @@ module.exports = {
     SQL_CANCEL_REQUESTED,
     SQL_FINISH_DONE,
     SQL_FINISH,
+    SQL_LEGACY_FILE_ROWS,
+    SQL_SET_FILE_IDS,
 };

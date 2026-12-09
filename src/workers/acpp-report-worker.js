@@ -34,8 +34,9 @@ const { AcppCatalogUseCases } = require('../modules/global/application/acpp/cata
 const { MysqlReportJobRepository } = require('../modules/global/infrastructure/acpp/mysql-report-job.repository');
 const { OracleReportRepository } = require('../modules/global/infrastructure/acpp/oracle-report.repository');
 const { OracleCatalogRepository } = require('../modules/global/infrastructure/acpp/oracle-catalog.repository');
-const { writeProfitabilityXlsx } = require('../modules/global/infrastructure/acpp/report/profitability-excel');
+const { renderProfitabilityXlsx } = require('../modules/global/infrastructure/acpp/report/profitability-excel');
 const { renderProfitabilityPdf } = require('../modules/global/infrastructure/acpp/report/profitability-pdf');
+const { AcppReportFileStorage } = require('../modules/global/infrastructure/acpp/report/acpp-report-file.storage');
 const { PuppeteerTaskDossierRenderer } = require('../modules/global/infrastructure/gtpp/puppeteer-task-dossier.renderer');
 const { closeAcppPool } = require('../modules/global/repositories/oracle/acpp.oracle.connection');
 
@@ -56,8 +57,9 @@ const runner = new AcppReportRunner({
         catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
         queryTimeoutMs: acppReportsConfig.queryTimeoutMs,
     }),
-    writeXlsx: writeProfitabilityXlsx,
+    renderXlsx: renderProfitabilityXlsx,
     renderPdf: content => renderProfitabilityPdf(pdfRenderer, content),
+    files: new AcppReportFileStorage(),
     config: acppReportsConfig,
 });
 
@@ -130,7 +132,7 @@ async function shutdown(signal) {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
-console.log(`${TAG} worker iniciado — fila a cada ${acppReportsConfig.pollMs / 1000}s, arquivos em ${acppReportsConfig.reportsDir}.`);
+console.log(`${TAG} worker iniciado — fila a cada ${acppReportsConfig.pollMs / 1000}s, arquivos pelo FileService (storage/uploads/ACPP).`);
 
 runOnce()
     .catch((error) => console.error(`${TAG} primeiro ciclo falhou:`, error.message))

@@ -14,9 +14,9 @@
  * Uso (no servidor 192.168.0.99, ANTES do deploy — o container em produção
  * não é tocado; a imagem de teste é descartável):
  *
- *   cd /home/administrador/Documents/gpprh/api-acpp
+ *   cd /home/administrador/Documents/gpprh/api
  *   docker build -f Dockerfile.internal -t acpp-smoke:local .
- *   docker run -d --name acpp-smoke -v "$PWD/../api/.env:/app/.env:ro" \
+ *   docker run -d --name acpp-smoke -v "$PWD/.env:/app/.env:ro" \
  *     -e LD_LIBRARY_PATH=/opt/oracle/instantclient_19_27 -e TZ=America/Sao_Paulo \
  *     -v /opt/oracle/instantclient_19_27:/opt/oracle/instantclient_19_27:ro \
  *     -v "$PWD/scripts:/app/scripts:ro" \

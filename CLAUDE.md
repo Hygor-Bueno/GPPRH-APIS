@@ -215,8 +215,13 @@ Detalhes: [`docs/repp.md`](docs/repp.md). DDL: `GIPP-SQL/re-reserva-espacos-depl
 - A análise de Lucratividade (Excel + PDF) é **fila**: `POST /acpp/reports`
   só grava em `acpp_reports`; quem gera é o worker `acpp-report-worker` (app
   PM2, `instances: 1`). Nunca gerar análise dentro da API (cluster de 2,
-  minutos de Oracle + Chromium). Arquivos em `storage/acpp/reports`, nada é
-  apagado automaticamente. DDL: `repositories/mysql/acpp-reports.sql`.
+  minutos de Oracle + Chromium). Planilha e PDF vão pelo **FileService**
+  (`_files`, módulo `ACPP`, restrito na rota `/files/:fileId`); a fila guarda
+  só `xlsx_file_id`/`pdf_file_id`. Nunca gravar arquivo da fila direto em
+  pasta, e nunca subir um worker de teste contra o banco `global` de produção
+  — foi o que deixou a análise #1 sem arquivo em 09/12/2026. Nada é apagado
+  automaticamente. DDL: `repositories/mysql/acpp-reports.sql` (+
+  `acpp-reports-file-service.sql` em tabela já existente).
 
 Detalhes, rotas e decisões: [`docs/acpp.md`](docs/acpp.md).
 

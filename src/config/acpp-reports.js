@@ -9,7 +9,6 @@
  */
 
 require('dotenv').config();
-const path = require('path');
 
 /** @param {string} name @param {number} fallback @returns {number} */
 function numberFromEnv(name, fallback) {
@@ -17,14 +16,12 @@ function numberFromEnv(name, fallback) {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-const acppReportsConfig = {
-    // Onde a planilha e o PDF de cada análise ficam gravados. O padrão cai em
-    // `./storage`, que no compose é bind mount do host — sobrevive a rebuild.
-    // Nada é apagado automaticamente (decisão de 2026-12-08).
-    reportsDir: process.env.ACPP_REPORTS_DIR?.trim()
-        ? path.resolve(process.env.ACPP_REPORTS_DIR.trim())
-        : path.resolve(__dirname, '..', '..', 'storage', 'acpp', 'reports'),
+// Onde ficam planilha e PDF não é mais configuração daqui: desde 2026-12-09
+// os dois vão pelo `FileService` (`_files`, `storage/uploads/ACPP/...`), e a
+// fila guarda só os `_files.id`. `ACPP_REPORTS_DIR` deixou de existir.
+// Nada é apagado automaticamente (decisão de 2026-12-08).
 
+const acppReportsConfig = {
     // De quanto em quanto tempo o worker olha a fila.
     pollMs: numberFromEnv('ACPP_REPORT_POLL_SECONDS', 5) * 1000,
 

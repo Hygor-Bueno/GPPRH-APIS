@@ -97,12 +97,22 @@ class MysqlReportJobRepository extends ReportJobRepositoryPort {
         return Number(row?.cancel_requested) === 1;
     }
 
-    async finishDone(id, { message, margin0, margin1, xlsxFile, pdfFile, warnings }) {
-        await query(Q.SQL_FINISH_DONE, [message, margin0, margin1, xlsxFile, pdfFile, JSON.stringify(warnings || []), id]);
+    async finishDone(id, { message, margin0, margin1, xlsxFileId, pdfFileId, warnings }) {
+        await query(Q.SQL_FINISH_DONE, [message, margin0, margin1, xlsxFileId, pdfFileId, JSON.stringify(warnings || []), id]);
     }
 
     async finish(id, status, message, errorDetail = null) {
         await query(Q.SQL_FINISH, [status, String(message).slice(0, 500), errorDetail ? String(errorDetail).slice(0, 1000) : null, id]);
+    }
+
+    // ─── migração ────────────────────────────────────────────────────────────
+
+    async listLegacyFiles() {
+        return query(Q.SQL_LEGACY_FILE_ROWS);
+    }
+
+    async setFileIds(id, xlsxFileId, pdfFileId) {
+        return (await query(Q.SQL_SET_FILE_IDS, [xlsxFileId, pdfFileId, id])).affectedRows > 0;
     }
 }
 
