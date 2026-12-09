@@ -26,12 +26,15 @@ const { AppError }    = require('../../../errors/app.error');
  * que são do comercial. Saem só por `GET /acpp/reports/:id/{xlsx,pdf}`, com
  * `ACPP_USE`.
  *
+ * `MAIL`: anexos de e-mail podem ser documento de qualquer área. Não saem por
+ * rota nenhuma — só o worker `mail-sender` os lê, para anexar ao e-mail.
+ *
  * O módulo sai do `file_path` (`storage/uploads/<MÓDULO>/...`). Efeito da
  * deduplicação por hash do `FileService`: se os MESMOS bytes já tinham sido
  * enviados por outro módulo, o registro é o antigo e não fica restrito — mas
  * aí o conteúdo já estava exposto antes.
  */
-const RESTRICTED_MODULES = new Set(['CPPP', 'ACPP']);
+const RESTRICTED_MODULES = new Set(['CPPP', 'ACPP', 'MAIL']);
 
 function assertServableHere(record) {
     const module = /^storage\/uploads\/([A-Z]{2,8})\//.exec(String(record?.file_path ?? ''))?.[1];

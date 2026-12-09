@@ -1,0 +1,32 @@
+/**
+ * @fileoverview Schemas de validação das rotas de e-mail (`/global/mail`).
+ *
+ * Aqui só o formato básico. A validação de verdade (cada endereço, limites
+ * de destinatários, corpo, anexos) é do `MailService.buildMessage`, chamado
+ * pelo `MailQueueUseCases.enqueue` — o mesmo código que o worker usa.
+ *
+ * `to`, `cc` e `bcc` aceitam texto ("a@x.com, b@x.com") ou lista (JSON, ou
+ * `to[]` repetido no multipart), por isso não entram aqui — a falta de
+ * destinatário é recusada pelo `MailService` com `MAIL_INVALID`.
+ *
+ * @module schemas/mail.schema
+ */
+
+const mailCreateSchema = {
+    subject:  { type: 'string', required: true, maxLength: 255 },
+    html:     { type: 'string', required: false },
+    text:     { type: 'string', required: false },
+    reply_to: { type: 'string', required: false, maxLength: 254 },
+};
+
+const mailParamsSchema = {
+    id: { type: 'string', required: true, pattern: /^\d{1,10}$/ },
+};
+
+const mailListQuerySchema = {
+    status: { type: 'string', required: false, enum: ['queued', 'sending', 'sent', 'failed', 'cancelled', 'interrupted'] },
+    mine:   { type: 'string', required: false, enum: ['0', '1', 'true', 'false'] },
+    limit:  { type: 'string', required: false, pattern: /^\d{1,3}$/ },
+};
+
+module.exports = { mailCreateSchema, mailParamsSchema, mailListQuerySchema };

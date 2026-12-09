@@ -186,6 +186,38 @@ module.exports = {
       env: {
         NODE_ENV: "production"
       }
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Fila de e-mail (SMTP da Locaweb)
+    // ─────────────────────────────────────────────────────────────────────────
+    //
+    // ⚠️ `instances: 1`: no cluster da API cada e-mail sairia duas vezes. A
+    //    rota só enfileira (`mail_queue`). Leve (MySQL + uma conexão SMTP por
+    //    e-mail), por isso no mesmo container.
+    //
+    // `kill_timeout` acima do MAIL_TIMEOUT_SECONDS (30s): no SIGTERM o worker
+    // termina o e-mail em andamento antes de sair. Se for morto antes, o
+    // e-mail vira `interrupted` (conferir antes de reenviar), nunca duplica.
+    {
+      name: "mail-sender",
+      script: "./src/workers/mail-sender.js",
+
+      exec_mode: "fork",
+      instances: 1,
+
+      kill_timeout: 45000,
+      exp_backoff_restart_delay: 100,
+      max_memory_restart: "300M",
+
+      error_file: "/app/logs/mail-sender-error.log",
+      out_file: "/app/logs/mail-sender-out.log",
+      merge_logs: true,
+      log_date_format: "YYYY-MM-DD HH:mm:ss",
+
+      env: {
+        NODE_ENV: "production"
+      }
     }
   ]
 };

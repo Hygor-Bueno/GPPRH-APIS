@@ -71,6 +71,7 @@ const mieppRoutes = require('./miepp.routes');
 const cpppRoutes = require('./cppp.routes');
 const reppRoutes = require('./repp.routes');
 const acppRoutes = require('./acpp.routes');
+const mailRoutes = require('./mail.routes');
 const { upload: fileUpload } = require('../../utils/file/file.service');
 const authMiddleware = require('../../middlewares/auth.middleware');
 const upload = require('../../middlewares/upload.middleware');
@@ -3471,6 +3472,15 @@ router.use('/spaces', reppRoutes);
  * Prefixo final: `/api/v1/global/acpp/...`
  */
 router.use('/acpp', acppRoutes);
+
+/**
+ * Envio de e-mail (SMTP da Locaweb). A API só enfileira; quem envia é o
+ * worker `mail-sender`. Roteador próprio (`mail.routes.js`); detalhes em
+ * `docs/mail.md`.
+ *
+ * Prefixo final: `/api/v1/global/mail/...`
+ */
+router.use('/mail', mailRoutes);
 
 /**
  * @route GET /active-directory-users

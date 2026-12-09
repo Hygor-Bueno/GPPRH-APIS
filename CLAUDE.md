@@ -268,6 +268,32 @@ Travas (403), antes de qualquer registro:
 DDL: `GIPP-SQL/access-requests-deploy.sql`, depois
 `GIPP-SQL/access-revisao-deploy.sql`.
 
+### ⚠️ E-mail (SMTP Locaweb) — só pela fila, desligado por padrão
+
+- `src/infra/mail/mail.service.js` (`nodemailer` fixado em 10.6.1) entrega UMA
+  mensagem; não tem fila nem retentativa. **Nunca** chamar `send` dentro de
+  requisição HTTP (cluster de 2, SMTP lento): a rota só enfileira, quem envia
+  é o worker (Fase 2, `instances: 1`).
+- `MAIL_ENABLED` vem desligado (`MAIL_DISABLED`); `MAIL_REDIRECT_TO` manda
+  tudo para um endereço só (modo de teste, tira cc/bcc).
+- Anexo só como `content` em memória: `path`/`href` são recusados e o
+  transporte roda com `disableFileAccess`/`disableUrlAccess`.
+- `MailError.retryable` (de `classifyMailError`) decide retentativa: `EAUTH`
+  nunca (bloqueia a caixa), desconhecido nunca, timeout sim mas pode duplicar.
+- Validar no servidor com `scripts/mail-smoke.sh` (container descartável, só
+  leitura, sem build) antes de ligar.
+- Fila `mail_queue` (banco global): `POST /global/mail` só grava (202); o
+  worker `mail-sender` (PM2, `instances: 1`, `GET_LOCK` por ciclo) envia.
+  `sending` órfão vira `interrupted` e **nunca** é reenviado sozinho (pode ter
+  saído). Timeout também não repete. Outro módulo que queira mandar e-mail
+  chama `MailQueueUseCases.enqueue(..., { source: 'MODULO' })`, nunca o
+  `MailService` direto.
+- Anexos no `_files` com módulo `MAIL`, restrito em `/files/:fileId`.
+- Permissões `MAIL_SEND` (os próprios) e `MAIL_MANAGE` (todos); envio de
+  outra pessoa responde 404. Seed: `repositories/mysql/mail-permissions.sql`.
+
+Detalhes e fases: [`docs/mail.md`](docs/mail.md).
+
 ## Permissões EPP
 | Código | Escopo |
 |---|---|
@@ -303,3 +329,11 @@ Papéis: `CPPP_RH` (USE + ADJUST) e `CPPP_MANAGER` (os três). Seed em
 
 Não herda de `EPP_USE` (margem é do comercial). Seed:
 `src/modules/global/repositories/mysql/acpp-permissions.sql`
+
+## Permissões MAIL
+| Código | Escopo |
+|---|---|
+| `MAIL_SEND` | Enviar e-mail pelo sistema; ver e cancelar os próprios envios (`/mail`) |
+| `MAIL_MANAGE` | Ver e cancelar os envios de todos (inclui `MAIL_SEND`) |
+
+Seed: `src/modules/global/repositories/mysql/mail-permissions.sql`
