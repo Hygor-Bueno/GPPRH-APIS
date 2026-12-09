@@ -11,6 +11,8 @@
 #   cd /home/administrador/Documents/gpprh/api
 #   bash scripts/mail-smoke.sh                    # rede + login, NÃO envia
 #   bash scripts/mail-smoke.sh voce@empresa.com   # rede + login + 1 e-mail
+#   bash scripts/mail-smoke.sh --imap             # rede + login + login IMAP (Fase 4)
+#                                                 # (pasta aberta SÓ PARA LEITURA)
 #   cat ~/mail-smoke.log
 #
 # Antes: as variáveis MAIL_* precisam estar no .env (ver .env.example).
@@ -23,7 +25,14 @@ PROD_CONTAINER=api-gipp-enterprises
 IMAGE=node:22-bookworm-slim
 NODEMAILER_VERSION=10.6.1
 LOG="$HOME/mail-smoke.log"
-TO="${1:-}"
+TO=""
+IMAP=0
+for arg in "$@"; do
+    case "$arg" in
+        --imap) IMAP=1 ;;
+        *)      TO="$arg" ;;
+    esac
+done
 
 exec > >(tee "$LOG") 2>&1
 
@@ -47,6 +56,11 @@ done
 installed=$(grep -m1 '"version"' node_modules/nodemailer/package.json | sed -E 's/.*"([0-9.]+)".*/\1/')
 [ "$installed" = "$NODEMAILER_VERSION" ] || abort "nodemailer instalado é $installed, esperado $NODEMAILER_VERSION"
 
+if [ "$IMAP" = 1 ]; then
+    [ -f src/infra/mail/mail-imap.client.js ]    || abort "src/infra/mail/mail-imap.client.js não existe — o código da Fase 4 não está nesta pasta"
+    [ -f node_modules/imapflow/package.json ]    || abort "node_modules/imapflow não instalado nesta pasta"
+fi
+
 if [ -n "$TO" ] && ! [[ "$TO" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
     abort "destinatário inválido: $TO"
 fi
@@ -62,6 +76,7 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull "$IMAGE"
 
 args=()
 [ -n "$TO" ] && args+=("--to=$TO")
+[ "$IMAP" = 1 ] && args+=("--imap")
 
 echo
 echo "--- saída do smoke ---"

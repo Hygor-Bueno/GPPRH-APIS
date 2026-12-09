@@ -52,8 +52,42 @@ jest.mock('../../infrastructure/mail/mysql-mail-queue.repository', () => ({
 jest.mock('../../infrastructure/mail/mail-attachment.storage', () => ({
     MailAttachmentStorage: class {
         async save(file) { return { file_id: 500, filename: file.originalname, size: file.buffer.length, content_type: file.mimetype }; }
+        async load(attachment) { return { filename: attachment.filename, content: Buffer.from(`conteudo-${attachment.file_id}`) }; }
     },
 }));
+
+// Recebidos: linhas como o repositório devolve (já com o dono do envio ligado).
+const mockInbox = { rows: [] };
+
+jest.mock('../../infrastructure/mail/mysql-mail-inbox.repository', () => ({
+    MysqlMailInboxRepository: class {
+        async list({ userId, kind }) {
+            return mockInbox.rows
+                .filter((r) => userId === null || r.related_requested_by === userId)
+                .filter((r) => !kind || r.kind === kind);
+        }
+        async findById(id) { return mockInbox.rows.find((r) => r.id === id) ?? null; }
+        async listForMail(mailId) {
+            return mockInbox.rows.filter((r) => r.related_mail_id === mailId)
+                .map(({ id, kind, from_address, subject }) => ({ id, kind, from_address, subject }));
+        }
+    },
+}));
+
+function inboxRow(overrides) {
+    return {
+        id: 1, kind: 'reply', related_mail_id: 1, related_requested_by: 10, related_subject: 'S',
+        from_address: 'cliente@fora.com', from_name: 'Cliente', to_addresses: ['sistema@exemplo.test'], cc_addresses: [],
+        subject: 'RE: S', received_at: '2026-12-09T11:00:00', sent_at: null, size: 100, truncated: false,
+        parse_error: null, bounce: null, reply_to: null, message_id: '<r@fora.com>', body_text: 'ok', body_html: '<p>ok</p>',
+        attachments: [
+            { file_id: 900, filename: 'nota.pdf', size: 10, content_type: 'application/pdf' },
+            { file_id: 901, filename: 'pagina.html', size: 10, content_type: 'text/html' },
+            { file_id: null, filename: 'virus.exe', size: 10, content_type: 'application/x-msdownload', skipped: 'Tipo de arquivo não permitido.' },
+        ],
+        ...overrides,
+    };
+}
 
 const mailRoutes = require('../../mail.routes');
 const { errorHandler } = require('../../../../middlewares/error.middleware');
@@ -70,6 +104,7 @@ const NOBODY = JSON.stringify({ id: 30, name: 'Sem acesso', permissions: ['EPP_U
 beforeEach(() => {
     mockStore.rows.clear();
     mockStore.nextId = 1;
+    mockInbox.rows = [];
 });
 
 describe('/mail', () => {
@@ -139,5 +174,64 @@ describe('/mail', () => {
 
     it('id inválido → 400', async () => {
         await request(app).get('/mail/abc').set('x-test-user', SENDER).expect(400);
+    });
+});
+
+describe('/mail/inbox', () => {
+    const MANAGER = JSON.stringify({ id: 99, name: 'Gestor', permissions: ['MAIL_MANAGE'] });
+
+    beforeEach(() => {
+        mockInbox.rows = [
+            inboxRow({ id: 1 }),
+            inboxRow({ id: 2, kind: 'message', related_mail_id: null, related_requested_by: null, subject: 'Solta' }),
+        ];
+    });
+
+    it('"inbox" não cai no /:id (rota registrada antes)', async () => {
+        await request(app).get('/mail/inbox').set('x-test-user', SENDER).expect(200);
+    });
+
+    it('quem administra vê tudo; MAIL_SEND só o que responde a envio seu', async () => {
+        const all = await request(app).get('/mail/inbox').set('x-test-user', MANAGER).expect(200);
+        expect(all.body.data.map((m) => m.id)).toEqual([1, 2]);
+        const mine = await request(app).get('/mail/inbox').set('x-test-user', SENDER).expect(200);
+        expect(mine.body.data.map((m) => m.id)).toEqual([1]);
+        const other = await request(app).get('/mail/inbox').set('x-test-user', OTHER).expect(200);
+        expect(other.body.data).toEqual([]);
+    });
+
+    it('detalhe fora do alcance → 404; com corpo para quem vê', async () => {
+        await request(app).get('/mail/inbox/2').set('x-test-user', SENDER).expect(404);
+        await request(app).get('/mail/inbox/1').set('x-test-user', OTHER).expect(404);
+        const res = await request(app).get('/mail/inbox/1').set('x-test-user', SENDER).expect(200);
+        expect(res.body.data.html).toBe('<p>ok</p>');
+        expect(res.body.data.attachments.map((a) => a.available)).toEqual([true, true, false]);
+        expect(res.body.data).not.toHaveProperty('related_requested_by');
+    });
+
+    it('anexo sai sempre como download, e HTML vira octet-stream', async () => {
+        const pdf = await request(app).get('/mail/inbox/1/attachments/0').set('x-test-user', SENDER).expect(200);
+        expect(pdf.headers['content-type']).toMatch(/^application\/pdf/);
+        expect(pdf.headers['content-disposition']).toMatch(/^attachment; filename="nota\.pdf"/);
+        expect(pdf.headers['x-content-type-options']).toBe('nosniff');
+
+        const html = await request(app).get('/mail/inbox/1/attachments/1').set('x-test-user', SENDER).expect(200);
+        expect(html.headers['content-type']).toMatch(/^application\/octet-stream/);
+    });
+
+    it('anexo não guardado → 409; índice inexistente → 404; de outra pessoa → 404', async () => {
+        await request(app).get('/mail/inbox/1/attachments/2').set('x-test-user', SENDER).expect(409);
+        await request(app).get('/mail/inbox/1/attachments/7').set('x-test-user', SENDER).expect(404);
+        await request(app).get('/mail/inbox/1/attachments/0').set('x-test-user', OTHER).expect(404);
+    });
+
+    it('filtro de tipo inválido → 400', async () => {
+        await request(app).get('/mail/inbox?kind=spam').set('x-test-user', MANAGER).expect(400);
+    });
+
+    it('detalhe do envio traz as respostas ligadas a ele', async () => {
+        await request(app).post('/mail').set('x-test-user', SENDER).send({ to: 'a@x.com', subject: 'S', text: 'x' }).expect(202);
+        const res = await request(app).get('/mail/1').set('x-test-user', SENDER).expect(200);
+        expect(res.body.data.replies.map((r) => r.id)).toEqual([1]);
     });
 });

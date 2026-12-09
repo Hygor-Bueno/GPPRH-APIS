@@ -291,6 +291,15 @@ DDL: `GIPP-SQL/access-requests-deploy.sql`, depois
 - Anexos no `_files` com módulo `MAIL`, restrito em `/files/:fileId`.
 - Permissões `MAIL_SEND` (os próprios) e `MAIL_MANAGE` (todos); envio de
   outra pessoa responde 404. Seed: `repositories/mysql/mail-permissions.sql`.
+- **Recebidos (Fase 4):** worker `mail-receiver` (PM2, `instances: 1`,
+  `GET_LOCK('mail_receiver')`) lê a caixa por IMAP em **somente leitura**
+  (`readOnly`/`BODY.PEEK`) — nunca marcar como lido, mover ou apagar. Desligado
+  por padrão (`MAIL_IMAP_ENABLED`); ligar só na caixa DEDICADA, nunca em caixa
+  pessoal. Na primeira vez só anota o ponto (sem histórico). Resposta liga ao
+  envio pelo Message-ID (`replied_at`), devolução vira `bounced`. `MAIL_SEND`
+  vê só o que responde a envio seu; mensagem solta é de `MAIL_MANAGE`. Anexo
+  recebido sai sempre como download. DDL: `repositories/mysql/mail-inbox.sql`
+  (rodar ANTES do deploy). Validar com `scripts/mail-smoke.sh --imap`.
 
 Detalhes e fases: [`docs/mail.md`](docs/mail.md).
 

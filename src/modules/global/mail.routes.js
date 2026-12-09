@@ -12,6 +12,9 @@
  * | `GET  /mail`                 | lista (`status`, `mine`, `limit`)              |
  * | `GET  /mail/:id`             | detalhe com corpo                              |
  * | `POST /mail/:id/cancel`      | cancela o que ainda está na fila               |
+ * | `GET  /mail/inbox`           | recebidos (`kind`, `linked`, `limit`)          |
+ * | `GET  /mail/inbox/:id`       | recebido com corpo                             |
+ * | `GET  /mail/inbox/:id/attachments/:i` | anexo recebido (download)            |
  *
  * @module modules/global/mail.routes
  */
@@ -28,7 +31,10 @@ const { withUploadLimit } = require('../../utils/file/upload-limit');
 const { AppError } = require('../../errors/app.error');
 const { mailConfig } = require('../../config/mail');
 const { CAN_USE } = require('./domain/mail/mail-access.rules');
-const { mailCreateSchema, mailParamsSchema, mailListQuerySchema } = require('../../schemas/mail.schema');
+const {
+    mailCreateSchema, mailParamsSchema, mailListQuerySchema,
+    mailInboxQuerySchema, mailInboxAttachmentParamsSchema,
+} = require('../../schemas/mail.schema');
 
 const router = express.Router();
 
@@ -81,6 +87,34 @@ router.post('/',
 router.get('/',
     authMiddleware, canAny(CAN_USE), validate(mailListQuerySchema, 'query'),
     asyncHandler(controller.listMails));
+
+// ─── Recebidos (Fase 4) ─────────────────────────────────────────────────────
+// ANTES de `/:id`: senão "inbox" cairia no parâmetro e levaria 400.
+
+/**
+ * @route GET /mail/inbox
+ * @access MAIL_SEND (o que responde a envio seu), MAIL_MANAGE (tudo)
+ */
+router.get('/inbox',
+    authMiddleware, canAny(CAN_USE), validate(mailInboxQuerySchema, 'query'),
+    asyncHandler(controller.listInbox));
+
+/**
+ * @route GET /mail/inbox/:id
+ * @access MAIL_SEND (o que responde a envio seu), MAIL_MANAGE (tudo)
+ */
+router.get('/inbox/:id',
+    authMiddleware, canAny(CAN_USE), validate(mailParamsSchema, 'params'),
+    asyncHandler(controller.getInbox));
+
+/**
+ * @route GET /mail/inbox/:id/attachments/:index
+ * @description Sempre download (`attachment`, `nosniff`, CSP sandbox).
+ * @access MAIL_SEND (o que responde a envio seu), MAIL_MANAGE (tudo)
+ */
+router.get('/inbox/:id/attachments/:index',
+    authMiddleware, canAny(CAN_USE), validate(mailInboxAttachmentParamsSchema, 'params'),
+    asyncHandler(controller.getInboxAttachment));
 
 /**
  * @route GET /mail/:id

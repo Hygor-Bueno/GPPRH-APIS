@@ -19,7 +19,7 @@ const { AppError } = require('../../../../errors/app.error');
 const { MailError, invalidMail } = require('../../../../infra/mail/mail.errors');
 const { canManageAll, canSee } = require('../../domain/mail/mail-access.rules');
 
-const STATUSES = Object.freeze(['queued', 'sending', 'sent', 'failed', 'cancelled', 'interrupted']);
+const STATUSES = Object.freeze(['queued', 'sending', 'sent', 'failed', 'cancelled', 'interrupted', 'bounced']);
 const SOURCE_PATTERN = /^[A-Z][A-Z0-9_]{1,29}$/;
 
 const notFound = () => new AppError('E-mail não encontrado.', 404, { code: 'MAIL_NOT_FOUND' });
@@ -56,6 +56,8 @@ function toPublic(row, { withBody = false } = {}) {
         created_at: row.created_at,
         sent_at: row.sent_at,
         finished_at: row.finished_at,
+        replied_at: row.replied_at ?? null,
+        bounced_at: row.bounced_at ?? null,
         can_cancel: row.status === 'queued',
     };
     if (withBody) {
@@ -91,6 +93,8 @@ class MailQueueUseCases {
         return {
             enabled: this.config.enabled && this.config.missing.length === 0,
             test_mode: Boolean(this.config.redirectTo),
+            // Recebimento (Fase 4) ligado? A tela "Recebidos" avisa quando não está.
+            inbox_enabled: Boolean(this.config.imap?.enabled && !this.config.imap?.missing?.length),
             // Para onde vai no modo de teste — só quem administra vê.
             redirect_to: manager ? (this.config.redirectTo || null) : null,
             from: this.config.from || null,

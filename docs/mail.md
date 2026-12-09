@@ -9,7 +9,10 @@ autenticado.
 |---|---|---|
 | 1 | `MailService` + configuração + smoke test no servidor | código pronto, aguardando smoke no servidor |
 | 2 | Fila `mail_queue`, worker `mail-sender`, rotas `/global/mail`, permissões `MAIL_SEND`/`MAIL_MANAGE` | **código pronto, aguardando deploy** (`scripts/mail-deploy.sh`) |
-| 3 | Tela no front (`features/mail`) e envio a partir de outros módulos | não iniciada |
+| 3 | Tela no front (`features/mail`) e envio a partir de outros módulos | tela pronta e validada |
+| 4 | Recebidos: worker `mail-receiver` (IMAP, só leitura), `mail_inbox`, respostas/devoluções ligadas ao envio, rotas `/global/mail/inbox` | **código pronto, aguardando `mail-inbox.sql`, smoke `--imap` e deploy** |
+
+Fases 1–3 no ar desde 09/12/2026 (modo de teste desligado às 14:54).
 
 A Fase 1 não exige rebuild. A Fase 2 exige: o deploy recria **só** o
 `api-gipp-enterprises` (alguns segundos fora).
@@ -223,6 +226,106 @@ Importar `docs/mail.postman_collection.json`, ajustar as variáveis
 `baseUrl` (URL do backend interno, terminando em `/api/v1`), `username`,
 `password` e `to`, e rodar na ordem: Login → Configuração → Enviar → Acompanhar.
 O status passa de `queued` para `sent` em até `MAIL_QUEUE_POLL_SECONDS`.
+
+## Fase 4 — e-mails recebidos
+
+### O que faz
+
+O worker `mail-receiver` (PM2, `instances: 1`, `GET_LOCK('mail_receiver')`)
+abre a caixa a cada `MAIL_IMAP_POLL_SECONDS` (120s) em **somente leitura**
+(`EXAMINE`), copia as mensagens novas para `mail_inbox` e:
+
+| Chegou | `kind` | Efeito no envio (`mail_queue`) |
+|---|---|---|
+| Resposta de pessoa (In-Reply-To/References = Message-ID de um envio nosso) | `reply` | `replied_at` (primeira resposta) |
+| Devolução (DSN `multipart/report` ou MAILER-DAEMON + assunto de falha) | `bounce` | `sent` → `bounced`, `bounced_at`, `message` com o motivo |
+| Resposta automática (Auto-Submitted, X-Autoreply, "Ausente"/"Out of office") | `auto_reply` | só fica ligada, não marca respondido |
+| Qualquer outra coisa (inclusive "RE:" de conversa que não é nossa) | `message` | — |
+
+Vínculo pelo Message-ID que o SMTP devolveu (`mail_queue.smtp_message_id`,
+indexado). Devolução liga pelo `Message-ID:` do original que vem dentro do
+relatório.
+
+### Travas
+
+- **Desligado por padrão** (`MAIL_IMAP_ENABLED=false`): o worker sobe, avisa
+  uma vez no log e não lê nada. Ligar **só na caixa dedicada** do sistema —
+  nunca numa caixa pessoal: tudo o que chega vira registro visível a
+  `MAIL_MANAGE`.
+- **Só daqui para frente:** na primeira vez o worker só anota o ponto da caixa
+  (`mail_inbox_state.last_uid = UIDNEXT-1`), sem importar histórico. Se o
+  servidor trocar o `UIDVALIDITY` da pasta, idem (com aviso no log).
+- **A caixa nunca é alterada:** `mailboxOpen(..., { readOnly: true })` e
+  `fetch` com `BODY.PEEK` — nada é marcado como lido, movido ou apagado.
+- **Sem perder, sem duplicar:** o ponto é salvo depois de CADA mensagem; a
+  chave única `(mailbox, uid_validity, uid)` ignora repetição. Mensagem
+  ilegível é gravada com `parse_error` e não trava as seguintes; erro de banco
+  interrompe o ciclo sem avançar o ponto.
+- **Tetos:** mensagem acima de `MAIL_IMAP_MAX_MESSAGE_MB` (25) guarda só o
+  cabeçalho (`truncated=1`); corpo cortado em 2× `MAIL_MAX_BODY_KB`; até 20
+  anexos por mensagem.
+- **Anexos** pelo `FileService` (módulo `MAIL`, restrito em `/files/:fileId`),
+  com as mesmas validações de tipo/conteúdo/tamanho. Dono no `_files`: quem
+  enviou o original; mensagem solta usa `MAIL_IMAP_FILES_USER_ID` (sem ele, o
+  anexo fica listado como não guardado). Recusado não derruba a mensagem.
+- **Conteúdo de fora:** o HTML é guardado como veio; o front exibe em iframe
+  `sandbox` sem script e com CSP que bloqueia imagem remota (rastreio). Anexo
+  sai sempre como download (`attachment`, `nosniff`, `CSP sandbox`, HTML/SVG
+  viram `application/octet-stream`).
+- **Login IMAP** sem `logger` (o padrão do imapflow registraria o comando
+  LOGIN) e com TLS verificado (`MAIL_VERIFY_TLS`).
+
+### Quem vê
+
+| Permissão | Recebidos |
+|---|---|
+| `MAIL_MANAGE` / dono | tudo |
+| `MAIL_SEND` | só o que se refere a um envio SEU (resposta, devolução, automática) |
+
+Fora do alcance → 404. Mensagem solta é só de quem administra.
+
+### Rotas (`/api/v1/global/mail`)
+
+| Rota | O quê |
+|---|---|
+| `GET /inbox?kind=&linked=1&limit=` | lista, sem corpo |
+| `GET /inbox/:id` | com corpo (`text`, `html`) e anexos (`index`, `available`, `skipped`) |
+| `GET /inbox/:id/attachments/:index` | download do anexo (409 se não foi guardado) |
+| `GET /:id` | ganhou `replies` (o que chegou ligado ao envio) |
+| `GET /settings` | ganhou `inbox_enabled` |
+
+Status novo `bounced` em `GET /?status=`; envios têm `replied_at`/`bounced_at`.
+
+### Arquivos da Fase 4
+
+| Arquivo | Papel |
+|---|---|
+| `src/modules/global/repositories/mysql/mail-inbox.sql` | DDL (`mail_inbox`, `mail_inbox_state`, ALTER da `mail_queue`) + conferência e rollback |
+| `src/config/mail.js` (`imap`) | `MAIL_IMAP_*`, com padrão nas variáveis do envio |
+| `src/infra/mail/mail-imap.client.js` | `imapflow` 2.12.2: conectar, abrir só leitura, UIDs novos, baixar |
+| `src/infra/mail/mail-inbox.parser.js` | `mailparser` 3.15.2: MIME → campos, anexos, relatório de devolução |
+| `src/modules/global/domain/mail/mail-inbox.rules.js` | regras puras: Message-ID, classificação, leitura do DSN |
+| `src/modules/global/application/mail/mail-receiver.runner.js` | um ciclo (ponto de partida, vínculo, anexos, marcar envio) |
+| `src/modules/global/application/mail/mail-inbox.use-cases.js` | lista/detalhe/anexo com a regra de quem vê |
+| `src/modules/global/infrastructure/mail/mysql-mail-inbox.repository.js` | SQL (`mail-inbox.queries.js`) |
+| `src/workers/mail-receiver.js` | processo PM2 |
+
+### Ligar (ordem)
+
+1. Rodar `mail-inbox.sql` no banco global (**antes** do deploy: a lista de
+   envios já lê `replied_at`/`bounced_at`).
+2. `bash scripts/mail-smoke.sh --imap` — login IMAP e a pasta aberta só para
+   leitura (mostra quantas mensagens há; não mexe em nada).
+3. `bash scripts/mail-deploy.sh` (confere) e `--executar`. O receptor sobe
+   desligado.
+4. Com a caixa **dedicada** no `.env` (`MAIL_USER`/`MAIL_PASSWORD`, ou
+   `MAIL_IMAP_USER`/`MAIL_IMAP_PASSWORD`), `MAIL_IMAP_ENABLED=true` e
+   `docker compose up -d --no-deps --force-recreate api-gipp-enterprises`
+   (`restart` não relê o `.env`). No log `logs/mail-receiver-out.log`:
+   "ponto de partida anotado".
+
+Desligar: `MAIL_IMAP_ENABLED=false` + o mesmo `up -d --force-recreate`. O que
+já foi copiado continua no banco.
 
 ## Dependência
 

@@ -18,6 +18,10 @@
  *
  *   node scripts/mail-smoke.js                       # rede + login, não envia
  *   node scripts/mail-smoke.js --to=voce@empresa.com # rede + login + 1 e-mail
+ *   node scripts/mail-smoke.js --imap                # rede + login + login IMAP
+ *
+ * `--imap` (passo 4): login no IMAP e a pasta aberta em SOMENTE LEITURA —
+ * mostra quantas mensagens há e sai. Não lê, não marca como lida, não move.
  */
 
 'use strict';
@@ -31,6 +35,7 @@ const path = require('path');
 const SRC = path.join(__dirname, '..', 'src');
 const { loadMailConfig, describeMailConfig } = require(path.join(SRC, 'config/mail'));
 const { MailService, isValidEmail } = require(path.join(SRC, 'infra/mail/mail.service'));
+const { MailImapClient } = require(path.join(SRC, 'infra/mail/mail-imap.client'));
 
 const PORTS_TO_PROBE = [465, 587];
 const PROBE_TIMEOUT_MS = 10000;
@@ -75,6 +80,43 @@ function printMailError(err) {
     }
 }
 
+/**
+ * Login no IMAP e abertura da pasta em SOMENTE LEITURA (EXAMINE). Não baixa
+ * mensagem, não marca como lida, não move. Independe de MAIL_IMAP_ENABLED:
+ * serve justamente para validar antes de ligar.
+ */
+async function checkImap(imapConfig) {
+    console.log(`\n=== 4. Login no IMAP ${imapConfig.host}:${imapConfig.port} (somente leitura) ===`);
+    if (imapConfig.missing.length > 0) {
+        line('IMAP', `ABORTADO: faltam ${imapConfig.missing.join(', ')}`);
+        return false;
+    }
+    const probe = await probePort(imapConfig.host, imapConfig.port);
+    line(`porta ${probe.port}`, probe.ok ? `OK (${probe.ms} ms)` : `FALHOU: ${probe.error} (${probe.ms} ms)`);
+    if (!probe.ok) return false;
+
+    const client = new MailImapClient({ config: imapConfig });
+    const started = Date.now();
+    try {
+        await client.connect();
+        line('login', `OK (${Date.now() - started} ms)`);
+        const box = await client.openReadOnly(imapConfig.mailbox);
+        line('pasta', `${imapConfig.mailbox} aberta só para leitura`);
+        line('mensagens na pasta', String(box.exists));
+        line('próximo UID', String(box.uidNext));
+        line('UIDVALIDITY', box.uidValidity);
+        console.log('\nAo ligar MAIL_IMAP_ENABLED, só o que chegar DEPOIS disso é copiado (o histórico não).');
+        return true;
+    } catch (err) {
+        line('IMAP', 'FALHOU');
+        line('  código', err.code ?? err.serverResponseCode ?? '-');
+        line('  mensagem', err.responseText ?? err.message);
+        return false;
+    } finally {
+        await client.close();
+    }
+}
+
 async function main() {
     const args = parseArgs(process.argv.slice(2));
     const to = typeof args.to === 'string' ? args.to.trim() : '';
@@ -88,8 +130,16 @@ async function main() {
     const config = loadMailConfig({ ...process.env, MAIL_ENABLED: 'true' });
 
     console.log('=== Configuração (sem senha) ===');
-    for (const [key, value] of Object.entries(describeMailConfig(config))) {
+    const described = describeMailConfig(config);
+    for (const [key, value] of Object.entries(described)) {
+        if (key === 'imap') continue;
         line(key, Array.isArray(value) ? value.join(', ') || '-' : String(value));
+    }
+    if (args.imap) {
+        console.log('\n=== Recebimento — IMAP (sem senha) ===');
+        for (const [key, value] of Object.entries(described.imap)) {
+            line(key, Array.isArray(value) ? value.join(', ') || '-' : String(value));
+        }
     }
 
     if (config.missing.length > 0) {
@@ -123,6 +173,14 @@ async function main() {
             printMailError(err);
             process.exitCode = 1;
             return;
+        }
+
+        if (args.imap) {
+            const ok = await checkImap(config.imap);
+            if (!ok) {
+                process.exitCode = 1;
+                return;
+            }
         }
 
         if (!to) {

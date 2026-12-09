@@ -16,13 +16,23 @@ const { MailService } = require('../../../infra/mail/mail.service');
 const { MailQueueUseCases } = require('../application/mail/mail-queue.use-cases');
 const { MysqlMailQueueRepository } = require('../infrastructure/mail/mysql-mail-queue.repository');
 const { MailAttachmentStorage } = require('../infrastructure/mail/mail-attachment.storage');
+const { MailInboxUseCases } = require('../application/mail/mail-inbox.use-cases');
+const { MysqlMailInboxRepository } = require('../infrastructure/mail/mysql-mail-inbox.repository');
 const { respond } = require('../../../utils/respond');
+
+const attachmentStorage = new MailAttachmentStorage();
 
 const useCases = new MailQueueUseCases({
     repository: new MysqlMailQueueRepository(),
-    attachments: new MailAttachmentStorage(),
+    attachments: attachmentStorage,
     // Só valida/monta na API — nunca envia daqui.
     mailService: new MailService({ config: mailConfig }),
+    config: mailConfig,
+});
+
+const inboxUseCases = new MailInboxUseCases({
+    repository: new MysqlMailInboxRepository(),
+    attachments: attachmentStorage,
     config: mailConfig,
 });
 
@@ -67,9 +77,45 @@ async function listMails(req, res) {
     }));
 }
 
-/** GET /mail/:id — detalhe com corpo. */
+/**
+ * GET /mail/:id — detalhe com corpo e o que chegou de volta (respostas,
+ * devoluções). `get` já barrou quem não enxerga o envio.
+ */
 async function getMail(req, res) {
-    return respond.ok(res, await useCases.get(Number(req.params.id), req.user));
+    const mail = await useCases.get(Number(req.params.id), req.user);
+    mail.replies = await inboxUseCases.listForMail(mail.id);
+    return respond.ok(res, mail);
+}
+
+/** GET /mail/inbox — recebidos (`kind`, `linked`, `limit`). */
+async function listInbox(req, res) {
+    return respond.ok(res, await inboxUseCases.list(req.user, {
+        kind: req.query.kind,
+        linked: req.query.linked,
+        limit: req.query.limit,
+    }));
+}
+
+/** GET /mail/inbox/:id — mensagem recebida com corpo. */
+async function getInbox(req, res) {
+    return respond.ok(res, await inboxUseCases.get(Number(req.params.id), req.user));
+}
+
+/**
+ * GET /mail/inbox/:id/attachments/:index — sempre como download: anexo
+ * recebido é conteúdo de fora e não pode abrir na origem do sistema.
+ */
+async function getInboxAttachment(req, res) {
+    const file = await inboxUseCases.attachment(Number(req.params.id), Number(req.params.index), req.user);
+    const ascii = file.filename.replace(/[^\x20-\x7E]+/g, '_').replace(/["\\]/g, '_');
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Length', file.content.length);
+    res.setHeader('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.end(file.content);
 }
 
 /** POST /mail/:id/cancel — só o que ainda está na fila. */
@@ -77,4 +123,8 @@ async function cancelMail(req, res) {
     return respond.ok(res, await useCases.cancel(Number(req.params.id), req.user));
 }
 
-module.exports = { getSettings, createMail, listMails, getMail, cancelMail, useCases };
+module.exports = {
+    getSettings, createMail, listMails, getMail, cancelMail,
+    listInbox, getInbox, getInboxAttachment,
+    useCases, inboxUseCases,
+};

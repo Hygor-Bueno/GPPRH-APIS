@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Deploy da Fase 2 do e-mail (fila + worker mail-sender + rotas /global/mail).
+# Deploy do e-mail: Fase 2 (fila + worker mail-sender + rotas /global/mail)
+# e Fase 4 (recebidos: worker mail-receiver + rotas /global/mail/inbox).
+# O recebimento sobe DESLIGADO (MAIL_IMAP_ENABLED) — o worker só avisa no log.
 #
 # DUAS etapas:
 #   bash scripts/mail-deploy.sh             → SÓ CONFERE (não muda nada)
@@ -14,7 +16,8 @@
 # ws-gipp-enterprises e o api-gpprh NÃO são tocados.
 #
 # Pré-requisitos (a conferência aborta se faltar):
-#   - mail-queue.sql e mail-permissions.sql rodados no banco global
+#   - mail-queue.sql, mail-permissions.sql e mail-inbox.sql rodados no banco global
+#     (mail-inbox.sql ANTES deste deploy: a lista de envios já lê replied_at/bounced_at)
 #   - MAIL_HOST, MAIL_USER, MAIL_PASSWORD no .env
 #
 # Rollback manual, se um dia precisar:
@@ -46,10 +49,17 @@ cd "$APP_DIR" || abort "pasta $APP_DIR não existe"
 step "1. Arquivos e configuração"
 # =============================================================================
 for f in src/workers/mail-sender.js src/modules/global/mail.routes.js \
-         src/infra/mail/mail.service.js ecosystem.docker.config.js; do
-    [ -f "$f" ] || abort "$f não existe — o código da Fase 2 não está nesta pasta"
+         src/infra/mail/mail.service.js ecosystem.docker.config.js \
+         src/workers/mail-receiver.js src/infra/mail/mail-imap.client.js \
+         src/infra/mail/mail-inbox.parser.js; do
+    [ -f "$f" ] || abort "$f não existe — o código das Fases 2/4 não está nesta pasta"
 done
 grep -q '"mail-sender"' ecosystem.docker.config.js || abort "mail-sender não está no ecosystem.docker.config.js"
+grep -q '"mail-receiver"' ecosystem.docker.config.js || abort "mail-receiver não está no ecosystem.docker.config.js"
+for dep in imapflow mailparser; do
+    grep -q "\"$dep\":" package.json || abort "package.json sem $dep"
+    grep -q "node_modules/$dep\"" package-lock.json || abort "package-lock.json sem $dep"
+done
 grep -q '"nodemailer": "10.6.1"' package.json || abort "package.json sem nodemailer 10.6.1"
 grep -q 'node_modules/nodemailer' package-lock.json || abort "package-lock.json sem nodemailer"
 echo "código: OK"
@@ -63,6 +73,8 @@ redirect=$(grep -E '^MAIL_REDIRECT_TO=' .env | tail -1 | cut -d= -f2- | tr -d '"
 echo "MAIL_ENABLED=${enabled:-<vazio = desligado>}"
 echo "MAIL_REDIRECT_TO=${redirect:-<vazio = envio real>}"
 [ -n "$redirect" ] && echo "  → MODO DE TESTE: todo e-mail vai só para $redirect"
+imap=$(grep -E '^MAIL_IMAP_ENABLED=' .env | tail -1 | cut -d= -f2- | tr -d '"' || true)
+echo "MAIL_IMAP_ENABLED=${imap:-<vazio = recebimento desligado>}"
 
 # =============================================================================
 step "2. Banco (tabela e permissões) — só leitura, pelo container atual"
@@ -72,13 +84,19 @@ const { poolGlobal } = require('/app/src/config/mysql');
 (async () => {
   const [t] = await poolGlobal.query(\"SHOW TABLES LIKE 'mail_queue'\");
   const [p] = await poolGlobal.query(\"SELECT code FROM _permissions WHERE code IN ('MAIL_SEND','MAIL_MANAGE')\");
-  console.log('RESULT table=' + t.length + ' perms=' + p.length);
+  const [i] = await poolGlobal.query(\"SHOW TABLES LIKE 'mail_inbox%'\");
+  const [c] = await poolGlobal.query(\"SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_queue' AND COLUMN_NAME IN ('status','replied_at','bounced_at')\");
+  const bounced = c.some(r => r.COLUMN_NAME === 'status' && String(r.COLUMN_TYPE).includes('bounced'));
+  console.log('RESULT table=' + t.length + ' perms=' + p.length + ' inbox=' + i.length + ' cols=' + (c.length - 1) + ' bounced=' + (bounced ? 1 : 0));
   process.exit(0);
 })().catch(e => { console.log('RESULT erro=' + e.message); process.exit(1); });
 " 2>/dev/null | grep '^RESULT' || echo "RESULT erro=sem resposta do container")
 echo "$db_check"
 echo "$db_check" | grep -q 'table=1'  || abort "tabela mail_queue não existe — rode src/modules/global/repositories/mysql/mail-queue.sql no banco global"
 echo "$db_check" | grep -q 'perms=2'  || abort "permissões MAIL_SEND/MAIL_MANAGE não existem — rode mail-permissions.sql"
+echo "$db_check" | grep -q 'inbox=2'  || abort "tabelas mail_inbox/mail_inbox_state não existem — rode src/modules/global/repositories/mysql/mail-inbox.sql no banco global"
+echo "$db_check" | grep -q 'cols=2'   || abort "mail_queue sem replied_at/bounced_at — rode o ALTER do mail-inbox.sql"
+echo "$db_check" | grep -q 'bounced=1' || abort "mail_queue.status sem 'bounced' — rode o ALTER do mail-inbox.sql"
 
 # =============================================================================
 step "3. O que mais vai junto neste build"
@@ -101,7 +119,8 @@ step "4. Estado atual"
 # =============================================================================
 before_settings=$(http_code /global/mail/settings)
 before_me=$(http_code /global/me)
-echo "GET /global/mail/settings → $before_settings (esperado agora: 404 — rota ainda não existe)"
+echo "GET /global/mail/settings → $before_settings (esperado: 401)"
+echo "GET /global/mail/inbox    → $(http_code /global/mail/inbox) (esperado agora: 401 ou 400 — rota nova ainda não existe)"
 echo "GET /global/me            → $before_me (esperado: 401)"
 docker compose ps --format '  {{.Name}}\t{{.State}}' 2>/dev/null || true
 
@@ -140,6 +159,8 @@ rollback() {
 # for escrito DEPOIS da troca.
 WORKER_LOG="$APP_DIR/logs/mail-sender-out.log"
 log_lines_before=$( [ -f "$WORKER_LOG" ] && wc -l < "$WORKER_LOG" || echo 0 )
+RECEIVER_LOG="$APP_DIR/logs/mail-receiver-out.log"
+receiver_lines_before=$( [ -f "$RECEIVER_LOG" ] && wc -l < "$RECEIVER_LOG" || echo 0 )
 
 docker compose up -d --no-deps "$SERVICE" || rollback "up -d falhou"
 
@@ -153,7 +174,10 @@ for _ in $(seq 1 45); do
 done
 [ $ok = 1 ] || rollback "API não respondeu como esperado em 90s (me=$(http_code /global/me), mail=$(http_code /global/mail/settings))"
 echo "GET /global/me            → 401 OK (API no ar)"
-echo "GET /global/mail/settings → 401 OK (rota nova existe e exige login)"
+echo "GET /global/mail/settings → 401 OK (rota existe e exige login)"
+inbox_code=$(http_code /global/mail/inbox)
+[ "$inbox_code" = "401" ] || rollback "GET /global/mail/inbox respondeu $inbox_code (esperado 401)"
+echo "GET /global/mail/inbox    → 401 OK (rota nova existe e exige login)"
 
 worker=0
 for _ in $(seq 1 15); do
@@ -165,11 +189,21 @@ echo "worker mail-sender: iniciado"
 tail -n +"$((log_lines_before + 1))" "$WORKER_LOG" | tail -n 3 | sed 's/^/  /' || true
 [ -f "$APP_DIR/logs/mail-sender-error.log" ] && tail -n 3 "$APP_DIR/logs/mail-sender-error.log" | sed 's/^/  erro: /' || true
 
+receiver=0
+for _ in $(seq 1 15); do
+    if [ -f "$RECEIVER_LOG" ] && tail -n +"$((receiver_lines_before + 1))" "$RECEIVER_LOG" | grep -q "worker iniciado"; then receiver=1; break; fi
+    sleep 2
+done
+[ $receiver = 1 ] || rollback "worker mail-receiver não registrou início em logs/mail-receiver-out.log"
+echo "worker mail-receiver: iniciado"
+tail -n +"$((receiver_lines_before + 1))" "$RECEIVER_LOG" | tail -n 3 | sed 's/^/  /' || true
+[ -f "$APP_DIR/logs/mail-receiver-error.log" ] && tail -n 3 "$APP_DIR/logs/mail-receiver-error.log" | sed 's/^/  erro: /' || true
+
 echo
 docker exec "$SERVICE" pm2 jlist 2>/dev/null \
     | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{for(const p of JSON.parse(s))console.log("  "+p.name.padEnd(22)+p.pm2_env.status)}catch{console.log("  (pm2 jlist indisponível)")}})' \
     || echo "  (pm2 jlist indisponível)"
 
 echo
-echo "RESULTADO: OK — Fase 2 no ar."
+echo "RESULTADO: OK — e-mail (envio + recebidos) no ar."
 echo "Imagem anterior mantida como $ROLLBACK_IMAGE (apague depois de alguns dias: docker image rm $ROLLBACK_IMAGE)."

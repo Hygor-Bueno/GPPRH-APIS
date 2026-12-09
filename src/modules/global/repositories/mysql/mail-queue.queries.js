@@ -13,7 +13,8 @@ const DT = (column) => `DATE_FORMAT(${column}, '%Y-%m-%dT%H:%i:%s') AS ${column}
 const SUMMARY_COLUMNS = `
     id, source, requested_by, requested_by_name, to_addresses, cc_addresses, bcc_addresses,
     subject, attachments, status, attempts, max_attempts, message, error_code,
-    redirected_to, ${DT('next_attempt_at')}, ${DT('created_at')}, ${DT('sent_at')}, ${DT('finished_at')}`;
+    redirected_to, ${DT('next_attempt_at')}, ${DT('created_at')}, ${DT('sent_at')}, ${DT('finished_at')},
+    ${DT('replied_at')}, ${DT('bounced_at')}`;
 
 /** Detalhe e worker: tudo. */
 const FULL_COLUMNS = `

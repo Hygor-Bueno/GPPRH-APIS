@@ -37,6 +37,10 @@ const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_MAX_PER_HOUR = 100;
 const DEFAULT_USER_MAX_PER_HOUR = 30;
 const DEFAULT_LIST_LIMIT = 100;
+const DEFAULT_IMAP_PORT = 993;
+const DEFAULT_IMAP_POLL_SECONDS = 120;
+const DEFAULT_IMAP_BATCH = 50;
+const DEFAULT_IMAP_MAX_MESSAGE_MB = 25;
 
 /** Variáveis sem as quais não dá para enviar. */
 const REQUIRED_VARIABLES = ['MAIL_HOST', 'MAIL_USER', 'MAIL_PASSWORD'];
@@ -131,6 +135,55 @@ function loadMailConfig(env = process.env) {
 
         // Só NOMES de variáveis — nunca valores.
         missing: REQUIRED_VARIABLES.filter((name) => !text(env[name])),
+
+        imap: loadImapConfig(env),
+    });
+}
+
+/**
+ * Recebimento por IMAP (Fase 4) — worker `mail-receiver`.
+ *
+ * Desligado por padrão e com flag PRÓPRIA (`MAIL_IMAP_ENABLED`): ligar o envio
+ * não pode, por tabela, começar a copiar a caixa de alguém para o banco. Ligue
+ * só na caixa dedicada do sistema — tudo o que chega nela vira registro em
+ * `mail_inbox`, visível para quem tem `MAIL_MANAGE`.
+ *
+ * Usuário e senha são os do envio, a não ser que `MAIL_IMAP_USER`/
+ * `MAIL_IMAP_PASSWORD` digam outra coisa (é a mesma caixa).
+ *
+ * @param {NodeJS.ProcessEnv} env
+ */
+function loadImapConfig(env) {
+    const port = positiveNumber(env.MAIL_IMAP_PORT, DEFAULT_IMAP_PORT);
+    const host = text(env.MAIL_IMAP_HOST) || text(env.MAIL_HOST);
+    const user = text(env.MAIL_IMAP_USER) || text(env.MAIL_USER);
+    const password = String(env.MAIL_IMAP_PASSWORD ?? '') || String(env.MAIL_PASSWORD ?? '');
+    const filesUserId = Math.floor(positiveNumber(env.MAIL_IMAP_FILES_USER_ID, 0));
+
+    return Object.freeze({
+        enabled: flag(env.MAIL_IMAP_ENABLED, false),
+        host,
+        port,
+        // 993 = SSL direto; 143 sobe com STARTTLS.
+        secure: flag(env.MAIL_IMAP_SECURE, port === 993),
+        user,
+        password,
+        mailbox: text(env.MAIL_IMAP_MAILBOX) || 'INBOX',
+        pollMs: positiveNumber(env.MAIL_IMAP_POLL_SECONDS, DEFAULT_IMAP_POLL_SECONDS) * 1000,
+        // Mensagens por ciclo — o resto fica para o próximo, sem perder nada.
+        batch: Math.min(500, Math.floor(positiveNumber(env.MAIL_IMAP_BATCH, DEFAULT_IMAP_BATCH))),
+        // Acima disso só o cabeçalho é guardado (assunto, remetente), sem corpo nem anexo.
+        maxMessageBytes: positiveNumber(env.MAIL_IMAP_MAX_MESSAGE_MB, DEFAULT_IMAP_MAX_MESSAGE_MB) * 1024 * 1024,
+        // Dono dos anexos (`_files.created_by_fk`) de mensagem que não é resposta
+        // a um envio nosso. Resposta usa quem enviou o original.
+        filesUserId: filesUserId || null,
+        timeoutMs: positiveNumber(env.MAIL_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS) * 1000,
+        verifyTls: flag(env.MAIL_VERIFY_TLS, true),
+        missing: [
+            !host && 'MAIL_IMAP_HOST (ou MAIL_HOST)',
+            !user && 'MAIL_IMAP_USER (ou MAIL_USER)',
+            !password && 'MAIL_IMAP_PASSWORD (ou MAIL_PASSWORD)',
+        ].filter(Boolean),
     });
 }
 
@@ -160,6 +213,20 @@ function describeMailConfig(config) {
         userMaxPerHour: config.userMaxPerHour,
         passwordSet: Boolean(config.password),
         missing: config.missing,
+        imap: {
+            enabled: config.imap.enabled,
+            host: config.imap.host || null,
+            port: config.imap.port,
+            secure: config.imap.secure,
+            user: config.imap.user || null,
+            mailbox: config.imap.mailbox,
+            pollSeconds: config.imap.pollMs / 1000,
+            batch: config.imap.batch,
+            maxMessageMb: config.imap.maxMessageBytes / 1024 / 1024,
+            filesUserId: config.imap.filesUserId,
+            passwordSet: Boolean(config.imap.password),
+            missing: config.imap.missing,
+        },
     };
 }
 

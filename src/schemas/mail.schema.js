@@ -24,9 +24,23 @@ const mailParamsSchema = {
 };
 
 const mailListQuerySchema = {
-    status: { type: 'string', required: false, enum: ['queued', 'sending', 'sent', 'failed', 'cancelled', 'interrupted'] },
+    status: { type: 'string', required: false, enum: ['queued', 'sending', 'sent', 'failed', 'cancelled', 'interrupted', 'bounced'] },
     mine:   { type: 'string', required: false, enum: ['0', '1', 'true', 'false'] },
     limit:  { type: 'string', required: false, pattern: /^\d{1,3}$/ },
 };
 
-module.exports = { mailCreateSchema, mailParamsSchema, mailListQuerySchema };
+const mailInboxQuerySchema = {
+    kind:   { type: 'string', required: false, enum: ['reply', 'bounce', 'auto_reply', 'message'] },
+    linked: { type: 'string', required: false, enum: ['0', '1', 'true', 'false'] },
+    limit:  { type: 'string', required: false, pattern: /^\d{1,3}$/ },
+};
+
+const mailInboxAttachmentParamsSchema = {
+    id:    { type: 'string', required: true, pattern: /^\d{1,10}$/ },
+    index: { type: 'string', required: true, pattern: /^\d{1,2}$/ },
+};
+
+module.exports = {
+    mailCreateSchema, mailParamsSchema, mailListQuerySchema,
+    mailInboxQuerySchema, mailInboxAttachmentParamsSchema,
+};

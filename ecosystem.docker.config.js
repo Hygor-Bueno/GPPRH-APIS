@@ -218,6 +218,35 @@ module.exports = {
       env: {
         NODE_ENV: "production"
       }
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Recebimento de e-mail (IMAP da Locaweb) — SOMENTE LEITURA da caixa
+    // ─────────────────────────────────────────────────────────────────────────
+    //
+    // `instances: 1` + GET_LOCK por ciclo, como o mail-sender. Desligado por
+    // padrão (MAIL_IMAP_ENABLED): sobe, avisa no log e não lê nada.
+    // `max_memory_restart` maior que o do envio: a mensagem inteira (até
+    // MAIL_IMAP_MAX_MESSAGE_MB) é lida em memória para separar os anexos.
+    {
+      name: "mail-receiver",
+      script: "./src/workers/mail-receiver.js",
+
+      exec_mode: "fork",
+      instances: 1,
+
+      kill_timeout: 45000,
+      exp_backoff_restart_delay: 100,
+      max_memory_restart: "400M",
+
+      error_file: "/app/logs/mail-receiver-error.log",
+      out_file: "/app/logs/mail-receiver-out.log",
+      merge_logs: true,
+      log_date_format: "YYYY-MM-DD HH:mm:ss",
+
+      env: {
+        NODE_ENV: "production"
+      }
     }
   ]
 };
