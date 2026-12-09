@@ -52,6 +52,7 @@
     "oracledb": "^6.10.0",
     "pptxgenjs": "^3.12.0",
     "puppeteer": "^22.0.0",
+    "sanitize-html": "2.17.1",
     "sharp": "^0.34.5",
     "ws": "^8.18.2"
   },

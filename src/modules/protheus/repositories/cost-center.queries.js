@@ -318,6 +318,7 @@ function sqlEmployeesByCostCenter(companyCode, withBranch = false) {
 }
 
 module.exports = {
+    COMPANY_TABLES,
     sqlEmployeesByCostCenter,
     sqlCostCenter,
     sqlBranch,

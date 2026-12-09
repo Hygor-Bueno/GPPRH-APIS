@@ -17,6 +17,12 @@
 
 const { AppError } = require('../../../../errors/app.error');
 const { MailError, invalidMail } = require('../../../../infra/mail/mail.errors');
+const { sanitizeMailHtml } = require('../../../../infra/mail/mail-html');
+const { canSeeInbox } = require('./mail-inbox.use-cases');
+const { messageIdList, normalizeMessageId } = require('../../domain/mail/mail-inbox.rules');
+
+/** Quantos envios recentes da pessoa entram nas sugestões de destinatário. */
+const SUGGESTION_WINDOW = 300;
 const { canManageAll, canSee } = require('../../domain/mail/mail-access.rules');
 
 const STATUSES = Object.freeze(['queued', 'sending', 'sent', 'failed', 'cancelled', 'interrupted', 'bounced']);
@@ -39,6 +45,13 @@ function toPublic(row, { withBody = false } = {}) {
     const view = {
         id: row.id,
         source: row.source,
+        // Caixa de colaborador (Fase 5); null = caixa do sistema.
+        account_id: row.account_id ?? null,
+        from_address: row.from_address ?? null,
+        from_name: row.from_name ?? null,
+        sent_copy: row.sent_copy ?? null,
+        // Resposta a um recebido (mail_inbox.id); null = e-mail novo.
+        reply_inbox_id: row.reply_inbox_id ?? null,
         requested_by: row.requested_by,
         requested_by_name: row.requested_by_name,
         to: row.to_addresses,
@@ -78,12 +91,17 @@ class MailQueueUseCases {
      * @param {import('../../infrastructure/mail/mail-attachment.storage').MailAttachmentStorage} deps.attachments
      * @param {import('../../../../infra/mail/mail.service').MailService} deps.mailService só para validar/montar
      * @param {ReturnType<import('../../../../config/mail').loadMailConfig>} deps.config
+     * @param {import('./mail-account.use-cases').MailAccountUseCases} [deps.senders] caixas por
+     *   colaborador (Fase 5). Sem = tudo pela caixa do sistema.
      */
-    constructor({ repository, attachments, mailService, config }) {
+    constructor({ repository, attachments, mailService, config, senders = null, inbox = null }) {
         this.repository = repository;
+        /** `mail_inbox` (só leitura): para responder um recebido. */
+        this.inbox = inbox;
         this.attachments = attachments;
         this.mailService = mailService;
         this.config = config;
+        this.senders = senders;
     }
 
     /** O que a tela precisa saber antes de montar o formulário. */
@@ -106,6 +124,8 @@ class MailQueueUseCases {
             user_max_per_hour: this.config.userMaxPerHour,
             user_remaining_this_hour: Math.max(0, this.config.userMaxPerHour - sentByUser),
             can_manage_all: manager,
+            // "Enviar como": caixas da pessoa (Fase 5). Vazio = só a do sistema.
+            senders: this.senders ? await this.senders.sendersFor(user) : [],
         };
     }
 
@@ -120,10 +140,58 @@ class MailQueueUseCases {
      * @param {string} input.subject
      * @param {string} [input.html]
      * @param {string} [input.text]
+     * @param {number|string} [input.account_id] caixa de envio (Fase 5): ausente = a
+     *   padrão da pessoa; 0 = a do sistema
      * @param {{id: number, name?: string}} user quem pede (sempre da sessão)
      * @param {Array<{buffer: Buffer, originalname: string, mimetype?: string, size?: number}>} [files] anexos do multer (memória)
      * @param {{source?: string}} [options]
      */
+    /**
+     * Destinatários para o "Para" sugerir: os endereços dos envios recentes da
+     * própria pessoa (nunca os de outra), mais usados primeiro; com `q`, os que
+     * contêm o termo, e os que começam por ele na frente.
+     *
+     * @returns {Promise<Array<{address: string, count: number}>>}
+     */
+    async recipientSuggestions(user, q, limit = 8) {
+        const rows = await this.repository.recentRecipients(user.id, SUGGESTION_WINDOW);
+        const stats = new Map();
+        rows.forEach((row, index) => {
+            for (const address of [...(row.to ?? []), ...(row.cc ?? []), ...(row.bcc ?? [])]) {
+                const key = String(address).toLowerCase();
+                const entry = stats.get(key) ?? { address: String(address), count: 0, last: index };
+                entry.count += 1;
+                stats.set(key, entry);
+            }
+        });
+        const term = String(q ?? '').trim().toLowerCase();
+        const starts = (e) => (term && e.address.toLowerCase().startsWith(term) ? 1 : 0);
+        return [...stats.values()]
+            .filter((e) => !term || e.address.toLowerCase().includes(term))
+            .sort((a, b) => starts(b) - starts(a) || b.count - a.count || a.last - b.last)
+            .slice(0, limit)
+            .map(({ address, count }) => ({ address, count }));
+    }
+
+    /**
+     * Responder um recebido: confere que a pessoa vê a mensagem (mesma regra
+     * da tela de Recebidos; senão 404) e fotografa os cabeçalhos que encadeiam
+     * a resposta na conversa (In-Reply-To + References).
+     *
+     * @returns {Promise<{inboxId: number, inReplyTo: string|null, references: string[]}|null>}
+     */
+    async replyThread(replyInboxId, user) {
+        if (replyInboxId === undefined || replyInboxId === null || replyInboxId === '') return null;
+        const id = Number(replyInboxId);
+        const missing = () => new AppError('Mensagem a responder não encontrada.', 404, { code: 'MAIL_REPLY_NOT_FOUND' });
+        if (!Number.isInteger(id) || id <= 0 || !this.inbox) throw missing();
+        const row = await this.inbox.findById(id);
+        if (!row || !canSeeInbox(user, row)) throw missing();
+        const inReplyTo = normalizeMessageId(row.message_id);
+        const references = messageIdList([...(row.thread_ids ?? []), inReplyTo ?? '']);
+        return { inboxId: id, inReplyTo, references };
+    }
+
     async enqueue(input, user, files = [], { source = 'API' } = {}) {
         if (!this.config.enabled) {
             throw new MailError('O envio de e-mail está desligado no servidor.', { code: 'MAIL_DISABLED', statusCode: 503 });
@@ -145,6 +213,13 @@ class MailQueueUseCases {
             throw invalidMail(`O corpo do e-mail passa de ${this.config.maxBodyBytes / 1024} KB.`);
         }
 
+        // HTML escrito na tela passa pela lista fechada de tags (mail-html). O
+        // de outro módulo é nosso e vai como está. Sobrou nada visível → vale
+        // o texto puro (se veio).
+        const html = source === 'API' && typeof input?.html === 'string'
+            ? (sanitizeMailHtml(input.html) || undefined)
+            : input?.html;
+
         // Mesma validação do envio (endereços, assunto, corpo, limites,
         // tamanho dos anexos) — recusa aqui, com 400, o que o worker recusaria.
         const { mail, originalRecipients } = this.mailService.buildMessage({
@@ -153,10 +228,16 @@ class MailQueueUseCases {
             bcc: input?.bcc,
             replyTo: input?.reply_to,
             subject: input?.subject,
-            html: input?.html,
+            html,
             text: input?.text,
             attachments: fileList.map((file) => ({ filename: file.originalname, content: file.buffer, contentType: file.mimetype })),
         }, { applyRedirect: false });
+
+        const thread = source === 'API' ? await this.replyThread(input?.reply_inbox_id, user) : null;
+
+        // Remetente: a caixa escolhida/padrão da pessoa, ou a do sistema. Só a
+        // tela (source API) escolhe caixa; outros módulos saem pelo sistema.
+        const sender = this.senders && source === 'API' ? await this.senders.resolveSender(user, input?.account_id) : null;
 
         const sentByUser = await this.repository.countUserLastHour(user.id);
         if (sentByUser >= this.config.userMaxPerHour) {
@@ -175,6 +256,14 @@ class MailQueueUseCases {
         const replyTo = Array.isArray(mail.replyTo) ? mail.replyTo[0] : null;
         const id = await this.repository.create({
             source,
+            accountId: sender?.accountId ?? null,
+            fromAddress: sender?.fromAddress ?? null,
+            fromName: sender?.fromName ?? null,
+            // Dados da assinatura no momento do pedido (o worker monta o HTML).
+            signature: sender?.signature ?? null,
+            replyInboxId: thread?.inboxId ?? null,
+            inReplyTo: thread?.inReplyTo ?? null,
+            references: thread?.references ?? [],
             requestedBy: user.id,
             requestedByName: userName(user),
             to: originalRecipients.to,

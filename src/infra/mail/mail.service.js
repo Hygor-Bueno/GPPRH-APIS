@@ -21,11 +21,18 @@
 
 'use strict';
 
+const crypto = require('crypto');
 const nodemailer = require('nodemailer');
+const MailComposer = require('nodemailer/lib/mail-composer');
 const { mailConfig: defaultConfig } = require('../../config/mail');
 const { MailError, invalidMail, classifyMailError } = require('./mail.errors');
 
 const MAX_SUBJECT_LENGTH = 255;
+
+/** Message-ID como vai no cabeçalho: `<algo@dominio>`, sem espaço nem quebra. */
+const MESSAGE_ID_PATTERN = /^<[^<>\s@]{1,250}@[^<>\s]{1,250}>$/;
+/** References longas viram cabeçalho gigante; as mais recentes bastam. */
+const MAX_REFERENCES = 20;
 
 // Pragmático, não RFC 5322: um @, nada de espaço, ponto no domínio. Recusa o
 // que é claramente lixo; o resto quem julga é o servidor SMTP.
@@ -105,6 +112,12 @@ function normalizeAttachments(attachments, maxBytes) {
 
         const normalized = { filename, content: attachment.content };
         if (attachment.contentType) normalized.contentType = String(attachment.contentType);
+        // Imagem embutida no corpo (logo da assinatura): `<img src="cid:...">`.
+        if (attachment.cid !== undefined) {
+            const cid = String(attachment.cid);
+            if (!/^[A-Za-z0-9._@-]{1,100}$/.test(cid)) throw invalidMail(`Anexo "${filename}" com identificador inválido.`);
+            normalized.cid = cid;
+        }
         return normalized;
     });
 
@@ -143,24 +156,56 @@ class MailService {
         }
     }
 
-    /** Transporte criado uma vez só, na primeira necessidade. */
+    /** Opções do nodemailer para um login (o do sistema ou o de uma caixa). */
+    _transportOptions(user, pass) {
+        const { host, port, secure, timeoutMs, verifyTls } = this.config;
+        return {
+            host,
+            port,
+            secure,
+            auth: { user, pass },
+            connectionTimeout: timeoutMs,
+            greetingTimeout: timeoutMs,
+            socketTimeout: timeoutMs,
+            tls: { minVersion: 'TLSv1.2', rejectUnauthorized: verifyTls },
+            disableFileAccess: true,
+            disableUrlAccess: true,
+        };
+    }
+
+    /** Transporte da caixa do SISTEMA, criado uma vez só. */
     _getTransport() {
         if (!this._transport) {
-            const { host, port, secure, user, password, timeoutMs, verifyTls } = this.config;
-            this._transport = this._createTransport({
-                host,
-                port,
-                secure,
-                auth: { user, pass: password },
-                connectionTimeout: timeoutMs,
-                greetingTimeout: timeoutMs,
-                socketTimeout: timeoutMs,
-                tls: { minVersion: 'TLSv1.2', rejectUnauthorized: verifyTls },
-                disableFileAccess: true,
-                disableUrlAccess: true,
-            });
+            this._transport = this._createTransport(this._transportOptions(this.config.user, this.config.password));
         }
         return this._transport;
+    }
+
+    /**
+     * Transporte de uma caixa de colaborador (Fase 5): aberto para UM envio e
+     * fechado em seguida — a senha não fica guardada em memória entre envios.
+     *
+     * @param {{address: string, password: string}} account
+     */
+    _accountTransport(account) {
+        return this._createTransport(this._transportOptions(account.address, account.password));
+    }
+
+    /**
+     * Login numa caixa de colaborador, sem enviar nada ("Testar conexão").
+     *
+     * @param {{address: string, password: string}} account
+     */
+    async verifyAccount(account) {
+        const transport = this._accountTransport(account);
+        try {
+            await transport.verify();
+        } catch (err) {
+            throw classifyMailError(err);
+        } finally {
+            if (typeof transport.close === 'function') transport.close();
+        }
+        return { ok: true };
     }
 
     /**
@@ -240,6 +285,16 @@ class MailService {
         if (replyToList.length) mail.replyTo = replyToList;
         if (attachments.length) mail.attachments = attachments;
 
+        // Resposta: encadeia na conversa de quem recebe. Id fora do formato é
+        // descartado (nunca quebra o envio nem injeta cabeçalho).
+        const inReplyTo = typeof message.inReplyTo === 'string' && MESSAGE_ID_PATTERN.test(message.inReplyTo)
+            ? message.inReplyTo : null;
+        const references = (Array.isArray(message.references) ? message.references : String(message.references ?? '').split(/\s+/))
+            .filter((id) => typeof id === 'string' && MESSAGE_ID_PATTERN.test(id))
+            .slice(-MAX_REFERENCES);
+        if (inReplyTo) mail.inReplyTo = inReplyTo;
+        if (references.length) mail.references = references;
+
         const originalRecipients = { to, cc, bcc };
         const redirected = applyRedirect && Boolean(redirectTo);
 
@@ -261,18 +316,50 @@ class MailService {
      * Envia uma mensagem. Lança `MailError` (com `retryable`) se falhar.
      *
      * @param {Parameters<MailService['buildMessage']>[0]} message
+     * @param {object} [options]
+     * @param {{address: string, password: string, fromName?: string}} [options.account]
+     *   caixa de colaborador (Fase 5): login e remetente dela. Sem = caixa do sistema.
+     * @param {boolean} [options.keepCopy] devolve também a mensagem crua (com Cco)
+     *   para gravar em "Enviados" — mesmo Message-ID e data do que saiu.
      * @returns {Promise<{messageId: string|null, accepted: string[], rejected: string[],
-     *   response: string|null, redirected: boolean}>}
+     *   response: string|null, redirected: boolean, copy: Buffer|null}>}
      */
-    async send(message) {
+    async send(message, { account = null, keepCopy = false } = {}) {
         this._assertReady();
         const { mail, redirected } = this.buildMessage(message);
 
+        if (account) {
+            const fromName = String(account.fromName ?? '').replace(/[\r\n]+/g, ' ').trim();
+            mail.from = fromName ? { name: fromName, address: account.address } : account.address;
+        }
+        // Message-ID e data definidos aqui: a cópia de "Enviados" sai idêntica
+        // ao que foi entregue, e o vínculo das respostas (Fase 4) usa este id.
+        const fromAddress = typeof mail.from === 'string' ? mail.from : mail.from.address;
+        // `MAIL_FROM` pode vir como "Nome <a@b>": pega só o domínio.
+        const domain = String(fromAddress).match(/@([A-Za-z0-9.-]+)/)?.[1] || 'gipp.local';
+        mail.messageId = `<${crypto.randomUUID()}@${domain}>`;
+        mail.date = new Date();
+
+        const transport = account ? this._accountTransport(account) : this._getTransport();
         let info;
         try {
-            info = await this._getTransport().sendMail(mail);
+            info = await transport.sendMail(mail);
         } catch (err) {
             throw classifyMailError(err);
+        } finally {
+            if (account && typeof transport.close === 'function') transport.close();
+        }
+
+        let copy = null;
+        if (keepCopy) {
+            // Falha aqui não desfaz o envio (que já saiu): só fica sem cópia.
+            try {
+                const node = new MailComposer({ ...mail, disableFileAccess: true, disableUrlAccess: true }).compile();
+                node.keepBcc = true;
+                copy = await node.build();
+            } catch {
+                copy = null;
+            }
         }
 
         const toText = (list) => (list ?? []).map((item) => (typeof item === 'string' ? item : item?.address)).filter(Boolean);
@@ -283,6 +370,7 @@ class MailService {
             rejected: toText(info?.rejected),
             response: info?.response ?? null,
             redirected,
+            copy,
         };
     }
 

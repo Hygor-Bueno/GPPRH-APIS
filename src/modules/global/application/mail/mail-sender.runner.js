@@ -13,11 +13,18 @@
  * Falha: `domain/mail/mail-retry.rules` decide se volta para a fila (com
  * espera crescente) ou vai para `failed`.
  *
+ * Caixa de colaborador (Fase 5): login e remetente DELA, assinatura Peg Pese
+ * e cópia na pasta Enviados (falha na cópia não desfaz o envio). Senha
+ * recusada marca a caixa como inválida e SEGURA o e-mail na fila sem gastar
+ * tentativa — repetir senha errada bloqueia a caixa na Locaweb.
+ *
  * @module modules/global/application/mail/mail-sender.runner
  */
 
 const { classifyMailError } = require('../../../../infra/mail/mail.errors');
+const { applySignature } = require('../../../../infra/mail/mail-signature');
 const { shouldRetry, backoffMinutes } = require('../../domain/mail/mail-retry.rules');
+const { MSG_INVALID, MSG_HELD_INVALID } = require('./mail-account.use-cases');
 
 const MSG_INTERRUPTED = 'O envio foi interrompido no meio (reinício do servidor). Pode ter saído: confira com o destinatário antes de reenviar.';
 const MSG_TIMEOUT = 'O servidor de e-mail não respondeu a tempo. O e-mail PODE ter saído: confira com o destinatário antes de reenviar.';
@@ -50,14 +57,23 @@ class MailSenderRunner {
      * @param {ReturnType<import('../../../../config/mail').loadMailConfig>} deps.config
      * @param {{log: Function, warn: Function, error: Function}} [deps.logger]
      * @param {() => boolean} [deps.shouldStop] o worker pede para parar entre um e-mail e outro
+     * @param {import('../../infrastructure/mail/mysql-mail-account.repository').MysqlMailAccountRepository} [deps.accounts]
+     * @param {import('../../../../infra/mail/mail-credentials.cipher').MailCredentialsCipher} [deps.cipher]
+     * @param {(account: {address: string, password: string}) => import('../../../../infra/mail/mail-imap.client').MailImapClient} [deps.createImap]
      */
-    constructor({ repository, attachments, mailService, config, logger = console, shouldStop = () => false }) {
+    constructor({
+        repository, attachments, mailService, config, logger = console, shouldStop = () => false,
+        accounts = null, cipher = null, createImap = null,
+    }) {
         this.repository = repository;
         this.attachments = attachments;
         this.mailService = mailService;
         this.config = config;
         this.logger = logger;
         this.shouldStop = shouldStop;
+        this.accounts = accounts;
+        this.cipher = cipher;
+        this.createImap = createImap;
         this._throttleLogged = false;
     }
 
@@ -67,7 +83,7 @@ class MailSenderRunner {
      * @returns {Promise<{interrupted: number, sent: number, retried: number, failed: number, throttled: boolean}>}
      */
     async runCycle() {
-        const summary = { interrupted: 0, sent: 0, retried: 0, failed: 0, throttled: false };
+        const summary = { interrupted: 0, sent: 0, retried: 0, failed: 0, held: 0, throttled: false };
 
         summary.interrupted = await this.repository.interruptSending(MSG_INTERRUPTED);
         if (summary.interrupted) {
@@ -100,13 +116,20 @@ class MailSenderRunner {
      * Pega e entrega UM e-mail.
      *
      * @param {number} id
-     * @returns {Promise<'sent'|'retried'|'failed'|null>} `null` = outro pegou antes
+     * @returns {Promise<'sent'|'retried'|'failed'|'held'|null>} `null` = outro pegou antes
      */
     async sendOne(id) {
         const claimed = await this.repository.claim(id, 'Enviando...');
         if (!claimed) return null;
 
         const row = await this.repository.findById(id);
+
+        // Caixa de colaborador: senha decifrada só agora, só para este envio.
+        let account = null;
+        if (row.account_id) {
+            account = await this.openAccount(id, row);
+            if (!account) return 'held';
+        }
 
         let message;
         try {
@@ -122,8 +145,16 @@ class MailSenderRunner {
                 subject: row.subject,
                 html: row.body_html || undefined,
                 text: row.body_text || undefined,
+                inReplyTo: row.in_reply_to || undefined,
+                references: row.reply_references || undefined,
                 attachments,
             };
+            if (account && row.signature && this.config.signature?.enabled) {
+                const signed = applySignature({ html: message.html, text: message.text }, row.signature, this.config.signature);
+                message.html = signed.html;
+                message.text = signed.text;
+                message.attachments = [...attachments, ...signed.attachments];
+            }
         } catch (error) {
             // Anexo sumido não volta sozinho: falha definitiva.
             await this.repository.markFailed(id, {
@@ -136,7 +167,10 @@ class MailSenderRunner {
         }
 
         try {
-            const result = await this.mailService.send(message);
+            const keepCopy = Boolean(account?.save_to_sent && this.createImap);
+            const result = await this.mailService.send(message, account
+                ? { account: { address: account.address, password: account.password, fromName: row.from_name }, keepCopy }
+                : {});
             const rejected = result.rejected.length ? ` Recusados pelo servidor: ${result.rejected.join(', ')}.` : '';
             await this.repository.markSent(id, {
                 message: (result.redirected
@@ -148,10 +182,15 @@ class MailSenderRunner {
                 rejected: result.rejected,
                 redirectedTo: result.redirected ? this.config.redirectTo : null,
             });
-            this.logger.log(`[mail:sender] #${id} enviado${result.redirected ? ' (modo de teste)' : ''}.`);
+            this.logger.log(`[mail:sender] #${id} enviado${result.redirected ? ' (modo de teste)' : ''}${account ? ` por ${account.address}` : ''}.`);
+            if (account) await this.afterAccountSend(id, account, result, keepCopy);
             return 'sent';
         } catch (raw) {
             const error = classifyMailError(raw);
+            if (account && error.code === 'MAIL_AUTH_FAILED') {
+                await this.holdForAccount(id, account, technicalDetail(error));
+                return 'held';
+            }
             const attempts = Number(row.attempts) || 1;
             const maxAttempts = Number(row.max_attempts) || this.config.maxAttempts;
             const errorDetail = technicalDetail(error);
@@ -178,5 +217,86 @@ class MailSenderRunner {
         }
     }
 }
+
+/**
+ * Fase 5 (caixa de colaborador). Fora do corpo principal para o caminho da
+ * caixa do sistema continuar igual ao da Fase 2.
+ */
+Object.assign(MailSenderRunner.prototype, {
+    /**
+     * Carrega a caixa e decifra a senha. Fora do ar ou senha ilegível: segura
+     * o e-mail (sem gastar tentativa) e devolve `null`.
+     */
+    async openAccount(id, row) {
+        const account = this.accounts ? await this.accounts.findSecret(row.account_id) : null;
+        if (!account || account.status !== 'active' || !account.password_enc) {
+            const disabled = account?.status === 'disabled';
+            await this.repository.hold(id, {
+                message: disabled
+                    ? `Parado: a caixa ${row.from_address} está desativada.`
+                    : `Parado: a caixa ${row.from_address} está sem senha válida. Sai assim que a TI corrigir.`,
+                errorCode: disabled ? 'MAIL_ACCOUNT_DISABLED' : 'MAIL_ACCOUNT_INVALID',
+                errorDetail: account ? `status=${account.status}` : 'caixa não encontrada',
+                delayMinutes: 30,
+            });
+            return null;
+        }
+        try {
+            return { ...account, password: this.cipher.decrypt(account.password_enc, account.address) };
+        } catch (error) {
+            // Chave ausente/trocada é problema do servidor, não da caixa: não marca inválida.
+            await this.repository.hold(id, {
+                message: `Parado: ${error.message}`,
+                errorCode: error.code || 'MAIL_ACCOUNT_PASSWORD_UNREADABLE',
+                errorDetail: error.code || 'decrypt',
+                // A caixa continua "ativa": sem espera, o mesmo e-mail voltaria no mesmo ciclo.
+                delayMinutes: 30,
+            });
+            this.logger.error(`[mail:sender] #${id} parado: senha da caixa #${account.id} ilegível (${error.code}).`);
+            return null;
+        }
+    },
+
+    /** Senha recusada: caixa inválida, este e os outros e-mails dela parados. */
+    async holdForAccount(id, account, detail) {
+        await this.accounts.markInvalid(account.id, MSG_INVALID(account.address));
+        await this.repository.hold(id, {
+            message: MSG_HELD_INVALID(account.address),
+            errorCode: 'MAIL_ACCOUNT_INVALID',
+            errorDetail: detail,
+        });
+        await this.repository.noteHeld(account.id, { message: MSG_HELD_INVALID(account.address), errorCode: 'MAIL_ACCOUNT_INVALID' });
+        this.logger.error(`[mail:sender] caixa ${account.address} com senha recusada — e-mails dela parados até a TI atualizar.`);
+    },
+
+    /**
+     * Depois de enviado: cópia em Enviados (se pedida) e "última vez usada".
+     * Nada aqui desfaz o envio — falha vira só um aviso no e-mail.
+     */
+    async afterAccountSend(id, account, result, keepCopy) {
+        let folder = null;
+        if (!keepCopy) {
+            await this.repository.setSentCopy(id, 'skipped', result.redirected ? `Enviado em MODO DE TESTE para ${this.config.redirectTo}.` : 'Enviado.');
+        } else if (!result.copy) {
+            await this.repository.setSentCopy(id, 'failed', 'Enviado. A cópia em Enviados não pôde ser montada.');
+        } else {
+            const imap = this.createImap({ address: account.address, password: account.password });
+            try {
+                await imap.connect();
+                folder = await imap.findSentFolder(account.sent_folder);
+                if (!folder) throw new Error('pasta de enviados não encontrada');
+                await imap.appendSent(folder, result.copy);
+                await this.repository.setSentCopy(id, 'saved', `Enviado. Cópia em "${folder}".`);
+            } catch (error) {
+                const reason = String(error?.responseText || error?.message || 'erro').slice(0, 150);
+                await this.repository.setSentCopy(id, 'failed', `Enviado. A cópia em Enviados não foi gravada (${reason}).`);
+                this.logger.warn(`[mail:sender] #${id} enviado, mas sem cópia em Enviados de ${account.address}: ${reason}`);
+            } finally {
+                await imap.close().catch(() => {});
+            }
+        }
+        await this.accounts.markUsed(account.id, folder).catch(() => {});
+    },
+});
 
 module.exports = { MailSenderRunner, MSG_INTERRUPTED, MSG_TIMEOUT };

@@ -59,6 +59,7 @@ function mapRow(row) {
         cc_addresses: parseJson(row.cc_addresses, []),
         attachments: parseJson(row.attachments, []),
         bounce: parseJson(row.bounce, null),
+        ...(row.thread_ids !== undefined ? { thread_ids: parseJson(row.thread_ids, []) } : {}),
         truncated: Boolean(Number(row.truncated)),
         size: Number(row.size ?? 0),
     };

@@ -1,11 +1,14 @@
 'use strict';
 
 /**
- * @fileoverview Leitura da caixa por IMAP (`imapflow`), SOMENTE LEITURA.
+ * @fileoverview IMAP (`imapflow`) da Locaweb.
  *
- * A pasta é aberta com `EXAMINE` (`readOnly: true`): o servidor não deixa
- * marcar como lida, mover nem apagar nada nesta sessão. A caixa continua
- * exatamente igual para quem usa o webmail — o sistema só copia.
+ * Recebimento (Fase 4): SOMENTE LEITURA. A pasta é aberta com `EXAMINE`
+ * (`readOnly: true`): o servidor não deixa marcar como lida, mover nem apagar
+ * nada nesta sessão — o sistema só copia.
+ *
+ * Envio por caixa de colaborador (Fase 5): a única escrita é `appendSent`,
+ * a cópia do e-mail enviado na pasta de enviados da própria caixa.
  *
  * Uma conexão por ciclo do worker (abre, lê, fecha), como o SMTP do envio:
  * conexão IMAP parada cai sozinha e reconectar a cada 2 minutos é barato.
@@ -97,6 +100,37 @@ class MailImapClient {
     async fetchHeaders(uid) {
         const msg = await this.client.fetchOne(String(uid), { headers: true }, { uid: true });
         return msg?.headers ?? null;
+    }
+
+    /**
+     * Pasta de enviados da caixa (Fase 5). O servidor marca com `\Sent`
+     * (RFC 6154); sem a marca, procura pelo nome ("Sent", "Enviados", "Itens
+     * Enviados"). Nunca cria pasta.
+     *
+     * @param {string|null} [preferred] caminho já descoberto antes
+     * @returns {Promise<string|null>}
+     */
+    async findSentFolder(preferred = null) {
+        const folders = await this.client.list();
+        if (preferred && folders.some((f) => f.path === preferred)) return preferred;
+        const special = folders.find((f) => f.specialUse === '\\Sent');
+        if (special) return special.path;
+        const byName = folders.find((f) => /^(sent( items| messages| mail)?|enviad[ao]s|itens enviados|mensagens enviadas)$/i.test(f.name));
+        return byName?.path ?? null;
+    }
+
+    /**
+     * Grava a cópia do que foi enviado (já marcada como lida). É a ÚNICA
+     * escrita que o sistema faz numa caixa, e só na pasta de enviados.
+     *
+     * @param {string} folder
+     * @param {Buffer} raw mensagem completa, como saiu
+     * @param {Date} [date]
+     */
+    async appendSent(folder, raw, date = new Date()) {
+        const result = await this.client.append(folder, raw, ['\\Seen'], date);
+        if (result === false) throw new Error('o servidor recusou a gravação na pasta');
+        return result;
     }
 
     async close() {

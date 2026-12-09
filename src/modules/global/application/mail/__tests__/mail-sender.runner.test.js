@@ -76,7 +76,7 @@ describe('MailSenderRunner.runCycle', () => {
         expect(mailService.send).toHaveBeenCalledWith(expect.objectContaining({
             to: ['a@x.com'], bcc: ['b@x.com'], subject: 'Oi', html: '<p>oi</p>',
             attachments: [{ filename: 'a.pdf', content: Buffer.from('x'), contentType: 'application/pdf' }],
-        }));
+        }), {}); // caixa do sistema: sem conta, sem cópia
         expect(repository.markSent).toHaveBeenCalledWith(1, expect.objectContaining({
             message: 'Enviado.', messageId: '<m>', accepted: ['a@x.com'], redirectedTo: null,
         }));

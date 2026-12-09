@@ -201,7 +201,7 @@ describe('MailService.send — resultado e falhas', () => {
             sendResult: { messageId: '<m1>', accepted: ['a@x.com'], rejected: [{ address: 'b@x.com' }], response: '250 OK' },
         });
         await expect(service.send(VALID_MESSAGE)).resolves.toEqual({
-            messageId: '<m1>', accepted: ['a@x.com'], rejected: ['b@x.com'], response: '250 OK', redirected: false,
+            messageId: '<m1>', accepted: ['a@x.com'], rejected: ['b@x.com'], response: '250 OK', redirected: false, copy: null,
         });
     });
 

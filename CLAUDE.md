@@ -300,6 +300,26 @@ DDL: `GIPP-SQL/access-requests-deploy.sql`, depois
   vê só o que responde a envio seu; mensagem solta é de `MAIL_MANAGE`. Anexo
   recebido sai sempre como download. DDL: `repositories/mysql/mail-inbox.sql`
   (rodar ANTES do deploy). Validar com `scripts/mail-smoke.sh --imap`.
+- **Caixas por colaborador (Fase 5):** `mail_accounts` (TI cadastra, senha
+  **cifrada** AES-256-GCM com `MAIL_ACCOUNTS_KEY`, presa ao endereço) e
+  `mail_account_users` (N:N, padrão/cargo/ramal; `_user` não muda). Senha
+  nunca sai em resposta nem log; só `SQL_FIND_SECRET` lê `password_enc`.
+  `POST /mail` com `account_id` (ausente = padrão). Quem tem caixa ligada
+  **não** sai pela do sistema (`0` → 403 `MAIL_ACCOUNT_REQUIRED`; caixa fora do
+  ar → 409, nunca cai na do sistema). Remetente e assinatura são fotografados
+  na fila. Cargo da assinatura: sugestão da função no Protheus
+  (`SRA.RA_CODFUNC` → `SRJ.RJ_DESC`, tabela da empresa por `_user.table_protheus`,
+  só da lista `COMPANY_TABLES`), a TI edita. `EAUTH` numa caixa → `invalid_credentials`
+  e os e-mails dela **parados sem gastar tentativa** (nunca insistir). Cópia em
+  Enviados (`APPEND`) é a única escrita numa caixa e falhar nela não desfaz o
+  envio. Gestão só `MAIL_ACCOUNTS_MANAGE`. DDL: `repositories/mysql/mail-accounts.sql`.
+- **HTML e resposta:** HTML vindo da API (`source === 'API'`) passa sempre por
+  `sanitizeMailHtml` (`infra/mail/mail-html.js`, `sanitize-html` fixado em
+  2.17.1 — a 2.18 é ESM e quebra o Jest). Responder = `reply_inbox_id`; só
+  recebido que a pessoa vê (senão 404), e a fila fotografa
+  `in_reply_to`/`reply_references` (Message-ID validado, máx. 20). Sugestão de
+  destinatário só dos envios da própria pessoa. DDL: `mail-reply.sql` (ANTES
+  do deploy).
 
 Detalhes e fases: [`docs/mail.md`](docs/mail.md).
 
@@ -344,5 +364,7 @@ Não herda de `EPP_USE` (margem é do comercial). Seed:
 |---|---|
 | `MAIL_SEND` | Enviar e-mail pelo sistema; ver e cancelar os próprios envios (`/mail`) |
 | `MAIL_MANAGE` | Ver e cancelar os envios de todos (inclui `MAIL_SEND`) |
+| `MAIL_ACCOUNTS_MANAGE` | Cadastrar caixas por colaborador (senha), ligar pessoas, testar conexão (`/mail/accounts`) — TI; não herda de `MAIL_MANAGE` |
 
-Seed: `src/modules/global/repositories/mysql/mail-permissions.sql`
+Seed: `src/modules/global/repositories/mysql/mail-permissions.sql` e
+`mail-accounts.sql` (`MAIL_ACCOUNTS_MANAGE`)

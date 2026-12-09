@@ -62,6 +62,9 @@ function toPublicInbox(row, { withBody = false } = {}) {
             size: a.size,
             content_type: a.content_type,
             inline: Boolean(a.inline),
+            // O HTML cita a imagem embutida por `cid:` (logo da assinatura);
+            // a tela troca pela imagem guardada. Só texto simples passa.
+            cid: typeof a.cid === 'string' && /^[\x21-\x7e]{1,200}$/.test(a.cid) ? a.cid : null,
             available: Boolean(a.file_id),
             skipped: a.skipped ?? null,
         })),

@@ -40,7 +40,54 @@ const mailInboxAttachmentParamsSchema = {
     index: { type: 'string', required: true, pattern: /^\d{1,2}$/ },
 };
 
+// ─── Caixas de e-mail (Fase 5) ──────────────────────────────────────────────
+// `password` nunca sai em resposta; o resto da regra (endereço, tamanhos,
+// cifra) é do `MailAccountUseCases`.
+
+const mailAccountCreateSchema = {
+    address:      { type: 'string', required: true, maxLength: 254 },
+    display_name: { type: 'string', required: true, maxLength: 100 },
+    password:     { type: 'string', required: true, maxLength: 200 },
+    shared:       { type: 'boolean', required: false },
+    phone:        { type: 'string', required: false, maxLength: 30 },
+    save_to_sent: { type: 'boolean', required: false },
+};
+
+const mailAccountUpdateSchema = {
+    address:      { type: 'string', required: false, maxLength: 254 },
+    display_name: { type: 'string', required: false, maxLength: 100 },
+    password:     { type: 'string', required: false, maxLength: 200 },
+    shared:       { type: 'boolean', required: false },
+    phone:        { type: 'string', required: false, maxLength: 30 },
+    save_to_sent: { type: 'boolean', required: false },
+};
+
+const mailAccountUserParamsSchema = {
+    id:     { type: 'string', required: true, pattern: /^\d{1,10}$/ },
+    userId: { type: 'string', required: true, pattern: /^\d{1,10}$/ },
+};
+
+const mailRecipientsQuerySchema = {
+    q: { type: 'string', required: false, maxLength: 254 },
+};
+
+const mailAccountUserIdParamsSchema = {
+    userId: { type: 'string', required: true, pattern: /^\d{1,10}$/ },
+};
+
+const mailAccountLinkSchema = {
+    is_default: { type: 'boolean', required: false },
+    job_title:  { type: 'string', required: false, maxLength: 100 },
+    phone:      { type: 'string', required: false, maxLength: 30 },
+};
+
+const mailAccountUserSearchSchema = {
+    q: { type: 'string', required: true, maxLength: 60 },
+};
+
 module.exports = {
     mailCreateSchema, mailParamsSchema, mailListQuerySchema,
     mailInboxQuerySchema, mailInboxAttachmentParamsSchema,
+    mailAccountCreateSchema, mailAccountUpdateSchema, mailAccountUserParamsSchema,
+    mailAccountLinkSchema, mailAccountUserSearchSchema, mailAccountUserIdParamsSchema, mailRecipientsQuerySchema,
 };

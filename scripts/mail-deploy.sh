@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Deploy do e-mail: Fase 2 (fila + worker mail-sender + rotas /global/mail)
-# e Fase 4 (recebidos: worker mail-receiver + rotas /global/mail/inbox).
+# Deploy do e-mail: Fase 2 (fila + worker mail-sender + rotas /global/mail),
+# Fase 4 (recebidos: worker mail-receiver + rotas /global/mail/inbox) e
+# Fase 5 (caixas por colaborador: /global/mail/accounts, assinatura, Enviados).
 # O recebimento sobe DESLIGADO (MAIL_IMAP_ENABLED) — o worker só avisa no log.
 #
 # DUAS etapas:
@@ -18,7 +19,9 @@
 # Pré-requisitos (a conferência aborta se faltar):
 #   - mail-queue.sql, mail-permissions.sql e mail-inbox.sql rodados no banco global
 #     (mail-inbox.sql ANTES deste deploy: a lista de envios já lê replied_at/bounced_at)
+#   - mail-accounts.sql rodado (Fase 5: a fila já grava account_id/signature)
 #   - MAIL_HOST, MAIL_USER, MAIL_PASSWORD no .env
+#   - MAIL_ACCOUNTS_KEY no .env (só avisa se faltar: o envio pela caixa do sistema segue)
 #
 # Rollback manual, se um dia precisar:
 #   docker tag api-gipp-enterprises:pre-mail api-gipp-enterprises:local
@@ -51,8 +54,9 @@ step "1. Arquivos e configuração"
 for f in src/workers/mail-sender.js src/modules/global/mail.routes.js \
          src/infra/mail/mail.service.js ecosystem.docker.config.js \
          src/workers/mail-receiver.js src/infra/mail/mail-imap.client.js \
-         src/infra/mail/mail-inbox.parser.js; do
-    [ -f "$f" ] || abort "$f não existe — o código das Fases 2/4 não está nesta pasta"
+         src/infra/mail/mail-inbox.parser.js src/infra/mail/mail-credentials.cipher.js \
+         src/infra/mail/mail-signature.js src/infra/mail/assets/logo-pegpese-assinatura.png; do
+    [ -f "$f" ] || abort "$f não existe — o código das Fases 2/4/5 não está nesta pasta"
 done
 grep -q '"mail-sender"' ecosystem.docker.config.js || abort "mail-sender não está no ecosystem.docker.config.js"
 grep -q '"mail-receiver"' ecosystem.docker.config.js || abort "mail-receiver não está no ecosystem.docker.config.js"
@@ -75,6 +79,13 @@ echo "MAIL_REDIRECT_TO=${redirect:-<vazio = envio real>}"
 [ -n "$redirect" ] && echo "  → MODO DE TESTE: todo e-mail vai só para $redirect"
 imap=$(grep -E '^MAIL_IMAP_ENABLED=' .env | tail -1 | cut -d= -f2- | tr -d '"' || true)
 echo "MAIL_IMAP_ENABLED=${imap:-<vazio = recebimento desligado>}"
+# Só o TAMANHO da chave, nunca o valor.
+key_len=$(grep -E '^MAIL_ACCOUNTS_KEY=' .env | tail -1 | cut -d= -f2- | tr -d '"' | tr -d '\r' | wc -c || true)
+if [ "${key_len:-0}" -le 1 ]; then
+    echo "MAIL_ACCOUNTS_KEY=<vazio> — AVISO: caixas por colaborador não aceitam senha até a chave existir"
+else
+    echo "MAIL_ACCOUNTS_KEY=<definida, $((key_len - 1)) caracteres>"
+fi
 
 # =============================================================================
 step "2. Banco (tabela e permissões) — só leitura, pelo container atual"
@@ -87,7 +98,12 @@ const { poolGlobal } = require('/app/src/config/mysql');
   const [i] = await poolGlobal.query(\"SHOW TABLES LIKE 'mail_inbox%'\");
   const [c] = await poolGlobal.query(\"SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_queue' AND COLUMN_NAME IN ('status','replied_at','bounced_at')\");
   const bounced = c.some(r => r.COLUMN_NAME === 'status' && String(r.COLUMN_TYPE).includes('bounced'));
-  console.log('RESULT table=' + t.length + ' perms=' + p.length + ' inbox=' + i.length + ' cols=' + (c.length - 1) + ' bounced=' + (bounced ? 1 : 0));
+  const [a] = await poolGlobal.query(\"SHOW TABLES LIKE 'mail_account%'\");
+  const [q] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_queue' AND COLUMN_NAME IN ('account_id','from_address','from_name','signature','sent_copy')\");
+  const [ap] = await poolGlobal.query(\"SELECT code FROM _permissions WHERE code = 'MAIL_ACCOUNTS_MANAGE'\");
+  const [rc] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_queue' AND COLUMN_NAME IN ('reply_inbox_id','in_reply_to','reply_references')\");
+  console.log('RESULT table=' + t.length + ' perms=' + p.length + ' inbox=' + i.length + ' cols=' + (c.length - 1) + ' bounced=' + (bounced ? 1 : 0)
+    + ' accounts=' + a.length + ' qcols=' + q.length + ' aperm=' + ap.length + ' rcols=' + rc.length);
   process.exit(0);
 })().catch(e => { console.log('RESULT erro=' + e.message); process.exit(1); });
 " 2>/dev/null | grep '^RESULT' || echo "RESULT erro=sem resposta do container")
@@ -97,6 +113,10 @@ echo "$db_check" | grep -q 'perms=2'  || abort "permissões MAIL_SEND/MAIL_MANAG
 echo "$db_check" | grep -q 'inbox=2'  || abort "tabelas mail_inbox/mail_inbox_state não existem — rode src/modules/global/repositories/mysql/mail-inbox.sql no banco global"
 echo "$db_check" | grep -q 'cols=2'   || abort "mail_queue sem replied_at/bounced_at — rode o ALTER do mail-inbox.sql"
 echo "$db_check" | grep -q 'bounced=1' || abort "mail_queue.status sem 'bounced' — rode o ALTER do mail-inbox.sql"
+echo "$db_check" | grep -q 'accounts=2' || abort "tabelas mail_accounts/mail_account_users não existem — rode src/modules/global/repositories/mysql/mail-accounts.sql no banco global"
+echo "$db_check" | grep -q 'qcols=5'    || abort "mail_queue sem as colunas da Fase 5 — rode o ALTER do mail-accounts.sql"
+echo "$db_check" | grep -q 'aperm=1'    || abort "permissão MAIL_ACCOUNTS_MANAGE não existe — rode o INSERT do mail-accounts.sql"
+echo "$db_check" | grep -q 'rcols=3'    || abort "mail_queue sem as colunas de resposta — rode src/modules/global/repositories/mysql/mail-reply.sql no banco global"
 
 # =============================================================================
 step "3. O que mais vai junto neste build"

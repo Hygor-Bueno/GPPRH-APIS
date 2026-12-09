@@ -36,10 +36,13 @@ function mapRow(row) {
         ...row,
         id: Number(row.id),
         requested_by: Number(row.requested_by),
+        account_id: row.account_id == null ? null : Number(row.account_id),
+        reply_inbox_id: row.reply_inbox_id == null ? null : Number(row.reply_inbox_id),
         to_addresses: parseJson(row.to_addresses, []),
         cc_addresses: parseJson(row.cc_addresses, []),
         bcc_addresses: parseJson(row.bcc_addresses, []),
         attachments: parseJson(row.attachments, []),
+        ...(row.signature !== undefined ? { signature: parseJson(row.signature, null) } : {}),
         ...(row.accepted !== undefined ? { accepted: parseJson(row.accepted, []) } : {}),
         ...(row.rejected !== undefined ? { rejected: parseJson(row.rejected, []) } : {}),
     };
@@ -52,9 +55,12 @@ class MysqlMailQueueRepository {
     /** @returns {Promise<number>} id criado */
     async create(row) {
         const result = await query(Q.SQL_INSERT, [
-            row.source, row.requestedBy, cut(row.requestedByName, 150),
+            row.source, row.accountId ?? null, cut(row.fromAddress, 254), cut(row.fromName, 200),
+            row.requestedBy, cut(row.requestedByName, 150),
             JSON.stringify(row.to), jsonOrNull(row.cc), jsonOrNull(row.bcc), row.replyTo || null,
             row.subject, row.html || null, row.text || null, jsonOrNull(row.attachments),
+            row.signature ? JSON.stringify(row.signature) : null,
+            row.replyInboxId ?? null, cut(row.inReplyTo, 255), row.references?.length ? row.references.join(' ') : null,
             row.maxAttempts, cut(row.message, 500),
         ]);
         return Number(result.insertId);
@@ -63,6 +69,15 @@ class MysqlMailQueueRepository {
     async countUserLastHour(userId) {
         const [row] = await query(Q.SQL_COUNT_USER_LAST_HOUR, [userId]);
         return Number(row?.total || 0);
+    }
+
+    async recentRecipients(userId, limit) {
+        const rows = await query(Q.SQL_RECENT_RECIPIENTS, [userId, limit]);
+        return rows.map((row) => ({
+            to: parseJson(row.to_addresses, []),
+            cc: parseJson(row.cc_addresses, []),
+            bcc: parseJson(row.bcc_addresses, []),
+        }));
     }
 
     async findById(id) {
@@ -121,6 +136,24 @@ class MysqlMailQueueRepository {
 
     async markFailed(id, { message, errorCode, errorDetail }) {
         await query(Q.SQL_MARK_FAILED, [cut(message, 500), cut(errorCode, 50), cut(errorDetail, 1000), id]);
+    }
+
+    /** Volta para a fila sem gastar tentativa (caixa com senha recusada). */
+    async hold(id, { message, errorCode, errorDetail, delayMinutes = 0 }) {
+        await query(Q.SQL_HOLD, [cut(message, 500), cut(errorCode, 50), cut(errorDetail, 1000), delayMinutes, id]);
+    }
+
+    async noteHeld(accountId, { message, errorCode }) {
+        await query(Q.SQL_NOTE_HELD, [cut(message, 500), cut(errorCode, 50), accountId]);
+    }
+
+    async releaseHeld(accountId) {
+        return (await query(Q.SQL_RELEASE_HELD, [accountId])).affectedRows;
+    }
+
+    /** @param {'saved'|'failed'|'skipped'} status */
+    async setSentCopy(id, status, message) {
+        await query(Q.SQL_SET_SENT_COPY, [status, cut(message, 500), id]);
     }
 }
 

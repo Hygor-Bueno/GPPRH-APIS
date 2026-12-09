@@ -16,6 +16,22 @@
  * | `GET  /mail/inbox/:id`       | recebido com corpo                             |
  * | `GET  /mail/inbox/:id/attachments/:i` | anexo recebido (download)            |
  *
+ * Caixas por colaborador (Fase 5) — só `MAIL_ACCOUNTS_MANAGE` (TI):
+ *
+ * | Rota                                           | O quê                              |
+ * |------------------------------------------------|------------------------------------|
+ * | `GET    /mail/accounts`                         | lista (sem senha)                  |
+ * | `POST   /mail/accounts`                         | cadastra (a senha entra cifrada)   |
+ * | `GET    /mail/accounts/users?q=`                | busca pessoas para ligar           |
+ * | `GET    /mail/accounts/users/:userId/job-title` | cargo sugerido (função no Protheus) |
+ * | `GET    /mail/accounts/:id`                     | caixa + pessoas ligadas            |
+ * | `PATCH  /mail/accounts/:id`                     | edita; `password` troca a senha    |
+ * | `POST   /mail/accounts/:id/test`                | login SMTP + IMAP, sem enviar      |
+ * | `POST   /mail/accounts/:id/activate` (deactivate) | liga/desliga a caixa             |
+ * | `PUT    /mail/accounts/:id/users/:userId`       | liga pessoa (padrão, cargo, ramal) |
+ * | `DELETE /mail/accounts/:id/users/:userId`       | desliga pessoa                     |
+ * | `GET    /mail/accounts/:id/users/:userId/signature` | prévia da assinatura           |
+ *
  * @module modules/global/mail.routes
  */
 
@@ -30,10 +46,12 @@ const { canAny } = require('../../middlewares/permission.middleware');
 const { withUploadLimit } = require('../../utils/file/upload-limit');
 const { AppError } = require('../../errors/app.error');
 const { mailConfig } = require('../../config/mail');
-const { CAN_USE } = require('./domain/mail/mail-access.rules');
+const { CAN_USE, CAN_MANAGE_ACCOUNTS } = require('./domain/mail/mail-access.rules');
 const {
     mailCreateSchema, mailParamsSchema, mailListQuerySchema,
     mailInboxQuerySchema, mailInboxAttachmentParamsSchema,
+    mailAccountCreateSchema, mailAccountUpdateSchema, mailAccountUserParamsSchema,
+    mailAccountLinkSchema, mailAccountUserSearchSchema, mailAccountUserIdParamsSchema, mailRecipientsQuerySchema,
 } = require('../../schemas/mail.schema');
 
 const router = express.Router();
@@ -68,6 +86,26 @@ function optionalAttachments(req, res, next) {
 router.get('/settings',
     authMiddleware, canAny(CAN_USE),
     asyncHandler(controller.getSettings));
+
+/**
+ * @route GET /mail/recipients?q=
+ * @description Sugestões para o "Para": endereços dos envios recentes da
+ * própria pessoa, mais usados primeiro.
+ * @access MAIL_SEND, MAIL_MANAGE
+ */
+router.get('/recipients',
+    authMiddleware, canAny(CAN_USE), validate(mailRecipientsQuerySchema, 'query'),
+    asyncHandler(controller.suggestRecipients));
+
+/**
+ * @route GET /mail/senders/:id/signature
+ * @description Como a própria assinatura sai por uma caixa sua (prévia, logo
+ * em `data:`). Caixa que não é da pessoa → 404.
+ * @access MAIL_SEND, MAIL_MANAGE
+ */
+router.get('/senders/:id/signature',
+    authMiddleware, canAny(CAN_USE), validate(mailParamsSchema, 'params'),
+    asyncHandler(controller.senderSignature));
 
 /**
  * @route POST /mail
@@ -115,6 +153,56 @@ router.get('/inbox/:id',
 router.get('/inbox/:id/attachments/:index',
     authMiddleware, canAny(CAN_USE), validate(mailInboxAttachmentParamsSchema, 'params'),
     asyncHandler(controller.getInboxAttachment));
+
+// ─── Caixas de e-mail (Fase 5) ──────────────────────────────────────────────
+// Também ANTES de `/:id`; `/accounts/users` antes de `/accounts/:id`.
+
+const manageAccounts = [authMiddleware, canAny(CAN_MANAGE_ACCOUNTS)];
+
+router.get('/accounts', ...manageAccounts, asyncHandler(controller.listAccounts));
+
+router.post('/accounts', ...manageAccounts, validate(mailAccountCreateSchema),
+    asyncHandler(controller.createAccount));
+
+router.get('/accounts/users', ...manageAccounts, validate(mailAccountUserSearchSchema, 'query'),
+    asyncHandler(controller.searchAccountUsers));
+
+/**
+ * @route GET /mail/accounts/users/:userId/job-title
+ * @description Cargo sugerido para a assinatura: função da pessoa no Protheus
+ * (SRA → SRJ). Sem sugestão volta 200 com `job_title: null` e o motivo.
+ */
+router.get('/accounts/users/:userId/job-title', ...manageAccounts, validate(mailAccountUserIdParamsSchema, 'params'),
+    asyncHandler(controller.suggestJobTitle));
+
+router.get('/accounts/:id', ...manageAccounts, validate(mailParamsSchema, 'params'),
+    asyncHandler(controller.getAccount));
+
+router.patch('/accounts/:id', ...manageAccounts, validate(mailParamsSchema, 'params'), validate(mailAccountUpdateSchema),
+    asyncHandler(controller.updateAccount));
+
+/**
+ * @route POST /mail/accounts/:id/test
+ * @description Login no SMTP e no IMAP (até ~15 s cada), sem enviar. Senha
+ * recusada marca a caixa como `invalid_credentials` na hora.
+ */
+router.post('/accounts/:id/test', ...manageAccounts, validate(mailParamsSchema, 'params'),
+    asyncHandler(controller.testAccount));
+
+router.post('/accounts/:id/activate', ...manageAccounts, validate(mailParamsSchema, 'params'),
+    asyncHandler(controller.activateAccount));
+
+router.post('/accounts/:id/deactivate', ...manageAccounts, validate(mailParamsSchema, 'params'),
+    asyncHandler(controller.deactivateAccount));
+
+router.put('/accounts/:id/users/:userId', ...manageAccounts, validate(mailAccountUserParamsSchema, 'params'),
+    validate(mailAccountLinkSchema), asyncHandler(controller.linkAccountUser));
+
+router.delete('/accounts/:id/users/:userId', ...manageAccounts, validate(mailAccountUserParamsSchema, 'params'),
+    asyncHandler(controller.unlinkAccountUser));
+
+router.get('/accounts/:id/users/:userId/signature', ...manageAccounts, validate(mailAccountUserParamsSchema, 'params'),
+    asyncHandler(controller.previewAccountSignature));
 
 /**
  * @route GET /mail/:id

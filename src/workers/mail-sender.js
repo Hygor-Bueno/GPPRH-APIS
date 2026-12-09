@@ -40,6 +40,9 @@ const { MailService } = require('../infra/mail/mail.service');
 const { MailSenderRunner } = require('../modules/global/application/mail/mail-sender.runner');
 const { MysqlMailQueueRepository } = require('../modules/global/infrastructure/mail/mysql-mail-queue.repository');
 const { MailAttachmentStorage } = require('../modules/global/infrastructure/mail/mail-attachment.storage');
+const { MysqlMailAccountRepository } = require('../modules/global/infrastructure/mail/mysql-mail-account.repository');
+const { MailCredentialsCipher } = require('../infra/mail/mail-credentials.cipher');
+const { MailImapClient } = require('../infra/mail/mail-imap.client');
 
 const LOCK_NAME = 'mail_sender';
 const TAG = '[mail:sender]';
@@ -57,6 +60,10 @@ const runner = new MailSenderRunner({
     mailService,
     config: mailConfig,
     shouldStop: () => shuttingDown,
+    // Fase 5: caixas por colaborador (login, assinatura e cópia em Enviados).
+    accounts: new MysqlMailAccountRepository(),
+    cipher: new MailCredentialsCipher(mailConfig.accountsKey),
+    createImap: ({ address, password }) => new MailImapClient({ config: { ...mailConfig.imap, user: address, password } }),
 });
 
 /** Um ciclo segurando a trava. A trava do MySQL pertence à sessão: mesma conexão do GET_LOCK ao RELEASE_LOCK. */
@@ -78,10 +85,10 @@ async function runOnce() {
             return;
         }
         try {
-            const { interrupted, sent, retried, failed } = await runner.runCycle();
+            const { interrupted, sent, retried, failed, held } = await runner.runCycle();
             // Ciclo vazio é o normal: loga só quando algo aconteceu.
-            if (sent || retried || failed || interrupted) {
-                console.log(`${TAG} ciclo: ${sent} enviado(s), ${retried} reagendado(s), ${failed} com falha, ${interrupted} interrompido(s).`);
+            if (sent || retried || failed || interrupted || held) {
+                console.log(`${TAG} ciclo: ${sent} enviado(s), ${retried} reagendado(s), ${failed} com falha, ${interrupted} interrompido(s)${held ? `, ${held} parado(s) por caixa` : ""}.`);
             }
         } finally {
             await conn.query('SELECT RELEASE_LOCK(?)', [LOCK_NAME]);
@@ -119,7 +126,8 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 
 const summary = describeMailConfig(mailConfig);
 console.log(`${TAG} worker iniciado — fila a cada ${summary.pollSeconds}s, SMTP ${summary.host || '-'}:${summary.port}, `
-    + `teto ${summary.maxPerHour}/h${summary.redirectTo ? `, MODO DE TESTE → ${summary.redirectTo}` : ''}.`);
+    + `teto ${summary.maxPerHour}/h${summary.redirectTo ? `, MODO DE TESTE → ${summary.redirectTo}` : ''}, `
+    + `caixas de colaborador: ${summary.accountsKeySet ? 'chave OK' : `SEM CHAVE (${summary.accountsKeyError})`}.`);
 
 currentCycle = runOnce()
     .catch((error) => console.error(`${TAG} primeiro ciclo falhou:`, error.message))

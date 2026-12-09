@@ -18,7 +18,7 @@ const SUMMARY_COLUMNS = `
     q.requested_by AS related_requested_by, q.subject AS related_subject`;
 
 const FULL_COLUMNS = `
-    ${SUMMARY_COLUMNS}, i.reply_to, i.message_id, i.in_reply_to, i.body_text, i.body_html`;
+    ${SUMMARY_COLUMNS}, i.reply_to, i.message_id, i.in_reply_to, i.thread_ids, i.body_text, i.body_html`;
 
 const FROM = 'FROM mail_inbox i LEFT JOIN mail_queue q ON q.id = i.related_mail_id';
 

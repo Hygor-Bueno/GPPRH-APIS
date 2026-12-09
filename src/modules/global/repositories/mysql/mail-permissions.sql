@@ -21,13 +21,12 @@ INSERT IGNORE INTO `_permissions` (code, description) VALUES
 -- ─────────────────────────────────────────────────────────────────────────────
 
 -- ─── Vínculo com papéis ───────────────────────────────────────────────────────
--- Papéis administrativos recebem as duas. Ajuste a lista de `r.name`.
-INSERT IGNORE INTO `_role_permissions` (role_id, permission_id)
-SELECT r.id, p.id
-  FROM `_roles` r
- CROSS JOIN `_permissions` p
- WHERE r.name IN ('SYSTEM_OWNER', 'ADMIN')
-   AND p.code IN ('MAIL_SEND', 'MAIL_MANAGE');
+-- ⚠️ Este seed NÃO liga a nenhum papel. A versão anterior ligava a papéis
+--    chamados 'SYSTEM_OWNER' e 'ADMIN', que não existem neste banco (o papel
+--    administrativo é SUPER_ADMIN): rodou sem erro e gravou 0 linhas
+--    (constatado em 09/12/2026). Dar as permissões pela tela de Gestão de
+--    Acessos (fica registrado e passa pela revisão), junto com o acesso à
+--    aplicação 49 "E-mail", que é o que faz o item aparecer no menu.
 
 -- Para liberar outro papel (ajuste o nome):
 --

@@ -41,6 +41,7 @@ const DEFAULT_IMAP_PORT = 993;
 const DEFAULT_IMAP_POLL_SECONDS = 120;
 const DEFAULT_IMAP_BATCH = 50;
 const DEFAULT_IMAP_MAX_MESSAGE_MB = 25;
+const DEFAULT_SIGNATURE_NOTICE = 'Esta mensagem pode conter informações confidenciais. Se você a recebeu por engano, avise o remetente e apague-a.';
 
 /** Variáveis sem as quais não dá para enviar. */
 const REQUIRED_VARIABLES = ['MAIL_HOST', 'MAIL_USER', 'MAIL_PASSWORD'];
@@ -137,7 +138,40 @@ function loadMailConfig(env = process.env) {
         missing: REQUIRED_VARIABLES.filter((name) => !text(env[name])),
 
         imap: loadImapConfig(env),
+
+        // ─── Caixas por colaborador (Fase 5) ─────────────────────────────────
+        // Chave que cifra as senhas das caixas no banco. Sem ela, o cadastro de
+        // caixa recusa senha e o envio por caixa fica parado (o da caixa do
+        // sistema continua). Nunca vai para log.
+        accountsKey: parseAccountsKey(env.MAIL_ACCOUNTS_KEY),
+
+        // Assinatura dos e-mails enviados por caixa de colaborador.
+        signature: Object.freeze({
+            enabled: flag(env.MAIL_SIGNATURE_ENABLED, true),
+            site: text(env.MAIL_SIGNATURE_SITE),
+            // Ausente = aviso padrão; presente e vazio = sem aviso.
+            notice: env.MAIL_SIGNATURE_NOTICE === undefined ? DEFAULT_SIGNATURE_NOTICE : text(env.MAIL_SIGNATURE_NOTICE),
+        }),
     });
+}
+
+/**
+ * `MAIL_ACCOUNTS_KEY`: 32 bytes em base64 (44 caracteres) ou hex (64).
+ * Gerar: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`
+ *
+ * @returns {Readonly<{key: Buffer|null, error: string|null}>} `error` só diz o
+ *   que está errado, nunca o valor.
+ */
+function parseAccountsKey(value) {
+    const raw = text(value);
+    if (!raw) return Object.freeze({ key: null, error: 'MAIL_ACCOUNTS_KEY não definida' });
+    let key = null;
+    if (/^[0-9a-f]{64}$/i.test(raw)) key = Buffer.from(raw, 'hex');
+    else if (/^[A-Za-z0-9+/]{43}=?$/.test(raw)) key = Buffer.from(raw, 'base64');
+    if (!key || key.length !== 32) {
+        return Object.freeze({ key: null, error: 'MAIL_ACCOUNTS_KEY inválida (precisa de 32 bytes em base64 ou hex)' });
+    }
+    return Object.freeze({ key, error: null });
 }
 
 /**
@@ -213,6 +247,11 @@ function describeMailConfig(config) {
         userMaxPerHour: config.userMaxPerHour,
         passwordSet: Boolean(config.password),
         missing: config.missing,
+        accountsKeySet: Boolean(config.accountsKey?.key),
+        accountsKeyError: config.accountsKey?.error ?? null,
+        signatureEnabled: config.signature?.enabled ?? false,
+        signatureSite: config.signature?.site || null,
+        signatureNotice: Boolean(config.signature?.notice),
         imap: {
             enabled: config.imap.enabled,
             host: config.imap.host || null,

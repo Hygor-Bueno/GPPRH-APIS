@@ -16,10 +16,15 @@
 
 const MAIL_SEND = 'MAIL_SEND';
 const MAIL_MANAGE = 'MAIL_MANAGE';
+/** Cadastro das caixas por colaborador e suas senhas (TI) — Fase 5. */
+const MAIL_ACCOUNTS_MANAGE = 'MAIL_ACCOUNTS_MANAGE';
 const SYSTEM_OWNER = 'SYSTEM_OWNER';
 
 /** Quem pode usar o módulo (todas as rotas). */
 const CAN_USE = Object.freeze([MAIL_SEND, MAIL_MANAGE]);
+
+/** Gestão das caixas. Não herda de MAIL_MANAGE: senha de caixa é da TI. */
+const CAN_MANAGE_ACCOUNTS = Object.freeze([MAIL_ACCOUNTS_MANAGE]);
 
 /** @param {{permissions?: string[]}|undefined} user */
 function canManageAll(user) {
@@ -37,4 +42,4 @@ function canSee(user, row) {
     return canManageAll(user) || Number(row?.requested_by) === Number(user?.id);
 }
 
-module.exports = { MAIL_SEND, MAIL_MANAGE, CAN_USE, canManageAll, canSee };
+module.exports = { MAIL_SEND, MAIL_MANAGE, MAIL_ACCOUNTS_MANAGE, CAN_USE, CAN_MANAGE_ACCOUNTS, canManageAll, canSee };

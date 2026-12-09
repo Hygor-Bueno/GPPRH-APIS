@@ -10,7 +10,8 @@ autenticado.
 | 1 | `MailService` + configuração + smoke test no servidor | código pronto, aguardando smoke no servidor |
 | 2 | Fila `mail_queue`, worker `mail-sender`, rotas `/global/mail`, permissões `MAIL_SEND`/`MAIL_MANAGE` | **código pronto, aguardando deploy** (`scripts/mail-deploy.sh`) |
 | 3 | Tela no front (`features/mail`) e envio a partir de outros módulos | tela pronta e validada |
-| 4 | Recebidos: worker `mail-receiver` (IMAP, só leitura), `mail_inbox`, respostas/devoluções ligadas ao envio, rotas `/global/mail/inbox` | **código pronto, aguardando `mail-inbox.sql`, smoke `--imap` e deploy** |
+| 4 | Recebidos: worker `mail-receiver` (IMAP, só leitura), `mail_inbox`, respostas/devoluções ligadas ao envio, rotas `/global/mail/inbox` | no ar desde 09/12/2026 16:23, **recebimento desligado** até existir a caixa dedicada |
+| 5 | Caixas por colaborador: `mail_accounts` (senha cifrada), "Enviar como", assinatura Peg Pese, cópia em Enviados, rotas `/global/mail/accounts` | **código pronto, aguardando `mail-accounts.sql`, `MAIL_ACCOUNTS_KEY` e deploy** |
 
 Fases 1–3 no ar desde 09/12/2026 (modo de teste desligado às 14:54).
 
@@ -327,9 +328,154 @@ Status novo `bounced` em `GET /?status=`; envios têm `replied_at`/`bounced_at`.
 Desligar: `MAIL_IMAP_ENABLED=false` + o mesmo `up -d --force-recreate`. O que
 já foi copiado continua no banco.
 
+## Fase 5 — caixas por colaborador
+
+### O que faz
+
+Cada pessoa (ou departamento) envia pela **própria caixa da Locaweb**: o
+"De:" é a caixa dela, as respostas voltam para ela, e uma cópia fica na pasta
+**Enviados** dessa caixa (aparece no webmail como se tivesse sido enviada de
+lá). Quem não tem caixa ligada continua saindo pela caixa do sistema.
+
+- **TI cadastra** a caixa (`mail_accounts`): endereço, nome do "De:",
+  compartilhada ou não, telefone do setor e a senha. Liga as pessoas
+  (`mail_account_users`, N:N) com cargo, ramal e qual é a caixa padrão dela.
+  `_user` não muda.
+- **Caixa compartilhada** (departamento: `bi@`, `suporte.ti@`): o "De:" sai
+  como `Pessoa · Caixa` e a assinatura mostra o departamento.
+- **Assinatura Peg Pese** (tabelas e estilos inline, logo embutido por
+  `cid:`) com nome, cargo, departamento, telefone, e-mail e site. Telefone:
+  ramal da pessoa, senão o da caixa. Só nos envios por caixa de colaborador.
+- **Escolha no envio:** `GET /mail/settings` devolve `senders` (as caixas da
+  pessoa, a padrão primeiro). `POST /mail` aceita `account_id`: ausente = a
+  padrão (se fora do ar, outra dela que esteja no ar); caixa que não é dela =
+  403; caixa fora do ar = 409 com o motivo. **Quem tem caixa ligada não sai
+  pela do sistema** (decisão de 09/12/2026): `0` → 403 `MAIL_ACCOUNT_REQUIRED`,
+  e a tela não oferece a opção (uma caixa só aparece fixa, com cadeado). Sem
+  caixa ligada, sai pela do sistema. Só a tela (`source = API`) escolhe
+  caixa — outros módulos saem pela do sistema.
+- **Cargo sugerido:** `GET /mail/accounts/users/:userId/job-title` lê a função
+  no Protheus (`SRA.RA_CODFUNC` → `SRJ.RJ_DESC`, na tabela da empresa de
+  `_user.table_protheus`, aceita só se estiver em `COMPANY_TABLES`; matrícula e
+  filial como texto) e devolve em caixa normal (`AUX ADMINISTRATIVO II` →
+  `Aux Administrativo II`). Ao ligar uma pessoa a tela já preenche; a TI edita.
+  Protheus fora do ar não é erro: volta `job_title: null` com o motivo.
+- Remetente, nome e dados da assinatura são **fotografados no pedido**
+  (`mail_queue.account_id/from_address/from_name/signature`): mudar cargo
+  depois não altera o que já está na fila.
+
+### Travas
+
+- **Senha cifrada** com AES-256-GCM (`infra/mail/mail-credentials.cipher.js`),
+  chave `MAIL_ACCOUNTS_KEY` só no `.env`. A cifra é presa ao endereço (AAD):
+  copiada para outra linha, não abre. Nenhuma resposta da API tem senha ou
+  cifra — só `has_password` e a data. O endereço não muda depois de
+  cadastrado (para outro endereço, cadastre outra caixa).
+- **Gestão é só `MAIL_ACCOUNTS_MANAGE`** — não herda de `MAIL_MANAGE`.
+- **Senha recusada (`EAUTH`) nunca é repetida:** a caixa vira
+  `invalid_credentials`, o e-mail volta para a fila **sem gastar tentativa** e
+  todos os da caixa ficam parados (`SQL_NEXT_DUE` pula caixa que não está
+  `active`). A TI troca a senha (ou "Testar conexão" com sucesso) e eles
+  saem sozinhos. Os das outras caixas e do sistema seguem normalmente.
+- **Chave ausente/trocada** (senha ilegível): o e-mail é segurado por 30 min
+  e a caixa **não** é marcada inválida — o problema é do servidor.
+- **Cópia em Enviados** é a única escrita que o sistema faz numa caixa
+  (`APPEND` com `\Seen`, só na pasta `\Sent` ou "Enviados/Sent"; nunca
+  cria pasta). Falha na cópia **não** desfaz o envio: vira `sent_copy =
+  'failed'` e o aviso na mensagem do e-mail.
+- Conexões SMTP/IMAP da caixa abrem para UM envio e fecham; a senha decifrada
+  não fica em memória entre envios.
+- "Testar conexão" é a única chamada à Locaweb dentro de requisição (login
+  SMTP + IMAP, 15 s cada, sem enviar nada) — como no CPPP.
+
+### Rotas (`/api/v1/global/mail/accounts`, só `MAIL_ACCOUNTS_MANAGE`)
+
+| Rota | O quê |
+|---|---|
+| `GET /accounts` | lista (sem senha) |
+| `POST /accounts` | cadastra: `address`, `display_name`, `password`, `shared`, `phone`, `save_to_sent` |
+| `GET /accounts/users?q=` | busca pessoas ativas (nome/login) para ligar |
+| `GET /accounts/:id` | caixa + pessoas ligadas |
+| `PATCH /accounts/:id` | edita; `password` preenchido troca a senha |
+| `POST /accounts/:id/test` | login SMTP + IMAP, acha a pasta Enviados |
+| `POST /accounts/:id/activate` / `deactivate` | liga/desliga (desligada segura os e-mails dela) |
+| `PUT /accounts/:id/users/:userId` | liga pessoa: `is_default`, `job_title`, `phone` |
+| `DELETE /accounts/:id/users/:userId` | desliga pessoa |
+| `GET /accounts/:id/users/:userId/signature` | prévia do "De:" e da assinatura (logo em `data:`) |
+
+### Arquivos da Fase 5
+
+| Arquivo | Papel |
+|---|---|
+| `repositories/mysql/mail-accounts.sql` | DDL: `mail_accounts`, `mail_account_users`, ALTER da `mail_queue`, permissão |
+| `repositories/mysql/mail-accounts.queries.js` | SQL (só `SQL_FIND_SECRET` lê `password_enc`) |
+| `infrastructure/mail/mysql-mail-account.repository.js` | adapter MySQL |
+| `application/mail/mail-account.use-cases.js` | gestão (TI), teste de conexão, escolha do remetente |
+| `infra/mail/mail-credentials.cipher.js` | AES-256-GCM da senha |
+| `infra/mail/mail-signature.js` + `assets/logo-pegpese-assinatura.png` | assinatura HTML/texto |
+| `infra/mail/mail.service.js` | `send(msg, {account, keepCopy})`, `verifyAccount` |
+| `infra/mail/mail-imap.client.js` | `findSentFolder`, `appendSent` |
+| `docs/mail-assinatura/` | prévia e logo originais da assinatura |
+
+### Ligar (ordem)
+
+1. Gerar a chave e pôr no `.env` (guardar uma cópia fora do servidor —
+   perder a chave = recadastrar todas as senhas):
+   `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+   → `MAIL_ACCOUNTS_KEY=...`. Opcional: `MAIL_SIGNATURE_SITE`,
+   `MAIL_SIGNATURE_NOTICE`.
+2. Rodar `mail-accounts.sql` no banco global (**antes** do deploy: a fila já
+   grava as colunas novas) e dar `MAIL_ACCOUNTS_MANAGE` ao papel da TI.
+3. `bash scripts/mail-deploy.sh` (confere) e `--executar`. No log do
+   `mail-sender`: "caixas de colaborador: chave OK".
+4. Na tela "Caixas de e-mail": cadastrar, **Testar conexão**, ligar as pessoas.
+
+## Escrever com formatação, sugestões e responder (09/12/2026)
+
+### O que faz
+
+- **Texto formatado:** a tela manda `html` (negrito, itálico, sublinhado,
+  riscado, listas, citação, link) junto com `text`. O backend **sanitiza** o
+  HTML de quem vem pela API (`source === 'API'`) com `sanitize-html` em
+  `src/infra/mail/mail-html.js`: só p/div/br/b/strong/i/em/u/s/strike/ul/ol/
+  li/a/blockquote/hr; link só http/https/mailto e sempre
+  `target=_blank rel="noopener noreferrer"`; conteúdo de script/style some.
+  Outro módulo que enfileira (`source: 'MODULO'`) não passa pelo sanitizador —
+  o HTML dele é do próprio código.
+- **Sugestão de destinatário:** `GET /mail/recipients?q=` devolve até 8
+  endereços dos últimos 300 envios **da própria pessoa** (não cancelados),
+  ordenados por "começa com", frequência e data. Nunca lista endereços de
+  outros usuários.
+- **Assinatura na tela:** `GET /mail/senders/:id/signature` mostra a
+  assinatura como vai sair — só de caixa ligada à pessoa (senão 404).
+- **Responder:** `POST /mail` com `reply_inbox_id` (id de `mail_inbox`). O
+  backend confere que a pessoa **vê** aquele recebido (mesma regra da tela de
+  Recebidos; senão 404 `MAIL_REPLY_NOT_FOUND`), e a fila fotografa
+  `in_reply_to` (Message-ID do recebido) e `reply_references` (a cadeia,
+  máximo 20). O worker manda `In-Reply-To`/`References`, então o cliente de
+  quem recebe agrupa na mesma conversa. Message-ID fora do formato `<a@b>` é
+  descartado, nunca repassado.
+- A tela: rascunho no navegador (`gipp.mail.draft.v1.<userId>`, sem anexo),
+  Ctrl+Enter envia, arrastar arquivo na folha anexa, "Responder" e "Responder
+  a todos" no recebido (`?tab=compose&reply=<id>&all=1`).
+
+⚠️ A resposta a um e-mail enviado pela caixa de um colaborador chega **na
+caixa dele**, não na do sistema — o `mail-receiver` não lê caixas de
+colaborador.
+
+### Ligar (ordem)
+
+1. Rodar `repositories/mysql/mail-reply.sql` no banco global (**antes** do
+   deploy: a fila passa a gravar `reply_inbox_id`, `in_reply_to`,
+   `reply_references`).
+2. `bash scripts/mail-deploy.sh` (confere as 3 colunas) e `--executar`.
+
 ## Dependência
 
 `nodemailer` **fixado em 10.6.1** (`--save-exact`), versão publicada há mais
 de duas semanas na data da escolha (09/12/2026). É JavaScript puro, sem
 compilação nativa, então não mexe no `Dockerfile.internal`. Exige Node ≥ 20
 (a imagem usa 22).
+
+`sanitize-html` **fixado em 2.17.1**: a 2.18 puxa o `htmlparser2` 12, que é só
+ESM e quebra o Jest (CommonJS). Não atualizar sem rodar os testes de e-mail.
