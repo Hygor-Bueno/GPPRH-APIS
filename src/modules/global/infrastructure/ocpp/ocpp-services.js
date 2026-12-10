@@ -43,4 +43,5 @@ const policeReportUseCases = new OcppPoliceReportUseCases({
 // O detalhe da ocorrência traz os B.O.s vinculados (com nome do representante).
 occurrenceUseCases.policeReports = policeReportUseCases;
 
-module.exports = { natureUseCases, occurrenceUseCases, policeReportUseCases };
+// `lookupUseCases` também serve a migração temporária das planilhas (filiais em cache).
+module.exports = { natureUseCases, lookupUseCases, occurrenceUseCases, policeReportUseCases };
