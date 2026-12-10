@@ -27,8 +27,17 @@
  * @property {number} occurrence_id_fk
  * @property {string} action_date
  * @property {?string} description
- * @property {?number} file_id_fk
+ * @property {OcppUpdateMedia[]} media - na ordem de envio.
+ */
+
+/**
+ * @typedef {object} OcppUpdateMedia
+ * @property {number} id
+ * @property {number} update_id_fk
+ * @property {number} file_id_fk
  * @property {?string} file_name
+ * @property {?string} file_type
+ * @property {?number} file_size
  */
 
 class OcppOccurrenceRepositoryPort {
@@ -67,13 +76,21 @@ class OcppOccurrenceRepositoryPort {
     findUpdate(occurrenceId, updateId) { throw new Error('Not implemented'); }
 
     /**
-     * @param {{occurrence_id_fk: number, action_date: string, description: ?string, file_id_fk: ?number}} update
+     * Grava a ação e as mídias (`fileIds`, na ordem) juntas.
+     * @param {{occurrence_id_fk: number, action_date: string, description: ?string}} update
+     * @param {number[]} fileIds
      * @returns {Promise<number>} id.
      */
-    insertUpdate(update, createdBy) { throw new Error('Not implemented'); }
+    insertUpdate(update, fileIds, createdBy) { throw new Error('Not implemented'); }
 
-    /** Grava só os campos de `changes` (`action_date`, `description`, `file_id_fk`). */
-    updateUpdate(id, changes, updatedBy) { throw new Error('Not implemented'); }
+    /**
+     * Corrige numa transação: campos de `changes` (`action_date`, `description`),
+     * remove os vínculos `media.removeMediaIds` e acrescenta `media.addFileIds` no fim.
+     */
+    updateUpdate(id, changes, media, updatedBy) { throw new Error('Not implemented'); }
+
+    /** @returns {Promise<?OcppUpdateMedia>} só se for da ação. */
+    findMedia(updateId, mediaId) { throw new Error('Not implemented'); }
 }
 
 module.exports = { OcppOccurrenceRepositoryPort };

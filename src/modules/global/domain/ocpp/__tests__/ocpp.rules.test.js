@@ -103,6 +103,12 @@ describe('tipo do anexo pelos primeiros bytes', () => {
         expect(sniffAttachment(Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0, 0]))).toBe('image');
         expect(sniffAttachment(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]))).toBe('image');
         expect(sniffAttachment(Buffer.from('RIFF0000WEBPVP8 '))).toBe('image');
+        expect(sniffAttachment(Buffer.from('\u0000\u0000\u0000\u0018ftypmp42'))).toBe('video');
+    });
+
+    it('só aceita vídeo MP4: HEIC e MOV também têm `ftyp`, com outra marca', () => {
+        expect(sniffAttachment(Buffer.from('\u0000\u0000\u0000\u0018ftypheic'))).toBeNull();
+        expect(sniffAttachment(Buffer.from('\u0000\u0000\u0000\u0014ftypqt  '))).toBeNull();
     });
 
     it('não confia no nome: texto com extensão .pdf não é PDF', () => {

@@ -46,26 +46,27 @@ async function listUpdates(req, res) {
     return respond.ok(res, await occurrenceUseCases.listUpdates(req.params.id));
 }
 
-/** @route POST /ocpp/occurrences/:id/updates  multipart: `action_date`, `description?`, `file?` */
+/** @route POST /ocpp/occurrences/:id/updates  multipart: `action_date`, `description?`, `files?` (até 10) */
 async function createUpdate(req, res) {
-    const result = await occurrenceUseCases.createUpdate(req.params.id, req.body ?? {}, req.file ?? null, req.user);
+    const result = await occurrenceUseCases.createUpdate(req.params.id, req.body ?? {}, req.files ?? [], req.user);
     return respond.created(res, result);
 }
 
-/** @route PUT /ocpp/occurrences/:id/updates/:updateId  multipart: `action_date?`, `description?`, `file?`, `remove_file?` */
+/** @route PUT /ocpp/occurrences/:id/updates/:updateId  multipart: `action_date?`, `description?`, `files?`, `remove_media_ids?` */
 async function updateUpdate(req, res) {
     const result = await occurrenceUseCases.updateUpdate(
-        req.params.id, req.params.updateId, req.body ?? {}, req.file ?? null, req.user,
+        req.params.id, req.params.updateId, req.body ?? {}, req.files ?? [], req.user,
     );
     return respond.ok(res, result);
 }
 
-/** @route GET /ocpp/occurrences/:id/updates/:updateId/file */
-async function updateFile(req, res) {
-    return sendAttachment(res, await occurrenceUseCases.updateFile(req.params.id, req.params.updateId));
+/** @route GET /ocpp/occurrences/:id/updates/:updateId/media/:mediaId/file */
+async function updateMediaFile(req, res) {
+    const { id, updateId, mediaId } = req.params;
+    return sendAttachment(res, await occurrenceUseCases.updateMediaFile(id, updateId, mediaId));
 }
 
 module.exports = {
     list, get, create, update, setStatus, setCriminalProceedings,
-    listUpdates, createUpdate, updateUpdate, updateFile,
+    listUpdates, createUpdate, updateUpdate, updateMediaFile,
 };

@@ -8,6 +8,8 @@
  * - O PDF é obrigatório e só PDF é aceito. Trocar o PDF não apaga o anterior
  *   de `_files` (o `FileService` deduplica por hash: o mesmo registro pode
  *   estar em uso em outro lugar).
+ * - Natureza (mesma lista das ocorrências) é obrigatória no lançamento e
+ *   precisa estar ativa; na edição só se confere se mudou.
  * - Filial e representante (filial + matrícula) precisam existir no Protheus.
  * - Número repetido avisa (`warnings: ['REPORT_NUMBER_EXISTS']`), não bloqueia.
  * - O PDF sai para quem tem alguma `OCPP_BO_*`, ou para quem vê
@@ -33,14 +35,16 @@ class OcppPoliceReportUseCases {
      * @param {{
      *   reports: import('../ports/ocpp-police-report-repository.port').OcppPoliceReportRepositoryPort,
      *   occurrences: import('../occurrence/ocpp-occurrence.use-cases').OcppOccurrenceUseCases,
+     *   natures: import('../nature/ocpp-nature.use-cases').OcppNatureUseCases,
      *   lookup: import('../lookup/ocpp-lookup.use-cases').OcppLookupUseCases,
      *   attachments: import('../ports/ocpp-external.ports').OcppAttachmentStoragePort,
      *   now?: () => Date,
      * }} deps
      */
-    constructor({ reports, occurrences, lookup, attachments, now = () => new Date() }) {
+    constructor({ reports, occurrences, natures, lookup, attachments, now = () => new Date() }) {
         this.reports = reports;
         this.occurrences = occurrences;
+        this.natures = natures;
         this.lookup = lookup;
         this.attachments = attachments;
         this.now = now;
@@ -56,6 +60,7 @@ class OcppPoliceReportUseCases {
             date_start: optionalText(query.date_start),
             date_end: optionalText(query.date_end),
             occurrence_id: query.occurrence_id ? Number(query.occurrence_id) : null,
+            nature_id: query.nature_id ? Number(query.nature_id) : null,
             linked: query.linked === undefined || query.linked === '' ? null : toFlag(query.linked),
             representative_keys: null,
         };
@@ -149,6 +154,10 @@ class OcppPoliceReportUseCases {
     async _validateFields(input, { required, current = null }) {
         const out = {};
         const has = (key) => input[key] !== undefined;
+
+        if (required || (has('nature_id') && Number(input.nature_id) !== current?.nature_id_fk)) {
+            out.nature_id_fk = (await this.natures.assertUsable(input.nature_id)).id;
+        }
 
         if (required || has('report_number')) out.report_number = String(input.report_number).trim();
         if (required || has('report_date')) out.report_date = pastDateTime(input.report_date, 'report_date', this.now());

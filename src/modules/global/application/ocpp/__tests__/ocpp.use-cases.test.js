@@ -6,7 +6,8 @@
  * - natureza desativada não entra em ocorrência nova, mas a antiga continua;
  * - finalizar/reabrir/marcar processo grava UMA linha no histórico;
  * - reabrir exige motivo; ocorrência finalizada não recebe atualização (409);
- * - atualização precisa de descrição ou anexo; não existe exclusão;
+ * - atualização precisa de descrição ou mídia (até 10: PDF, imagem, MP4); não existe exclusão;
+ * - lote com um arquivo recusado não grava nenhum; mídia de outra ação não é removida nem aberta;
  * - B.O. sem PDF ou com arquivo que não é PDF é recusado ANTES de gravar;
  * - vincular B.O. exige OCPP_CREATE_OCCURRENCE; o PDF só sai para quem pode vê-lo;
  * - filial e representante (filial + matrícula) precisam existir no Protheus.
@@ -51,6 +52,7 @@ class FakeOccurrences {
     constructor() {
         this.rows = [];
         this.updates = [];
+        this.mediaSeq = 0;
     }
     async list() { return { rows: this.rows, total: this.rows.length }; }
     async findById(id) { const r = this.rows.find(o => o.id === id); return r ? { ...r } : null; }
@@ -64,27 +66,40 @@ class FakeOccurrences {
         const row = this.rows.find(o => o.id === id);
         if (row.status !== from) return false;
         row.status = to;
-        await this.insertUpdate({ occurrence_id_fk: id, action_date: actionDate, description, file_id_fk: null }, by);
+        await this.insertUpdate({ occurrence_id_fk: id, update_type: 0, action_date: actionDate, description }, [], by);
         return true;
     }
     async changeCriminalProceedings({ id, from, to, description, actionDate }, by) {
         const row = this.rows.find(o => o.id === id);
         if (Number(row.resulted_in_criminal_proceedings) !== from) return false;
         row.resulted_in_criminal_proceedings = Boolean(to);
-        await this.insertUpdate({ occurrence_id_fk: id, action_date: actionDate, description, file_id_fk: null }, by);
+        await this.insertUpdate({ occurrence_id_fk: id, update_type: 0, action_date: actionDate, description }, [], by);
         return true;
     }
     async listUpdates(id) { return this.updates.filter(u => u.occurrence_id_fk === id).reverse(); }
     async findUpdate(occurrenceId, updateId) {
         return this.updates.find(u => u.id === updateId && u.occurrence_id_fk === occurrenceId) ?? null;
     }
-    async insertUpdate(u, by) {
+    async insertUpdate(u, fileIds, by) {
         const id = this.updates.length + 1;
         // Gravada "agora" (NOW): é daqui que conta a janela de 1 hora para corrigir.
-        this.updates.push({ id, ...u, created_by: by, created_at: '2026-12-09T10:00:00' });
+        this.updates.push({ id, ...u, media: [], created_by: by, created_at: '2026-12-09T10:00:00' });
+        this._addMedia(id, fileIds);
         return id;
     }
-    async updateUpdate(id, changes) { Object.assign(this.updates.find(u => u.id === id), changes); }
+    async updateUpdate(id, changes, { addFileIds, removeMediaIds }) {
+        const row = this.updates.find(u => u.id === id);
+        Object.assign(row, changes);
+        row.media = row.media.filter(m => !removeMediaIds.includes(m.id));
+        this._addMedia(id, addFileIds);
+    }
+    async findMedia(updateId, mediaId) {
+        return this.updates.find(u => u.id === updateId)?.media.find(m => m.id === mediaId) ?? null;
+    }
+    _addMedia(updateId, fileIds) {
+        const row = this.updates.find(u => u.id === updateId);
+        for (const fileId of fileIds) row.media.push({ id: ++this.mediaSeq, update_id_fk: updateId, file_id_fk: fileId });
+    }
 }
 
 class FakeReports {
@@ -122,9 +137,12 @@ class FakeDirectory {
 /** Grava no "_files" só o que passou pela checagem de tipo — como o adapter real. */
 class FakeAttachments {
     constructor() { this.saved = []; }
-    async save(file, userId, allowed) {
+    async check(file, allowed) {
         const kind = sniffAttachment(file.buffer);
         if (!kind || !allowed.includes(kind)) throw new AppError('tipo', 400, { code: 'OCPP_FILE_NOT_PDF' });
+    }
+    async save(file, userId, allowed) {
+        await this.check(file, allowed);
         this.saved.push(file);
         return { fileId: 100 + this.saved.length, fileName: file.originalname };
     }
@@ -133,6 +151,7 @@ class FakeAttachments {
 
 const PDF = { buffer: Buffer.from('%PDF-1.7 conteudo'), originalname: 'bo.pdf' };
 const PNG = { buffer: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), originalname: 'foto.png' };
+const MP4 = { buffer: Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom')]), originalname: 'camera.mp4' };
 const FAKE_PDF = { buffer: Buffer.from('<html>não sou pdf</html>'), originalname: 'bo.pdf' };
 
 const OPERATOR = { id: 10, permissions: ['OCPP_VIEW_OCCURRENCE', 'OCPP_CREATE_OCCURRENCE', 'OCPP_UPDATE_OCCURRENCE'] };
@@ -152,7 +171,7 @@ function setup() {
     const natures = new OcppNatureUseCases({ natures: natureRepo });
     const lookup = new OcppLookupUseCases({ directory });
     const occurrences = new OcppOccurrenceUseCases({ occurrences: occurrenceRepo, natures, lookup, attachments, now });
-    const reports = new OcppPoliceReportUseCases({ reports: reportRepo, occurrences, lookup, attachments, now });
+    const reports = new OcppPoliceReportUseCases({ reports: reportRepo, occurrences, natures, lookup, attachments, now });
     occurrences.policeReports = reports;
     return { natures, occurrences, reports, natureRepo, occurrenceRepo, reportRepo, directory, attachments, clock };
 }
@@ -237,7 +256,7 @@ describe('ocorrências', () => {
         expect(marked.resulted_in_criminal_proceedings).toBe(true);
         await occurrences.setCriminalProceedings(o.id, 0, OPERATOR);
         expect(occurrenceRepo.updates.map(u => u.description)).toEqual([
-            'Ocorrência marcada como processo.', 'Ocorrência desmarcada como processo.',
+            'Ocorrência marcada como "gerou processo".', 'Marcação "gerou processo" retirada da ocorrência.',
         ]);
     });
 });
@@ -245,28 +264,49 @@ describe('ocorrências', () => {
 // ─── Atualizações ────────────────────────────────────────────────────────────
 
 describe('atualizações da ocorrência', () => {
-    it('lança com descrição e/ou anexo (PDF ou imagem)', async () => {
+    it('tipo (ação/atualização) é obrigatório no lançamento e corrigível; linha do sistema é atualização', async () => {
+        const { occurrences, occurrenceRepo } = setup();
+        const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
+        await expectError(occurrences.createUpdate(o.id, { action_date: '2026-12-09T09:00', description: 'x' }, [], OPERATOR), 400, 'OCPP_UPDATE_TYPE_INVALID');
+        await expectError(occurrences.createUpdate(o.id, { update_type: '2', action_date: '2026-12-09T09:00', description: 'x' }, [], OPERATOR), 400, 'OCPP_UPDATE_TYPE_INVALID');
+        const u = await occurrences.createUpdate(o.id, { update_type: '1', action_date: '2026-12-09T09:00', description: 'x' }, [], OPERATOR);
+        expect(u.update_type).toBe(1);
+        expect((await occurrences.updateUpdate(o.id, u.id, { update_type: '0' }, [], OPERATOR)).update_type).toBe(0);
+        await occurrences.setCriminalProceedings(o.id, 1, OPERATOR);
+        expect(occurrenceRepo.updates.at(-1)).toMatchObject({ update_type: 0, description: 'Ocorrência marcada como "gerou processo".' });
+    });
+
+    it('lança com descrição e/ou várias mídias (PDF, imagem e MP4), na ordem enviada', async () => {
         const { occurrences } = setup();
         const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
-        const a = await occurrences.createUpdate(o.id, { action_date: '2026-12-09T09:00', description: 'Imagens arquivadas.' }, null, OPERATOR);
-        const b = await occurrences.createUpdate(o.id, { action_date: '2026-12-09T09:10' }, PNG, OPERATOR);
-        expect(a).toMatchObject({ description: 'Imagens arquivadas.', file_id_fk: null });
-        expect(b.file_id_fk).toBe(101);
+        const a = await occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:00', description: 'Imagens arquivadas.' }, [], OPERATOR);
+        const b = await occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:10' }, [PNG, MP4, PDF], OPERATOR);
+        expect(a).toMatchObject({ description: 'Imagens arquivadas.', media: [] });
+        expect(b.media.map(m => m.file_id_fk)).toEqual([101, 102, 103]);
+    });
+
+    it('mais de 10 mídias ou um arquivo recusado no lote: 400 e nada é gravado', async () => {
+        const { occurrences, attachments } = setup();
+        const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
+        const eleven = Array.from({ length: 11 }, () => PNG);
+        await expectError(occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:00' }, eleven, OPERATOR), 400, 'OCPP_UPDATE_MEDIA_LIMIT');
+        await expectError(occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:00' }, [PNG, FAKE_PDF], OPERATOR), 400, 'OCPP_FILE_NOT_PDF');
+        expect(attachments.saved).toHaveLength(0);
     });
 
     it('sem descrição e sem anexo é 400', async () => {
         const { occurrences } = setup();
         const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
-        await expectError(occurrences.createUpdate(o.id, { action_date: '2026-12-09T09:00', description: '  ' }, null, OPERATOR), 400, 'OCPP_UPDATE_EMPTY');
+        await expectError(occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:00', description: '  ' }, [], OPERATOR), 400, 'OCPP_UPDATE_EMPTY');
     });
 
     it('ocorrência finalizada não recebe atualização nem correção, e nada é gravado', async () => {
         const { occurrences, attachments } = setup();
         const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
-        const u = await occurrences.createUpdate(o.id, { action_date: '2026-12-09T09:00', description: 'a' }, null, OPERATOR);
+        const u = await occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:00', description: 'a' }, [], OPERATOR);
         await occurrences.setStatus(o.id, { status: 1 }, OPERATOR);
-        await expectError(occurrences.createUpdate(o.id, { action_date: '2026-12-09T09:30' }, PNG, OPERATOR), 409, 'OCPP_OCCURRENCE_CLOSED');
-        await expectError(occurrences.updateUpdate(o.id, u.id, { description: 'b' }, null, OPERATOR), 409, 'OCPP_OCCURRENCE_CLOSED');
+        await expectError(occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:30' }, [PNG], OPERATOR), 409, 'OCPP_OCCURRENCE_CLOSED');
+        await expectError(occurrences.updateUpdate(o.id, u.id, { description: 'b' }, [], OPERATOR), 409, 'OCPP_OCCURRENCE_CLOSED');
         expect(attachments.saved).toHaveLength(0);
     });
 
@@ -283,23 +323,36 @@ describe('atualizações da ocorrência', () => {
         expect((await occurrences.update(o.id, { title: 'Outro' }, OPERATOR)).title).toBe('Outro');
     });
 
-    it('corrige texto, troca e remove anexo, mas não deixa a atualização vazia', async () => {
+    it('corrige texto, acrescenta e tira mídias, mas não deixa a atualização vazia', async () => {
         const { occurrences } = setup();
         const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
-        const u = await occurrences.createUpdate(o.id, { action_date: '2026-12-09T09:00' }, PNG, OPERATOR);
-        await expectError(occurrences.updateUpdate(o.id, u.id, { remove_file: 1 }, null, OPERATOR), 400, 'OCPP_UPDATE_EMPTY');
-        const fixed = await occurrences.updateUpdate(o.id, u.id, { description: 'Corrigido', remove_file: '1' }, null, OPERATOR);
-        expect(fixed).toMatchObject({ description: 'Corrigido', file_id_fk: null });
+        const u = await occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:00' }, [PNG, PDF], OPERATOR);
+        const [first, second] = u.media.map(m => m.id);
+        await expectError(occurrences.updateUpdate(o.id, u.id, { remove_media_ids: [first, second] }, [], OPERATOR), 400, 'OCPP_UPDATE_EMPTY');
+        const fixed = await occurrences.updateUpdate(o.id, u.id, { description: 'Corrigido', remove_media_ids: `${first}` }, [MP4], OPERATOR);
+        expect(fixed.description).toBe('Corrigido');
+        expect(fixed.media.map(m => m.id)).toEqual([second, 3]);
+    });
+
+    it('não tira mídia de outra ação nem passa de 10 na correção', async () => {
+        const { occurrences } = setup();
+        const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
+        const a = await occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:00' }, [PNG], OPERATOR);
+        const b = await occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:05' }, Array.from({ length: 9 }, () => PNG), OPERATOR);
+        await expectError(occurrences.updateUpdate(o.id, b.id, { remove_media_ids: [a.media[0].id] }, [], OPERATOR), 404, 'OCPP_UPDATE_MEDIA_NOT_FOUND');
+        await expectError(occurrences.updateUpdate(o.id, b.id, {}, [PNG, PNG], OPERATOR), 400, 'OCPP_UPDATE_MEDIA_LIMIT');
+        await expect(occurrences.updateUpdate(o.id, b.id, { remove_media_ids: [b.media[0].id] }, [PNG, PNG], OPERATOR))
+            .resolves.toMatchObject({ media: expect.any(Array) });
     });
 
     it('só corrige até 1 hora depois de gravada, e nada é gravado depois disso', async () => {
         const { occurrences, clock, attachments } = setup();
         const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
-        const u = await occurrences.createUpdate(o.id, { action_date: '2026-12-09T09:00', description: 'a' }, null, OPERATOR);
+        const u = await occurrences.createUpdate(o.id, { update_type: 1, action_date: '2026-12-09T09:00', description: 'a' }, [], OPERATOR);
         clock.now = new Date(2026, 11, 9, 10, 59, 0);
-        await expect(occurrences.updateUpdate(o.id, u.id, { description: 'b' }, null, OPERATOR)).resolves.toMatchObject({ description: 'b' });
+        await expect(occurrences.updateUpdate(o.id, u.id, { description: 'b' }, [], OPERATOR)).resolves.toMatchObject({ description: 'b' });
         clock.now = new Date(2026, 11, 9, 11, 1, 0);
-        await expectError(occurrences.updateUpdate(o.id, u.id, { description: 'c' }, PNG, OPERATOR), 409, 'OCPP_UPDATE_EDIT_EXPIRED');
+        await expectError(occurrences.updateUpdate(o.id, u.id, { description: 'c' }, [PNG], OPERATOR), 409, 'OCPP_UPDATE_EDIT_EXPIRED');
         expect(attachments.saved).toHaveLength(0);
     });
 
@@ -307,20 +360,33 @@ describe('atualizações da ocorrência', () => {
         const { occurrences } = setup();
         const a = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
         const b = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
-        const u = await occurrences.createUpdate(a.id, { action_date: '2026-12-09T09:00' }, PNG, OPERATOR);
-        await expectError(occurrences.updateFile(b.id, u.id), 404, 'OCPP_UPDATE_NOT_FOUND');
-        await expect(occurrences.updateFile(a.id, u.id)).resolves.toMatchObject({ absolutePath: `/x/${u.file_id_fk}` });
+        const u = await occurrences.createUpdate(a.id, { update_type: 1, action_date: '2026-12-09T09:00' }, [PNG], OPERATOR);
+        const mediaId = u.media[0].id;
+        await expectError(occurrences.updateMediaFile(b.id, u.id, mediaId), 404, 'OCPP_UPDATE_NOT_FOUND');
+        await expectError(occurrences.updateMediaFile(a.id, u.id, 999), 404, 'OCPP_UPDATE_MEDIA_NOT_FOUND');
+        await expect(occurrences.updateMediaFile(a.id, u.id, mediaId)).resolves.toMatchObject({ absolutePath: `/x/${u.media[0].file_id_fk}` });
     });
 });
 
 // ─── Boletins de ocorrência ──────────────────────────────────────────────────
 
 const NEW_REPORT = {
-    report_number: 'BO-123/2026', report_date: '2026-12-08', branch_code: '0202',
+    nature_id: 1, report_number: 'BO-123/2026', report_date: '2026-12-08', branch_code: '0202',
     representative_branch_code: '0202', representative_mat: '002351',
 };
 
 describe('boletins de ocorrência', () => {
+    it('natureza é obrigatória e ativa no lançamento; na edição só confere se mudou', async () => {
+        const { reports, reportRepo } = setup();
+        const { nature_id, ...noNature } = NEW_REPORT;
+        await expectError(reports.create(noNature, PDF, BO_ONLY), 400, 'OCPP_NATURE_NOT_FOUND');
+        await expectError(reports.create({ ...NEW_REPORT, nature_id: 2 }, PDF, BO_ONLY), 400, 'OCPP_NATURE_INACTIVE');
+        const r = await reports.create({ ...NEW_REPORT, nature_id: String(nature_id) }, PDF, BO_ONLY);
+        expect(r.nature_id_fk).toBe(1);
+        reportRepo.rows[0].nature_id_fk = 2; // natureza desativada depois do lançamento
+        await expect(reports.update(r.id, { nature_id: '2', report_number: 'BO-9' }, null, BO_ONLY)).resolves.toMatchObject({ report_number: 'BO-9' });
+    });
+
     it('lança avulso com PDF e devolve nome da filial e do representante', async () => {
         const { reports } = setup();
         const r = await reports.create(NEW_REPORT, PDF, BO_ONLY);

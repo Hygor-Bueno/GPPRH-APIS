@@ -76,6 +76,7 @@ const ocppOccurrenceController = require('./controllers/ocpp-occurrence.controll
 const ocppPoliceReportController = require('./controllers/ocpp-police-report.controller');
 const ocppAccess = require('./domain/ocpp/ocpp-access.rules');
 const ocppSchema = require('../../schemas/ocpp.schema');
+const { MAX_UPDATE_MEDIA: OCPP_MAX_UPDATE_MEDIA } = require('./domain/ocpp/ocpp.enums');
 const { upload: fileUpload } = require('../../utils/file/file.service');
 const authMiddleware = require('../../middlewares/auth.middleware');
 const upload = require('../../middlewares/upload.middleware');
@@ -3602,7 +3603,7 @@ router.patch('/ocpp/occurrences/:id/status',
 
 /**
  * @route PATCH /ocpp/occurrences/:id/criminal-proceedings
- * @description Marca (1) ou desmarca (0) que a ocorrência virou processo. Body:
+ * @description Marca (1) ou desmarca (0) que a ocorrência gerou processo. Body:
  * `{ value }`. Grava linha no histórico.
  * @access OCPP_UPDATE_OCCURRENCE
  */
@@ -3626,42 +3627,46 @@ router.get('/ocpp/occurrences/:id/updates',
 
 /**
  * @route POST /ocpp/occurrences/:id/updates
- * @description Lança atualização (multipart): `action_date`, `description?`,
- * `file?` (PDF ou imagem) — descrição ou anexo. Ocorrência finalizada → 409
+ * @description Lança no histórico (multipart): `update_type` (0 atualização /
+ * 1 ação), `action_date`, `description?`,
+ * `files?` (campo repetido, até 10: PDF, imagem ou MP4) — descrição ou mídia.
+ * Acima de 10 → 400 `OCPP_UPDATE_MEDIA_LIMIT`. Ocorrência finalizada → 409
  * `OCPP_OCCURRENCE_CLOSED`.
  * @access OCPP_CREATE_OCCURRENCE
  */
 router.post('/ocpp/occurrences/:id/updates',
     authMiddleware,
     canAny(ocppAccess.CAN_CREATE_OCCURRENCES),
-    fileUpload.single('file'),
+    fileUpload.array('files', OCPP_MAX_UPDATE_MEDIA),
     validate(ocppSchema.createOccurrenceUpdateSchema),
     asyncHandler(ocppOccurrenceController.createUpdate));
 
 /**
  * @route PUT /ocpp/occurrences/:id/updates/:updateId
- * @description Corrige (multipart): `action_date?`, `description?`, `file?`
- * (substitui), `remove_file?` (1 tira o anexo). Não existe exclusão. Só até
- * 1 hora depois de gravada → 409 `OCPP_UPDATE_EDIT_EXPIRED`.
+ * @description Corrige (multipart): `action_date?`, `description?`, `files?`
+ * (acrescenta), `remove_media_ids?` (repetido ou separado por vírgula; tira só
+ * o vínculo). Total final até 10. Não existe exclusão. Só até 1 hora depois
+ * de gravada → 409 `OCPP_UPDATE_EDIT_EXPIRED`.
  * Ocorrência finalizada → 409 `OCPP_OCCURRENCE_CLOSED`.
  * @access OCPP_UPDATE_OCCURRENCE
  */
 router.put('/ocpp/occurrences/:id/updates/:updateId',
     authMiddleware,
     canAny(ocppAccess.CAN_UPDATE_OCCURRENCES),
-    fileUpload.single('file'),
+    fileUpload.array('files', OCPP_MAX_UPDATE_MEDIA),
     validate(ocppSchema.updateOccurrenceUpdateSchema),
     asyncHandler(ocppOccurrenceController.updateUpdate));
 
 /**
- * @route GET /ocpp/occurrences/:id/updates/:updateId/file
- * @description Abre o anexo da atualização (sem cache).
+ * @route GET /ocpp/occurrences/:id/updates/:updateId/media/:mediaId/file
+ * @description Abre uma mídia da atualização (sem cache; vídeo atende Range).
+ * Mídia de outra ação → 404 `OCPP_UPDATE_MEDIA_NOT_FOUND`.
  * @access OCPP_VIEW_OCCURRENCE, OCPP_CREATE_OCCURRENCE ou OCPP_UPDATE_OCCURRENCE
  */
-router.get('/ocpp/occurrences/:id/updates/:updateId/file',
+router.get('/ocpp/occurrences/:id/updates/:updateId/media/:mediaId/file',
     authMiddleware,
     canAny(ocppAccess.CAN_VIEW_OCCURRENCES),
-    asyncHandler(ocppOccurrenceController.updateFile));
+    asyncHandler(ocppOccurrenceController.updateMediaFile));
 
 // ─── OCPP — Boletins de ocorrência ───────────────────────────────────────────
 
@@ -3669,7 +3674,7 @@ router.get('/ocpp/occurrences/:id/updates/:updateId/file',
  * @route GET /ocpp/police-reports
  * @description Lista paginada. Filtros: `report_number` (parte), `branch_code`,
  * `representative_branch_code` + `representative_mat`, `representative_name`,
- * `date_start`, `date_end`, `occurrence_id`, `linked` (1 vinculado / 0 avulso).
+ * `date_start`, `date_end`, `occurrence_id`, `nature_id`, `linked` (1 vinculado / 0 avulso).
  * @access OCPP_BO_VIEW, OCPP_BO_CREATE ou OCPP_BO_UPDATE
  */
 router.get('/ocpp/police-reports',
@@ -3689,7 +3694,7 @@ router.get('/ocpp/police-reports/:id',
 
 /**
  * @route POST /ocpp/police-reports
- * @description Lança (multipart): `report_number`, `report_date`, `branch_code`,
+ * @description Lança (multipart): `nature_id` (ativa), `report_number`, `report_date`, `branch_code`,
  * `representative_branch_code`, `representative_mat`, `occurrence_id?` (exige
  * também OCPP_CREATE_OCCURRENCE), `file` (PDF, obrigatório). Número repetido não bloqueia:
  * volta em `warnings`.
@@ -3705,6 +3710,7 @@ router.post('/ocpp/police-reports',
 /**
  * @route PUT /ocpp/police-reports/:id
  * @description Edita os dados enviados (multipart); `file` substitui o PDF.
+ * `nature_id` só é conferida (ativa) se mudar.
  * @access OCPP_BO_UPDATE
  */
 router.put('/ocpp/police-reports/:id',

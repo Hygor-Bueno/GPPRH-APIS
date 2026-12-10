@@ -232,7 +232,7 @@ Tabelas `ocpp_*` no MySQL `global`; rotas `/ocpp/*` declaradas direto no
   (`OCPP_*_OCCURRENCE` / `OCPP_BO_*` / `OCPP_NATURE_*`). Vincular B.O. a
   ocorrência exige também `OCPP_CREATE_OCCURRENCE`.
 - Ocorrência finalizada não recebe atualização (409); reabrir exige motivo.
-  Situação e "virou processo" gravam linha no histórico na mesma transação.
+  Situação e "gerou processo" gravam linha no histórico na mesma transação.
   Atualização não tem DELETE.
 - `OCPP` está em `RESTRICTED_MODULES` do `files.controller`: o PDF do B.O. só
   sai por `/ocpp/.../file`.

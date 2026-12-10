@@ -41,10 +41,19 @@ class OcppProtheusDirectoryPort {
 
 class OcppAttachmentStoragePort {
     /**
-     * Valida o tipo pelos primeiros bytes ANTES de gravar e salva no `_files`.
+     * Confere o tipo pelos primeiros bytes, sem gravar — para recusar um lote
+     * inteiro antes de o primeiro arquivo ir para o `_files`.
+     * @param {object} file - item de `req.files` do multer.
+     * @param {Array<'pdf'|'image'|'video'>} allowed
+     * @throws {AppError} 400 tipo não aceito
+     */
+    check(file, allowed) { throw new Error('Not implemented'); }
+
+    /**
+     * Valida o tipo (`check`) e salva no `_files`.
      * @param {object} file - `req.file` do multer.
      * @param {number} userId
-     * @param {Array<'pdf'|'image'>} allowed
+     * @param {Array<'pdf'|'image'|'video'>} allowed
      * @returns {Promise<{fileId: number, fileName: string}>}
      */
     save(file, userId, allowed) { throw new Error('Not implemented'); }

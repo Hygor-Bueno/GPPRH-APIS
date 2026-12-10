@@ -2,7 +2,7 @@
  * @fileoverview Constantes do OCPP (Ocorrências / Boletins de ocorrência).
  *
  * Tabelas no MySQL `global`: `ocpp_natures`, `ocpp_occurrences`,
- * `ocpp_occurrence_updates`, `ocpp_police_reports`. Filial e colaborador são
+ * `ocpp_occurrence_updates`, `ocpp_occurrence_update_media`, `ocpp_police_reports`. Filial e colaborador são
  * referência ao Protheus (VARCHAR com zeros à esquerda) — sem cópia de cadastro.
  *
  * @module modules/global/domain/ocpp/ocpp.enums
@@ -28,6 +28,9 @@ const OcppErrorCode = Object.freeze({
     UpdateNotFound: 'OCPP_UPDATE_NOT_FOUND',
     UpdateEmpty: 'OCPP_UPDATE_EMPTY',
     UpdateEditExpired: 'OCPP_UPDATE_EDIT_EXPIRED',
+    UpdateMediaLimit: 'OCPP_UPDATE_MEDIA_LIMIT',
+    UpdateMediaNotFound: 'OCPP_UPDATE_MEDIA_NOT_FOUND',
+    UpdateTypeInvalid: 'OCPP_UPDATE_TYPE_INVALID',
     PoliceReportNotFound: 'OCPP_POLICE_REPORT_NOT_FOUND',
     FileRequired: 'OCPP_FILE_REQUIRED',
     FileNotPdf: 'OCPP_FILE_NOT_PDF',
@@ -50,6 +53,21 @@ const OcppWarning = Object.freeze({
 /** Janela para corrigir uma ação do histórico, contada da gravação (`created_at`). */
 const UPDATE_EDIT_WINDOW_MINUTES = 60;
 
+/**
+ * Tipo da linha do histórico (`ocpp_occurrence_updates.update_type`).
+ * Linha gravada pelo sistema (finalizar, reabrir, gerou processo) é `Update`.
+ */
+const UpdateType = Object.freeze({
+    Update: 0,
+    Action: 1,
+});
+
+/** Mídias por ação do histórico (`ocpp_occurrence_update_media`). */
+const MAX_UPDATE_MEDIA = 10;
+
+/** O que uma ação do histórico aceita; o B.O. aceita só `pdf`. */
+const UPDATE_MEDIA_KINDS = Object.freeze(['pdf', 'image', 'video']);
+
 /** Paginação das listagens. */
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -60,6 +78,9 @@ module.exports = {
     OcppErrorCode,
     OcppWarning,
     UPDATE_EDIT_WINDOW_MINUTES,
+    UpdateType,
+    MAX_UPDATE_MEDIA,
+    UPDATE_MEDIA_KINDS,
     DEFAULT_LIMIT,
     MAX_LIMIT,
 };

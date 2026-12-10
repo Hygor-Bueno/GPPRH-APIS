@@ -1,5 +1,6 @@
 /**
- * @fileoverview Adapter MySQL de `ocpp_occurrences` + `ocpp_occurrence_updates`.
+ * @fileoverview Adapter MySQL de `ocpp_occurrences` + `ocpp_occurrence_updates`
+ * + `ocpp_occurrence_update_media`.
  *
  * @module modules/global/infrastructure/ocpp/mysql-ocpp-occurrence.repository
  */
@@ -7,6 +8,7 @@
 const { OcppOccurrenceRepositoryPort } = require('../../application/ocpp/ports/ocpp-occurrence-repository.port');
 const { query, execute, transaction, count } = require('./ocpp-mysql.helper');
 const Q = require('../../repositories/mysql/ocpp-occurrence.queries');
+const { UpdateType } = require('../../domain/ocpp/ocpp.enums');
 
 const toId = (value) => (value === null || value === undefined ? null : Number(value));
 
@@ -41,11 +43,10 @@ function shapeUpdate(row) {
     return {
         id: Number(row.id),
         occurrence_id_fk: Number(row.occurrence_id_fk),
+        update_type: Number(row.update_type ?? UpdateType.Update),
         action_date: row.action_date,
         description: row.description,
-        file_id_fk: toId(row.file_id_fk),
-        file_name: row.file_name ?? null,
-        file_type: row.file_type ?? null,
+        media: [],
         created_by: toId(row.created_by),
         created_by_name: row.created_by_name ?? null,
         updated_by: toId(row.updated_by),
@@ -55,9 +56,37 @@ function shapeUpdate(row) {
     };
 }
 
+function shapeMedia(row) {
+    if (!row) return null;
+    return {
+        id: Number(row.id),
+        update_id_fk: Number(row.update_id_fk),
+        file_id_fk: Number(row.file_id_fk),
+        file_name: row.file_name ?? null,
+        file_type: row.file_type ?? null,
+        file_size: toId(row.file_size),
+    };
+}
+
+/** Pendura as mídias em cada ação (uma consulta para a lista toda). */
+async function withMedia(updates) {
+    if (updates.length === 0) return updates;
+    const rows = await query(Q.SQL_LIST_MEDIA, [updates.map((u) => u.id)]);
+    const byUpdate = new Map(updates.map((u) => [u.id, u]));
+    for (const row of rows) byUpdate.get(Number(row.update_id_fk))?.media.push(shapeMedia(row));
+    return updates;
+}
+
+/** Grava os vínculos em lote, a partir de `start` na ordem. */
+async function insertMedia(conn, updateId, fileIds, start, createdBy) {
+    if (fileIds.length === 0) return;
+    const values = fileIds.map((fileId, i) => [updateId, fileId, start + i, createdBy]);
+    await execute(Q.SQL_INSERT_MEDIA, [values], conn);
+}
+
 /** Listas fechadas: nada do corpo vira coluna. */
 const OCCURRENCE_UPDATABLE = ['occurred_at', 'branch_code', 'nature_id_fk', 'title', 'description'];
-const UPDATE_UPDATABLE = ['action_date', 'description', 'file_id_fk'];
+const UPDATE_UPDATABLE = ['update_type', 'action_date', 'description'];
 
 function pick(changes, keys, base) {
     const columns = { ...base };
@@ -105,30 +134,49 @@ class MysqlOcppOccurrenceRepository extends OcppOccurrenceRepositoryPort {
         return transaction(async (conn) => {
             const result = await execute(sqlChange, [to, userId, id, from], conn);
             if (result.affectedRows !== 1) return false;
-            await execute(Q.SQL_INSERT_UPDATE, [id, actionDate, description, null, userId], conn);
+            // Linha do sistema (finalizar, reabrir, gerou processo) é sempre atualização.
+            await execute(Q.SQL_INSERT_UPDATE, [id, UpdateType.Update, actionDate, description, userId], conn);
             return true;
         });
     }
 
     async listUpdates(occurrenceId) {
         const rows = await query(Q.SQL_LIST_UPDATES, [occurrenceId]);
-        return rows.map(shapeUpdate);
+        return withMedia(rows.map(shapeUpdate));
     }
 
     async findUpdate(occurrenceId, updateId) {
         const rows = await query(Q.SQL_GET_UPDATE, [updateId, occurrenceId]);
-        return shapeUpdate(rows[0]);
+        const update = shapeUpdate(rows[0]);
+        return update ? (await withMedia([update]))[0] : null;
     }
 
-    async insertUpdate(u, createdBy) {
-        const result = await execute(Q.SQL_INSERT_UPDATE, [
-            u.occurrence_id_fk, u.action_date, u.description, u.file_id_fk, createdBy,
-        ]);
-        return Number(result.insertId);
+    /** Ação + mídias numa transação: não existe ação gravada sem as mídias enviadas. */
+    async insertUpdate(u, fileIds, createdBy) {
+        return transaction(async (conn) => {
+            const result = await execute(Q.SQL_INSERT_UPDATE, [u.occurrence_id_fk, u.update_type, u.action_date, u.description, createdBy], conn);
+            const id = Number(result.insertId);
+            await insertMedia(conn, id, fileIds, 0, createdBy);
+            return id;
+        });
     }
 
-    async updateUpdate(id, changes, updatedBy) {
-        await execute(Q.SQL_UPDATE_UPDATE, [pick(changes, UPDATE_UPDATABLE, { updated_by: updatedBy }), id]);
+    /**
+     * Correção numa transação: campos, mídias removidas (só o vínculo — o
+     * arquivo fica em `_files`) e mídias novas, no fim da ordem.
+     */
+    async updateUpdate(id, changes, { addFileIds = [], removeMediaIds = [] }, updatedBy) {
+        await transaction(async (conn) => {
+            await execute(Q.SQL_UPDATE_UPDATE, [pick(changes, UPDATE_UPDATABLE, { updated_by: updatedBy }), id], conn);
+            if (removeMediaIds.length) await execute(Q.SQL_DELETE_MEDIA, [id, removeMediaIds], conn);
+            const [next] = await query(Q.SQL_NEXT_MEDIA_ORDER, [id], conn);
+            await insertMedia(conn, id, addFileIds, Number(next?.total ?? 0), updatedBy);
+        });
+    }
+
+    async findMedia(updateId, mediaId) {
+        const rows = await query(Q.SQL_GET_MEDIA, [mediaId, updateId]);
+        return shapeMedia(rows[0]);
     }
 }
 

@@ -2,7 +2,9 @@
  * @fileoverview SQL de `ocpp_police_reports` (OCPP). Sem execução, sem I/O.
  *
  * O B.O. aponta para a ocorrência (`occurrence_id_fk`, NULL = avulso). Uma
- * ocorrência pode ter vários B.O.s. O PDF é obrigatório (`file_id_fk`).
+ * ocorrência pode ter vários B.O.s. O PDF é obrigatório (`file_id_fk`). A
+ * natureza (`nature_id_fk`, mesma lista das ocorrências) é obrigatória no
+ * lançamento; B.O. antigo pode estar sem.
  *
  * @module modules/global/repositories/mysql/ocpp-police-report.queries
  */
@@ -11,6 +13,7 @@ const { localDateTime } = require('./mysql-datetime.sql');
 
 const REPORT_COLUMNS = `
     r.id, r.occurrence_id_fk, o.title AS occurrence_title, o.status AS occurrence_status,
+    r.nature_id_fk, n.title AS nature_title,
     r.report_number, ${localDateTime('r.report_date')}, r.branch_code,
     r.representative_branch_code, r.representative_mat,
     r.file_id_fk, f.file_name, f.file_type,
@@ -21,6 +24,7 @@ const REPORT_COLUMNS = `
 const REPORT_FROM = `
     FROM ocpp_police_reports r
     LEFT JOIN ocpp_occurrences o ON o.id = r.occurrence_id_fk
+    LEFT JOIN ocpp_natures n ON n.id = r.nature_id_fk
     LEFT JOIN _files f ON f.id = r.file_id_fk
     LEFT JOIN _user cu ON cu.id = r.created_by
     LEFT JOIN _user uu ON uu.id = r.updated_by
@@ -42,6 +46,7 @@ function buildReportWhere(filters = {}) {
     if (filters.date_start) add('r.report_date >= ?', filters.date_start);
     if (filters.date_end) add('r.report_date < DATE_ADD(?, INTERVAL 1 DAY)', filters.date_end);
     if (filters.occurrence_id) add('r.occurrence_id_fk = ?', filters.occurrence_id);
+    if (filters.nature_id) add('r.nature_id_fk = ?', filters.nature_id);
     if (filters.linked === 1) add('r.occurrence_id_fk IS NOT NULL');
     if (filters.linked === 0) add('r.occurrence_id_fk IS NULL');
     if (filters.representative_keys) {
@@ -90,9 +95,9 @@ const SQL_COUNT_SAME_NUMBER = `
 
 const SQL_INSERT_REPORT = `
     INSERT INTO ocpp_police_reports
-        (occurrence_id_fk, report_number, report_date, branch_code,
+        (occurrence_id_fk, nature_id_fk, report_number, report_date, branch_code,
          representative_branch_code, representative_mat, file_id_fk, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 /** `SET ?` com objeto: colunas da lista fechada do adapter, nunca do corpo. */
 const SQL_UPDATE_REPORT = `

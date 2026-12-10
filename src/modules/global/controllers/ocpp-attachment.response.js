@@ -2,7 +2,8 @@
  * @fileoverview Envio de anexo do OCPP (PDF do B.O., anexo de atualização).
  *
  * B.O. tem dados pessoais: sem cache em lugar nenhum, como o atestado do CPPP.
- * `inline` para o navegador abrir o PDF/imagem na aba em vez de baixar.
+ * `inline` para o navegador abrir o PDF/imagem na aba em vez de baixar. O
+ * `sendFile` atende `Range`, então o vídeo toca sem baixar inteiro.
  *
  * @module modules/global/controllers/ocpp-attachment.response
  */

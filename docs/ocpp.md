@@ -12,9 +12,10 @@ Construído em 09/12/2026. Tabelas `ocpp_*` no MySQL `global`; rotas em
 | Tabela | O que guarda |
 |---|---|
 | `ocpp_natures` | Catálogo de naturezas. `generates_bo` (informativo, não obriga B.O.), `insurance_covered`, `active`. Sem exclusão. |
-| `ocpp_occurrences` | A ocorrência. `status` 0 = em andamento, 1 = finalizada. `resulted_in_criminal_proceedings` = virou processo (muda enquanto a ocorrência estiver em andamento). |
-| `ocpp_occurrence_updates` | Histórico de ações. Anexo opcional (`file_id_fk`). Sem exclusão. |
-| `ocpp_police_reports` | B.O. `occurrence_id_fk` NULL = avulso. PDF obrigatório. Representante = filial + matrícula. |
+| `ocpp_occurrences` | A ocorrência. `status` 0 = em andamento, 1 = finalizada. `resulted_in_criminal_proceedings` = gerou processo (muda enquanto a ocorrência estiver em andamento). |
+| `ocpp_occurrence_updates` | Histórico. `update_type` 0 = atualização, 1 = ação (escolhido por quem lança; linha do sistema é 0). Sem exclusão. |
+| `ocpp_occurrence_update_media` | Mídias de cada ação (até 10: PDF, imagem ou MP4), em `sort_order`. Tirar uma mídia apaga só o vínculo. |
+| `ocpp_police_reports` | B.O. `occurrence_id_fk` NULL = avulso. `nature_id_fk` (mesma lista das ocorrências) obrigatória no lançamento; B.O. antigo pode estar sem. PDF obrigatório. Representante = filial + matrícula. |
 
 Filial e colaborador **não** são copiados: guarda-se só a referência ao
 Protheus (VARCHAR com zeros à esquerda, `'0202'`, `'002351'`). Nome e demais
@@ -22,8 +23,6 @@ dados são lidos ao vivo — filiais em `SYS_COMPANY` (pool `config/protheus`,
 cache de 10 min por processo), colaboradores em
 `view_employee_with_company_info` (pool `config/sqlserver`). A matrícula só
 identifica o colaborador junto com a filial.
-
-`file_id_fk` é `INT UNSIGNED` porque `_files.id` é.
 
 ## Permissões
 
@@ -63,9 +62,9 @@ filtro por filial.
 | PUT | `/occurrences/:id` | UPDATE_OCCURRENCE |
 | PATCH | `/occurrences/:id/status` `{ status, reason? }` | UPDATE_OCCURRENCE |
 | PATCH | `/occurrences/:id/criminal-proceedings` `{ value }` | UPDATE_OCCURRENCE |
-| GET | `/occurrences/:id/updates`, `.../updates/:updateId/file` | VIEW / CREATE / UPDATE_OCCURRENCE |
-| POST | `/occurrences/:id/updates` (multipart) | CREATE_OCCURRENCE |
-| PUT | `/occurrences/:id/updates/:updateId` (multipart) | UPDATE_OCCURRENCE |
+| GET | `/occurrences/:id/updates`, `.../updates/:updateId/media/:mediaId/file` | VIEW / CREATE / UPDATE_OCCURRENCE |
+| POST | `/occurrences/:id/updates` (multipart, `files` repetido) | CREATE_OCCURRENCE |
+| PUT | `/occurrences/:id/updates/:updateId` (multipart, `files` + `remove_media_ids`) | UPDATE_OCCURRENCE |
 | GET | `/police-reports`, `/police-reports/:id` | BO_VIEW / BO_CREATE / BO_UPDATE |
 | POST | `/police-reports` (multipart) | BO_CREATE (+ CREATE_OCCURRENCE se vier `occurrence_id`) |
 | PUT | `/police-reports/:id` (multipart) | BO_UPDATE |
@@ -83,12 +82,17 @@ gravado e para preencher `branch_name` / `representative_name` nas respostas.
   recebe nem corrige atualização e não recebe B.O. (lançado ou vinculado) —
   409 `OCPP_OCCURRENCE_CLOSED`. Reabrir (`status: 0`) exige `reason`
   (400 `OCPP_REOPEN_REASON_REQUIRED`).
-- **Troca de situação e de "virou processo" gera linha no histórico**, na mesma
+- **Troca de situação e de "gerou processo" gera linha no histórico** (`update_type` 0), na mesma
   transação, com autor e data. O `UPDATE ... WHERE status = <anterior>` impede
   que dois cliques simultâneos (2 instâncias da API) gravem duas linhas.
-- **Atualização** precisa de descrição ou anexo; corrige-se, não se exclui, e só
-  até 1 hora depois de gravada (`created_at`): depois, 409 `OCPP_UPDATE_EDIT_EXPIRED`.
-  A janela é `UPDATE_EDIT_WINDOW_MINUTES` em `ocpp.enums`.
+- **Atualização** precisa de descrição ou ao menos uma mídia; corrige-se, não se
+  exclui, e só até 1 hora depois de gravada (`created_at`): depois, 409
+  `OCPP_UPDATE_EDIT_EXPIRED`. A janela é `UPDATE_EDIT_WINDOW_MINUTES` em `ocpp.enums`.
+- **Mídias da atualização**: até `MAX_UPDATE_MEDIA` (10) por ação — acima, 400
+  `OCPP_UPDATE_MEDIA_LIMIT`. A ação e as mídias são gravadas na mesma transação.
+  Na correção, `files` acrescenta no fim e `remove_media_ids` tira (só ids da
+  própria ação; outro → 404 `OCPP_UPDATE_MEDIA_NOT_FOUND`). A resposta traz
+  `media: [{ id, file_id_fk, file_name, file_type, file_size }]`.
 - **Natureza desativada** não entra em ocorrência nova nem em troca de natureza;
   a que a ocorrência já tem continua valendo.
 - **Datas do fato** (`occurred_at`, `report_date`, `action_date`) não podem estar
@@ -96,12 +100,13 @@ gravado e para preencher `branch_name` / `representative_name` nas respostas.
 - **Número de B.O. repetido** não bloqueia: a resposta traz
   `warnings: ['REPORT_NUMBER_EXISTS']`.
 - **Tipo de arquivo** é conferido pelos primeiros bytes ANTES do `FileService`
-  (B.O.: só PDF; atualização: PDF ou imagem), para arquivo recusado não ficar em
-  `_files`. Trocar o anexo não apaga o anterior de `_files`: com a deduplicação
+  (B.O.: só PDF; atualização: PDF, imagem ou MP4 — HEIC/MOV ficam de fora), para
+  arquivo recusado não ficar em `_files`. Num lote, todos são conferidos antes de
+  gravar o primeiro. Trocar ou tirar um anexo não apaga o anterior de `_files`: com a deduplicação
   por hash, o mesmo registro pode estar em uso em outro lugar.
 - **Anexos são restritos**: `OCPP` está em `RESTRICTED_MODULES` do
   `files.controller` (o PDF do B.O. tem dados pessoais). Só saem pelas rotas
-  `.../file`, sem cache.
+  `.../file`, sem cache. O `sendFile` atende `Range`: o MP4 toca sem baixar inteiro.
 - O nome de filial/representante nas respostas é só exibição: se o Protheus não
   responder, a listagem sai sem ele. A validação de gravação falha.
 

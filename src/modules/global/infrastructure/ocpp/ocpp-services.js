@@ -35,6 +35,7 @@ const occurrenceUseCases = new OcppOccurrenceUseCases({
 const policeReportUseCases = new OcppPoliceReportUseCases({
     reports: new MysqlOcppPoliceReportRepository(),
     occurrences: occurrenceUseCases,
+    natures: natureUseCases,
     lookup: lookupUseCases,
     attachments,
 });

@@ -62,7 +62,7 @@ class OcppNatureUseCases {
     }
 
     /**
-     * Para ocorrência nova (ou troca de natureza): precisa existir e estar ativa.
+     * Para ocorrência ou B.O. novo (ou troca de natureza): precisa existir e estar ativa.
      * @throws {AppError} 400 inexistente ou inativa
      */
     async assertUsable(id) {
@@ -71,7 +71,7 @@ class OcppNatureUseCases {
             throw new AppError('Natureza não encontrada.', 400, { code: OcppErrorCode.NatureNotFound });
         }
         if (!nature.active) {
-            throw new AppError('Natureza desativada não pode ser usada em ocorrência.', 400, {
+            throw new AppError('Natureza desativada não pode ser usada em novos registros.', 400, {
                 code: OcppErrorCode.NatureInactive,
             });
         }

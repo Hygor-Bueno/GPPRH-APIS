@@ -19,10 +19,10 @@
  */
 
 const { AppError } = require('../../../../../errors/app.error');
-const { OcppErrorCode } = require('../../../domain/ocpp/ocpp.enums');
+const { OcppErrorCode, UPDATE_MEDIA_KINDS } = require('../../../domain/ocpp/ocpp.enums');
 const {
     pastDateTime, toDbDateTime, protheusCode, optionalText, toFlag, pagination,
-    assertOccurrenceOpen, assertUpdateEditable, planStatusChange, planCriminalProceedingsChange,
+    assertOccurrenceOpen, assertUpdateEditable, planStatusChange, planCriminalProceedingsChange, parseIdList, planMediaChange, parseUpdateType,
 } = require('../../../domain/ocpp/ocpp.rules');
 
 class OcppOccurrenceUseCases {
@@ -141,7 +141,7 @@ class OcppOccurrenceUseCases {
         return this.get(current.id);
     }
 
-    /** Marca (1) ou desmarca (0) que a ocorrência virou processo. Só com a ocorrência em andamento. */
+    /** Marca (1) ou desmarca (0) que a ocorrência gerou processo. Só com a ocorrência em andamento. */
     async setCriminalProceedings(id, value, actor) {
         const current = await this._find(id);
         assertOccurrenceOpen(current);
@@ -166,65 +166,76 @@ class OcppOccurrenceUseCases {
     }
 
     /**
-     * Lança uma atualização. Precisa de descrição ou anexo (PDF ou imagem).
-     * Tudo que pode recusar é validado ANTES de gravar o arquivo.
-     * @throws {AppError} 409 ocorrência finalizada · 400 vazia / data no futuro / tipo de arquivo
+     * Lança uma linha no histórico — `update_type` 0 = atualização, 1 = ação
+     * (obrigatório) — com até `MAX_UPDATE_MEDIA` mídias (PDF, imagem ou MP4).
+     * Precisa de descrição ou ao menos uma mídia. Tudo que pode recusar —
+     * inclusive o tipo de CADA arquivo — é conferido antes de gravar o primeiro.
+     * @param {object[]} files - `req.files` do multer.
+     * @throws {AppError} 409 ocorrência finalizada · 400 vazia / data no futuro / tipo / acima do limite
      */
-    async createUpdate(occurrenceId, input, file, actor) {
+    async createUpdate(occurrenceId, input, files, actor) {
         const occurrence = await this._find(occurrenceId);
         assertOccurrenceOpen(occurrence);
+        const updateType = parseUpdateType(input.update_type, true);
         const actionDate = pastDateTime(input.action_date, 'action_date', this.now());
         const description = optionalText(input.description);
-        if (!description && !file) {
+        const incoming = files ?? [];
+        if (!description && incoming.length === 0) {
             throw new AppError('Informe a descrição ou anexe um arquivo.', 400, { code: OcppErrorCode.UpdateEmpty });
         }
+        planMediaChange([], [], incoming.length);
 
-        const stored = file ? await this.attachments.save(file, actor.id, ['pdf', 'image']) : null;
-        const id = await this.occurrences.insertUpdate({
-            occurrence_id_fk: occurrence.id,
-            action_date: actionDate,
-            description,
-            file_id_fk: stored?.fileId ?? null,
-        }, actor.id);
+        const fileIds = await this._saveMedia(incoming, actor);
+        const id = await this.occurrences.insertUpdate({ occurrence_id_fk: occurrence.id, update_type: updateType, action_date: actionDate, description }, fileIds, actor.id);
         return this.occurrences.findUpdate(occurrence.id, id);
     }
 
     /**
-     * Corrige `action_date` e `description`. `file` substitui o anexo;
-     * `remove_file = 1` tira o anexo. O arquivo antigo fica em `_files` (pode
-     * estar em uso por outro registro — o `FileService` deduplica por hash).
+     * Corrige `update_type`, `action_date` e `description`, acrescenta mídias (`files`) e tira
+     * as de `remove_media_ids`. Tirar apaga só o vínculo: o arquivo fica em
+     * `_files` (pode estar em uso por outro registro — o `FileService` deduplica).
      */
-    async updateUpdate(occurrenceId, updateId, input, file, actor) {
+    async updateUpdate(occurrenceId, updateId, input, files, actor) {
         const occurrence = await this._find(occurrenceId);
         assertOccurrenceOpen(occurrence);
         const current = await this._findUpdate(occurrence.id, updateId);
         assertUpdateEditable(current, this.now());
 
         const changes = {};
+        const updateType = parseUpdateType(input.update_type, false);
+        if (updateType !== undefined) changes.update_type = updateType;
         if (input.action_date !== undefined) changes.action_date = pastDateTime(input.action_date, 'action_date', this.now());
         if (input.description !== undefined) changes.description = optionalText(input.description);
-        const removeFile = toFlag(input.remove_file) === 1 && !file;
+        const incoming = files ?? [];
+        const removeMediaIds = parseIdList(input.remove_media_ids);
+        const mediaAfter = planMediaChange(current.media, removeMediaIds, incoming.length);
 
         const nextDescription = 'description' in changes ? changes.description : current.description;
-        const nextHasFile = file ? true : removeFile ? false : Boolean(current.file_id_fk);
-        if (!nextDescription && !nextHasFile) {
+        if (!nextDescription && mediaAfter === 0) {
             throw new AppError('A atualização precisa manter a descrição ou um anexo.', 400, { code: OcppErrorCode.UpdateEmpty });
         }
 
-        if (file) changes.file_id_fk = (await this.attachments.save(file, actor.id, ['pdf', 'image'])).fileId;
-        else if (removeFile) changes.file_id_fk = null;
-
-        if (Object.keys(changes).length) await this.occurrences.updateUpdate(current.id, changes, actor.id);
+        const addFileIds = await this._saveMedia(incoming, actor);
+        await this.occurrences.updateUpdate(current.id, changes, { addFileIds, removeMediaIds }, actor.id);
         return this.occurrences.findUpdate(occurrence.id, current.id);
     }
 
-    /** Anexo da atualização — só se a atualização for da ocorrência da URL. */
-    async updateFile(occurrenceId, updateId) {
+    /** Arquivo de uma mídia — só se a mídia for da ação e a ação, da ocorrência da URL. */
+    async updateMediaFile(occurrenceId, updateId, mediaId) {
         const update = await this._findUpdate(Number(occurrenceId), updateId);
-        if (!update.file_id_fk) {
-            throw new AppError('Esta atualização não tem anexo.', 404, { code: OcppErrorCode.FileNotFound });
+        const media = await this.occurrences.findMedia(update.id, Number(mediaId));
+        if (!media) {
+            throw new AppError('Mídia não encontrada nesta atualização.', 404, { code: OcppErrorCode.UpdateMediaNotFound });
         }
-        return this.attachments.resolve(update.file_id_fk);
+        return this.attachments.resolve(media.file_id_fk);
+    }
+
+    /** @private Confere o tipo de todos e só então grava, na ordem recebida. */
+    async _saveMedia(files, actor) {
+        for (const file of files) await this.attachments.check(file, UPDATE_MEDIA_KINDS);
+        const ids = [];
+        for (const file of files) ids.push((await this.attachments.save(file, actor.id, UPDATE_MEDIA_KINDS)).fileId);
+        return ids;
     }
 
     // ─── Apoio ───────────────────────────────────────────────────────────────

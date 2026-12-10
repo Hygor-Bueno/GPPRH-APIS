@@ -9,7 +9,7 @@
  */
 
 const { AppError } = require('../../../../errors/app.error');
-const { OcppErrorCode, OccurrenceStatus, DEFAULT_LIMIT, MAX_LIMIT, UPDATE_EDIT_WINDOW_MINUTES } = require('./ocpp.enums');
+const { OcppErrorCode, OccurrenceStatus, DEFAULT_LIMIT, MAX_LIMIT, UPDATE_EDIT_WINDOW_MINUTES, MAX_UPDATE_MEDIA, UpdateType } = require('./ocpp.enums');
 
 const DATE_TIME_INPUT = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
@@ -134,24 +134,43 @@ function planStatusChange(occurrence, nextStatus, reason) {
 }
 
 /**
- * Decide a troca do indicativo "virou processo" e o texto do histórico.
+ * Decide a troca do indicativo "gerou processo" e o texto do histórico.
  * @returns {?{ value: number, description: string }} `null` = nada a fazer.
  */
 function planCriminalProceedingsChange(occurrence, value) {
     const next = toFlag(value);
     if (Number(occurrence.resulted_in_criminal_proceedings) === next) return null;
-    return { value: next, description: next ? 'Ocorrência marcada como processo.' : 'Ocorrência desmarcada como processo.' };
+    return { value: next, description: next ? 'Ocorrência gerou processo.' : 'Marcação "gerou processo" retirada da ocorrência.' };
+}
+
+/**
+ * Tipo da linha do histórico: 0 = atualização, 1 = ação. Multipart chega texto.
+ * @param {*} value
+ * @param {boolean} required - no lançamento é obrigatório; na correção, `undefined` = não mexe.
+ * @returns {number|undefined}
+ * @throws {AppError} 400 ausente ou fora de 0/1
+ */
+function parseUpdateType(value, required) {
+    if ((value === undefined || value === '') && !required) return undefined;
+    const type = Number(value);
+    if (!Object.values(UpdateType).includes(type) || value === null || value === '') {
+        throw new AppError('Informe se o registro é uma ação ou uma atualização.', 400, { code: OcppErrorCode.UpdateTypeInvalid, field: 'update_type' });
+    }
+    return type;
 }
 
 /**
  * Tipo do anexo pelos primeiros bytes (o nome e o Content-Type vêm do cliente).
  * O `FileService` revalida tudo depois; isto só decide o que cada rota aceita
  * ANTES de gravar, para não deixar arquivo recusado em `_files`.
+ * Vídeo só MP4: caixa `ftyp` com marca de MP4 — HEIC e MOV também têm
+ * `ftyp`, mas com outra marca, e ficam de fora.
  * @param {Buffer} head - ao menos 12 bytes iniciais.
- * @returns {'pdf'|'image'|null}
+ * @returns {'pdf'|'image'|'video'|null}
  */
 function sniffAttachment(head) {
     if (!head || head.length < 4) return null;
+    if (isMp4(head)) return 'video';
     if (head.slice(0, 5).toString('latin1') === '%PDF-') return 'pdf';
     if (head[0] === 0xFF && head[1] === 0xD8 && head[2] === 0xFF) return 'image';
     if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4E && head[3] === 0x47) return 'image';
@@ -159,6 +178,43 @@ function sniffAttachment(head) {
         return 'image';
     }
     return null;
+}
+
+const MP4_BRANDS = new Set(['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'M4V ', 'dash', 'MSNV']);
+
+function isMp4(head) {
+    return head.length >= 12 && head.slice(4, 8).toString('latin1') === 'ftyp' && MP4_BRANDS.has(head.slice(8, 12).toString('latin1'));
+}
+
+/**
+ * Ids de mídia a remover — do multipart vêm como campo repetido (array) ou
+ * texto separado por vírgula. Não-número é ignorado.
+ * @returns {number[]}
+ */
+function parseIdList(value) {
+    const parts = Array.isArray(value) ? value : String(value ?? '').split(',');
+    return [...new Set(parts.map((v) => Number(String(v).trim())).filter((n) => Number.isInteger(n) && n > 0))];
+}
+
+/**
+ * Confere a troca de mídias de uma ação: o que se remove precisa ser dela e o
+ * total final não passa de `MAX_UPDATE_MEDIA`.
+ * @param {{id: number}[]} current - mídias atuais da ação.
+ * @param {number[]} removeIds
+ * @param {number} addCount - arquivos novos.
+ * @returns {number} quantas mídias a ação terá depois.
+ * @throws {AppError} 404 mídia de outra ação · 400 acima do limite
+ */
+function planMediaChange(current, removeIds, addCount) {
+    const own = new Set(current.map((m) => m.id));
+    if (removeIds.some((id) => !own.has(id))) {
+        throw new AppError('Mídia não encontrada nesta atualização.', 404, { code: OcppErrorCode.UpdateMediaNotFound });
+    }
+    const total = current.length - removeIds.length + addCount;
+    if (total > MAX_UPDATE_MEDIA) {
+        throw new AppError(`Cada atualização aceita até ${MAX_UPDATE_MEDIA} arquivos.`, 400, { code: OcppErrorCode.UpdateMediaLimit });
+    }
+    return total;
 }
 
 module.exports = {
@@ -174,4 +230,7 @@ module.exports = {
     planStatusChange,
     planCriminalProceedingsChange,
     sniffAttachment,
+    parseIdList,
+    planMediaChange,
+    parseUpdateType,
 };

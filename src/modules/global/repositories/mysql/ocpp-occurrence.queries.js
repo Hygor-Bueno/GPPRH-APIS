@@ -107,15 +107,13 @@ const SQL_SET_CRIMINAL_PROCEEDINGS = `
 // ─── Atualizações ────────────────────────────────────────────────────────────
 
 const UPDATE_COLUMNS = `
-    u.id, u.occurrence_id_fk, ${localDateTime('u.action_date')}, u.description,
-    u.file_id_fk, f.file_name, f.file_type,
+    u.id, u.occurrence_id_fk, u.update_type, ${localDateTime('u.action_date')}, u.description,
     u.created_by, cu.name AS created_by_name, u.updated_by, uu.name AS updated_by_name,
     ${localDateTime('u.created_at')}, ${localDateTime('u.updated_at')}
 `;
 
 const UPDATE_FROM = `
     FROM ocpp_occurrence_updates u
-    LEFT JOIN _files f ON f.id = u.file_id_fk
     LEFT JOIN _user cu ON cu.id = u.created_by
     LEFT JOIN _user uu ON uu.id = u.updated_by
 `;
@@ -133,14 +131,51 @@ const SQL_GET_UPDATE = `
     ${UPDATE_FROM}
      WHERE u.id = ? AND u.occurrence_id_fk = ?`;
 
+/** `update_type`: 0 = atualização, 1 = ação (`UpdateType`). */
 const SQL_INSERT_UPDATE = `
-    INSERT INTO ocpp_occurrence_updates (occurrence_id_fk, action_date, description, file_id_fk, created_by)
+    INSERT INTO ocpp_occurrence_updates (occurrence_id_fk, update_type, action_date, description, created_by)
     VALUES (?, ?, ?, ?, ?)`;
 
 const SQL_UPDATE_UPDATE = `
     UPDATE ocpp_occurrence_updates
        SET ?
      WHERE id = ?`;
+
+// ─── Mídias das atualizações ─────────────────────────────────────────────────
+
+const MEDIA_COLUMNS = `
+    m.id, m.update_id_fk, m.file_id_fk, m.sort_order, f.file_name, f.file_type, f.file_size
+`;
+
+/** Mídias de várias ações de uma vez (`IN (?)` com array), na ordem de envio. */
+const SQL_LIST_MEDIA = `
+    SELECT ${MEDIA_COLUMNS}
+      FROM ocpp_occurrence_update_media m
+      JOIN _files f ON f.id = m.file_id_fk
+     WHERE m.update_id_fk IN (?)
+     ORDER BY m.update_id_fk, m.sort_order, m.id`;
+
+/** A mídia precisa ser DESTA ação — o id da URL não basta. */
+const SQL_GET_MEDIA = `
+    SELECT ${MEDIA_COLUMNS}
+      FROM ocpp_occurrence_update_media m
+      JOIN _files f ON f.id = m.file_id_fk
+     WHERE m.id = ? AND m.update_id_fk = ?`;
+
+/** Lote: `VALUES ?` com `[[update_id_fk, file_id_fk, sort_order, created_by], ...]`. O mesmo arquivo duas vezes vira um só. */
+const SQL_INSERT_MEDIA = `
+    INSERT IGNORE INTO ocpp_occurrence_update_media (update_id_fk, file_id_fk, sort_order, created_by)
+    VALUES ?`;
+
+const SQL_DELETE_MEDIA = `
+    DELETE FROM ocpp_occurrence_update_media
+     WHERE update_id_fk = ? AND id IN (?)`;
+
+/** Próxima posição: as novas entram depois das que ficaram. */
+const SQL_NEXT_MEDIA_ORDER = `
+    SELECT COALESCE(MAX(sort_order) + 1, 0) AS total
+      FROM ocpp_occurrence_update_media
+     WHERE update_id_fk = ?`;
 
 module.exports = {
     sqlListOccurrences,
@@ -154,4 +189,9 @@ module.exports = {
     SQL_GET_UPDATE,
     SQL_INSERT_UPDATE,
     SQL_UPDATE_UPDATE,
+    SQL_LIST_MEDIA,
+    SQL_GET_MEDIA,
+    SQL_INSERT_MEDIA,
+    SQL_DELETE_MEDIA,
+    SQL_NEXT_MEDIA_ORDER,
 };

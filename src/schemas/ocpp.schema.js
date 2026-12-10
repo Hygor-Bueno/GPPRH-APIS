@@ -66,7 +66,7 @@ const createOccurrenceSchema = {
     occurred_at: { type: 'string', required: true, pattern: DATE_TIME_PATTERN },
     branch_code: { type: 'string', required: true, pattern: PROTHEUS_CODE_PATTERN },
     nature_id:   { type: 'number', required: true, min: 1 },
-    title:       { type: 'string', required: true, minLength: 3, maxLength: 100 },
+    title:       { type: 'string', required: true, minLength: 3, maxLength: 250 },
     description: { type: 'string', required: false, maxLength: 20000 },
 };
 
@@ -74,7 +74,7 @@ const updateOccurrenceSchema = {
     occurred_at: { type: 'string', required: false, pattern: DATE_TIME_PATTERN },
     branch_code: { type: 'string', required: false, pattern: PROTHEUS_CODE_PATTERN },
     nature_id:   { type: 'number', required: false, min: 1 },
-    title:       { type: 'string', required: false, minLength: 3, maxLength: 100 },
+    title:       { type: 'string', required: false, minLength: 3, maxLength: 250 },
     description: { type: 'string', required: false, maxLength: 20000 },
 };
 
@@ -90,14 +90,16 @@ const criminalProceedingsSchema = {
 // ─── Atualizações da ocorrência (multipart; anexo no campo `file`) ───────────
 
 const createOccurrenceUpdateSchema = {
+    update_type: { ...FLAG, required: true }, // 0 = atualização, 1 = ação
     action_date: { type: 'string', required: true, pattern: DATE_TIME_PATTERN },
     description: { type: 'string', required: false, maxLength: 20000 },
 };
 
 const updateOccurrenceUpdateSchema = {
+    update_type: { ...FLAG, required: false },
     action_date: { type: 'string', required: false, pattern: DATE_TIME_PATTERN },
     description: { type: 'string', required: false, maxLength: 20000 },
-    remove_file: { ...FLAG, required: false },
+    // `remove_media_ids` (repetido ou "1,2") é normalizado no caso de uso.
 };
 
 // ─── Boletins de ocorrência (multipart; PDF no campo `file`) ─────────────────
@@ -112,10 +114,12 @@ const listPoliceReportQuerySchema = {
     date_start:    { type: 'string', required: false, pattern: DATE_PATTERN },
     date_end:      { type: 'string', required: false, pattern: DATE_PATTERN },
     occurrence_id: { type: 'number', required: false, min: 1 },
+    nature_id:     { type: 'number', required: false, min: 1 },
     linked:        { ...FLAG, required: false },
 };
 
 const createPoliceReportSchema = {
+    nature_id:     { type: 'number', required: true, min: 1 },
     report_number: { type: 'string', required: true, minLength: 1, maxLength: 50 },
     report_date:   { type: 'string', required: true, pattern: DATE_TIME_PATTERN },
     branch_code:   { type: 'string', required: true, pattern: PROTHEUS_CODE_PATTERN },
@@ -125,6 +129,7 @@ const createPoliceReportSchema = {
 };
 
 const updatePoliceReportSchema = {
+    nature_id:     { type: 'number', required: false, min: 1 },
     report_number: { type: 'string', required: false, minLength: 1, maxLength: 50 },
     report_date:   { type: 'string', required: false, pattern: DATE_TIME_PATTERN },
     branch_code:   { type: 'string', required: false, pattern: PROTHEUS_CODE_PATTERN },

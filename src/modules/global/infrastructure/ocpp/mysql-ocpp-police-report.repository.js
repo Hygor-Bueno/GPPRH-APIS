@@ -18,6 +18,8 @@ function shape(row) {
         occurrence_title: row.occurrence_title ?? null,
         occurrence_status: row.occurrence_status === null || row.occurrence_status === undefined
             ? null : Number(row.occurrence_status),
+        nature_id_fk: toId(row.nature_id_fk),
+        nature_title: row.nature_title ?? null,
         report_number: row.report_number,
         report_date: row.report_date,
         branch_code: row.branch_code,
@@ -37,7 +39,7 @@ function shape(row) {
 
 /** Lista fechada: nada do corpo vira coluna. */
 const UPDATABLE = [
-    'report_number', 'report_date', 'branch_code', 'representative_branch_code',
+    'nature_id_fk', 'report_number', 'report_date', 'branch_code', 'representative_branch_code',
     'representative_mat', 'file_id_fk', 'occurrence_id_fk',
 ];
 
@@ -68,7 +70,7 @@ class MysqlOcppPoliceReportRepository extends OcppPoliceReportRepositoryPort {
 
     async insert(r, createdBy) {
         const result = await execute(Q.SQL_INSERT_REPORT, [
-            r.occurrence_id_fk, r.report_number, r.report_date, r.branch_code,
+            r.occurrence_id_fk, r.nature_id_fk, r.report_number, r.report_date, r.branch_code,
             r.representative_branch_code, r.representative_mat, r.file_id_fk, createdBy,
         ]);
         return Number(result.insertId);
