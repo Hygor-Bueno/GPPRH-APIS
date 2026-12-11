@@ -16,7 +16,8 @@ function errorHandler(err, req, res, next) {
       status: err.statusCode,
       code: err.code,
       message: err.message,
-      cause: err.details?.message ?? err.details?.originalError?.message ?? null,
+      // Repositórios guardam a mensagem do banco como texto em `details`.
+      cause: typeof err.details === 'string' ? err.details : err.details?.message ?? err.details?.originalError?.message ?? null,
     });
   }
 

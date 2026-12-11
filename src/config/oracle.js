@@ -11,6 +11,15 @@
  *   ORACLE_CLIENT_PATH    - (opcional) caminho para o Oracle Instant Client
  *                           Ex: "C:\\oracle\\instantclient_21_3"
  *                           Se omitido, assume que o client está no PATH.
+ *   ORACLE_CALL_TIMEOUT_MS - (opcional) tempo máximo de uma consulta do pool
+ *                           compartilhado. Padrão 45000.
+ *
+ * Por que existe o tempo máximo: o pool compartilhado tem só 5 conexões e
+ * atende BPPP, EPP, refeitório, MGPP e MIEPP. Sem limite, uma consulta presa no
+ * Consinco segura a conexão indefinidamente; com 5 presas, toda tela que lê o
+ * Oracle espera os 60s do `queueTimeout` e cai com NJS-040 (11/12/2026,
+ * 09:06–09:13). Com o limite, a consulta lenta é interrompida, a conexão é
+ * descartada e o pool volta a atender.
  *
  * @module config/oracle
  */
@@ -23,6 +32,10 @@ try {
     oracledb = null;
 }
 require('dotenv').config();
+const { AppError } = require('../errors/app.error');
+
+/** Tempo máximo padrão de uma consulta do pool compartilhado (ms). */
+const DEFAULT_CALL_TIMEOUT_MS = 45000;
 
 // Retornar linhas como objetos ({ col: val }) em vez de arrays
 if (oracledb) oracledb.outFormat = oracledb.OUT_FORMAT_OBJECT;
@@ -76,24 +89,89 @@ function getOraclePool() {
     return _poolPromise;
 }
 
+/** @private */
+function _positiveInt(value, fallback) {
+    const n = parseInt(value, 10);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * Tempo máximo (`callTimeout`) estourado. O node-oracledb 6 embrulha o
+ * DPI-1067/ORA-03156 em `NJS-123` com `errorNum` 0 — conferir só o código do
+ * driver antigo deixava o erro sair como 500 genérico (visto em 08/12/2026).
+ * @param {any} err
+ * @returns {boolean}
+ */
+function isOracleCallTimeout(err) {
+    if (!err) return false;
+    if (err.code === 'NJS-123' || err.code === 'DPI-1067' || err.errorNum === 3156) return true;
+    return /NJS-123|DPI-1067|ORA-03156/.test(String(err.message || ''));
+}
+
+/**
+ * Pool sem conexão livre dentro do `queueTimeout` (NJS-040).
+ * @param {any} err
+ * @returns {boolean}
+ */
+function isOraclePoolBusy(err) {
+    if (!err) return false;
+    return err.code === 'NJS-040' || /NJS-040/.test(String(err.message || ''));
+}
+
 /**
  * Executa uma query Oracle e retorna todas as linhas como objetos.
  *
+ * Toda consulta tem tempo máximo (`ORACLE_CALL_TIMEOUT_MS`, padrão 45s). Ao
+ * estourar, a conexão é DESCARTADA do pool (a sessão pode ter ficado num
+ * estado em que a próxima chamada falha) e sai 504 `ORACLE_QUERY_TIMEOUT`.
+ * Pool sem conexão livre sai 503 `ORACLE_BUSY` em vez de 500 genérico.
+ *
  * @param {string} sql   - SQL com bind variables nomeados (:name)
  * @param {object} binds - Valores dos bind variables
+ * @param {{timeoutMs?: number}} [options] - `timeoutMs` troca o tempo máximo só desta consulta
  * @returns {Promise<object[]>}
+ * @throws {AppError} 503 `ORACLE_BUSY` ou 504 `ORACLE_QUERY_TIMEOUT`
  */
-async function oracleQuery(sql, binds = {}) {
+async function oracleQuery(sql, binds = {}, { timeoutMs } = {}) {
     const pool = await getOraclePool();
-    const conn = await pool.getConnection();
+    let conn;
     try {
+        conn = await pool.getConnection();
+    } catch (err) {
+        if (isOraclePoolBusy(err)) {
+            throw new AppError(
+                'O Consinco está ocupado no momento. Tente novamente em alguns instantes.',
+                503,
+                { code: 'ORACLE_BUSY', details: { message: err.message } },
+            );
+        }
+        throw err;
+    }
+
+    let drop = false;
+    try {
+        conn.callTimeout = _positiveInt(timeoutMs, 0)
+            || _positiveInt(process.env.ORACLE_CALL_TIMEOUT_MS, DEFAULT_CALL_TIMEOUT_MS);
         const result = await conn.execute(sql, binds, {
             outFormat:      oracledb.OUT_FORMAT_OBJECT,
             fetchArraySize: 200
         });
         return result.rows || [];
+    } catch (err) {
+        if (isOracleCallTimeout(err)) {
+            drop = true;
+            throw new AppError(
+                'A consulta ao Consinco passou do tempo máximo. Tente novamente ou restrinja os filtros.',
+                504,
+                { code: 'ORACLE_QUERY_TIMEOUT', details: { message: err.message } },
+            );
+        }
+        throw err;
     } finally {
-        await conn.close();
+        // Falha ao devolver a conexão não pode esconder o resultado nem o erro
+        // da consulta; fica só no log.
+        await (drop ? conn.close({ drop: true }) : conn.close())
+            .catch(err => console.error('[oracle] falha ao devolver a conexão ao pool:', err.message));
     }
 }
 
@@ -155,4 +233,7 @@ function createOraclePool({ poolMin = 0, poolMax = 2, queueTimeout = 60000 } = {
     });
 }
 
-module.exports = { getOraclePool, oracleQuery, buildIntList, createOraclePool };
+module.exports = {
+    getOraclePool, oracleQuery, buildIntList, createOraclePool,
+    isOracleCallTimeout, isOraclePoolBusy, DEFAULT_CALL_TIMEOUT_MS,
+};

@@ -24,7 +24,7 @@
  * @module modules/global/repositories/oracle/acpp.oracle.connection
  */
 
-const { createOraclePool } = require('../../../../config/oracle');
+const { createOraclePool, isOracleCallTimeout } = require('../../../../config/oracle');
 const { AppError } = require('../../../../errors/app.error');
 
 const HOST_SQL = `SELECT LOWER(SYS_CONTEXT('USERENV', 'SERVER_HOST')) AS HOST FROM DUAL`;
@@ -149,17 +149,8 @@ async function acppQuery(sql, binds = {}, { timeoutMs, signal } = {}) {
     }
 }
 
-/**
- * Tempo máximo (`callTimeout`) estourado. O node-oracledb 6 embrulha o
- * DPI-1067/ORA-03156 em `NJS-123` com `errorNum` 0 — conferir só o código do
- * driver antigo deixava o erro sair como 500 genérico (visto em 08/12/2026).
- * @param {any} err
- */
-function isCallTimeout(err) {
-    if (!err) return false;
-    if (err.code === 'NJS-123' || err.code === 'DPI-1067' || err.errorNum === 3156) return true;
-    return /NJS-123|DPI-1067|ORA-03156/.test(String(err.message || ''));
-}
+/** Tempo máximo estourado — a mesma regra do pool compartilhado (`config/oracle`). */
+const isCallTimeout = isOracleCallTimeout;
 
 /**
  * Servidor em que o pool do ACPP está conectado (diagnóstico / smoke test).
