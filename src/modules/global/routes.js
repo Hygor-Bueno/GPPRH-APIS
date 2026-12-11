@@ -71,7 +71,7 @@ const mieppRoutes = require('./miepp.routes');
 const cpppRoutes = require('./cppp.routes');
 const reppRoutes = require('./repp.routes');
 const acppRoutes = require('./acpp.routes');
-const ocppOccurrenceMigrationRoutes = require('./ocpp-migration.routes'); // TEMPORÁRIO — migração das planilhas
+const ocppMigrationRoutes = require('./ocpp-migration.routes'); // TEMPORÁRIO — migração das planilhas e dos B.O.s
 const ocppNatureController = require('./controllers/ocpp-nature.controller');
 const ocppOccurrenceController = require('./controllers/ocpp-occurrence.controller');
 const ocppPoliceReportController = require('./controllers/ocpp-police-report.controller');
@@ -3480,11 +3480,11 @@ router.use('/spaces', reppRoutes);
 router.use('/acpp', acppRoutes);
 
 /**
- * OCPP — migração TEMPORÁRIA das planilhas de ocorrências (só `SYSTEM_OWNER`).
- * Roteador próprio para sair com uma linha quando terminar
- * (`docs/ocpp-migracao-ocorrencias.md`).
+ * OCPP — migração TEMPORÁRIA das planilhas de ocorrências e dos B.O.s do
+ * legado (só `SYSTEM_OWNER`). Roteador próprio para sair com uma linha quando
+ * terminar (`docs/ocpp-migracao-ocorrencias.md`).
  */
-router.use('/ocpp/migration/occurrences', ocppOccurrenceMigrationRoutes);
+router.use('/ocpp/migration', ocppMigrationRoutes);
 
 // ─── OCPP — Ocorrências e boletins de ocorrência ─────────────────────────────
 // Tabelas `ocpp_*` no MySQL `global`. Filial e colaborador são referência ao

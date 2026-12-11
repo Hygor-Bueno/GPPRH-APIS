@@ -20,7 +20,8 @@ const SQL_LIST_BRANCHES = `
     SELECT LTRIM(RTRIM(M0_CODFIL)) AS code,
            LTRIM(RTRIM(M0_FILIAL)) AS description,
            LTRIM(RTRIM(M0_CODIGO)) AS company_code,
-           LTRIM(RTRIM(M0_NOME))   AS company_name
+           LTRIM(RTRIM(M0_NOME))   AS company_name,
+           LTRIM(RTRIM(M0_CGC))    AS cnpj
       FROM TMPPRD12.dbo.SYS_COMPANY
      WHERE D_E_L_E_T_ <> '*'
      ORDER BY M0_CODFIL`;

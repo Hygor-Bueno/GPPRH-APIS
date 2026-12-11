@@ -1,6 +1,6 @@
 /**
- * @fileoverview Schemas da migração TEMPORÁRIA das planilhas de ocorrências
- * (`/ocpp/migration/occurrences`). Sai junto com a migração.
+ * @fileoverview Schemas das migrações TEMPORÁRIAS do OCPP (`/ocpp/migration`):
+ * planilhas de ocorrências e B.O.s do legado. Sai junto com a migração.
  *
  * @module schemas/ocpp-migration.schema
  */
@@ -35,4 +35,26 @@ const deleteMapSchema = {
     source_key: { type: 'string', required: true, maxLength: 255 },
 };
 
-module.exports = { listSchema, patchSchema, setMapSchema, deleteMapSchema };
+// ─── B.O.s do legado ─────────────────────────────────────────────────────────
+
+const REPORT_KIND = { type: 'string', required: true, enum: ['victim', 'nature', 'nature_keyword'] };
+
+const reportPatchSchema = {
+    number:      { type: 'string', required: false, maxLength: 50 },
+    date:        { type: 'string', required: false, pattern: /^\d{4}-\d{2}-\d{2}$/ },
+    branch_code: { type: 'string', required: false, maxLength: 10 },
+    nature_id:   { type: 'number', required: false, min: 1 },
+};
+
+const representativeSchema = {
+    branch_code:  { type: 'string', required: true, maxLength: 10 },
+    registration: { type: 'string', required: true, maxLength: 10 },
+};
+
+const setReportMapSchema = { ...setMapSchema, kind: REPORT_KIND, source_key: { type: 'string', required: true, maxLength: 255 } };
+const deleteReportMapSchema = { ...deleteMapSchema, kind: REPORT_KIND };
+
+module.exports = {
+    listSchema, patchSchema, setMapSchema, deleteMapSchema,
+    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema,
+};

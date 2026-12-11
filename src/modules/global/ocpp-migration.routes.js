@@ -1,10 +1,12 @@
 /**
- * @fileoverview Rotas da migração TEMPORÁRIA das planilhas de ocorrências para
- * o OCPP. Roteador próprio só para sair de uma vez (uma linha no `routes.js`)
- * quando a migração terminar — roteiro em `docs/ocpp-migracao-ocorrencias.md`.
+ * @fileoverview Rotas das migrações TEMPORÁRIAS do OCPP: planilhas de
+ * ocorrências (`/occurrences`) e B.O.s do legado `GIPP.gbo` (`/police-reports`).
+ * Roteador próprio só para sair de uma vez (uma linha no `routes.js`) quando
+ * a migração terminar — roteiro em `docs/ocpp-migracao-ocorrencias.md`.
  *
- * Acesso: só `SYSTEM_OWNER`. Prefixo: `/api/v1/global/ocpp/migration/occurrences`.
- * As planilhas são lidas em memória (não ficam gravadas).
+ * Acesso: só `SYSTEM_OWNER`. Prefixo: `/api/v1/global/ocpp/migration`.
+ * Planilhas são lidas em memória (não ficam gravadas); os PDFs dos B.O.s vão
+ * para o armazenamento de sempre (`FileService`, módulo OCPP).
  *
  * @module modules/global/ocpp-migration.routes
  */
@@ -15,8 +17,10 @@ const authMiddleware = require('../../middlewares/auth.middleware');
 const { canAny } = require('../../middlewares/permission.middleware');
 const { asyncHandler } = require('../../middlewares/async-handler.middleware');
 const { validate } = require('../../middlewares/validate.middleware');
+const { upload: fileUpload } = require('../../utils/file/file.service');
 const schema = require('../../schemas/ocpp-migration.schema');
-const controller = require('./controllers/ocpp-migration/ocpp-occurrence-migration.controller');
+const occurrences = require('./controllers/ocpp-migration/ocpp-occurrence-migration.controller');
+const reports = require('./controllers/ocpp-migration/ocpp-police-report-migration.controller');
 
 const router = express.Router();
 
@@ -25,21 +29,47 @@ const sheets = multer({
     limits: { fileSize: 10 * 1024 * 1024, files: 20 },
 });
 
+/** PDFs por requisição — a tela manda em lotes deste tamanho. */
+const MAX_PDFS = 20;
+
 router.use(authMiddleware, canAny(['SYSTEM_OWNER']));
 
-router.get('/summary', asyncHandler(controller.summary));
-router.get('/maps', asyncHandler(controller.listMaps));
-router.put('/maps', validate(schema.setMapSchema), asyncHandler(controller.setMap));
-router.delete('/maps', validate(schema.deleteMapSchema, 'query'), asyncHandler(controller.deleteMap));
-router.get('/unmapped/:kind', asyncHandler(controller.unmapped));
-router.post('/import', sheets.array('files', 20), asyncHandler(controller.importFiles));
-router.post('/validate', asyncHandler(controller.validate));
-router.post('/migrate', asyncHandler(controller.migrate));
-router.post('/retry', asyncHandler(controller.retry));
-router.get('/', validate(schema.listSchema, 'query'), asyncHandler(controller.list));
-router.get('/:id', asyncHandler(controller.get));
-router.patch('/:id', validate(schema.patchSchema), asyncHandler(controller.patch));
-router.patch('/:id/ignore', asyncHandler(controller.ignore));
-router.patch('/:id/restore', asyncHandler(controller.restore));
+// ─── Planilhas de ocorrências ────────────────────────────────────────────────
+const occ = express.Router();
+occ.get('/summary', asyncHandler(occurrences.summary));
+occ.get('/maps', asyncHandler(occurrences.listMaps));
+occ.put('/maps', validate(schema.setMapSchema), asyncHandler(occurrences.setMap));
+occ.delete('/maps', validate(schema.deleteMapSchema, 'query'), asyncHandler(occurrences.deleteMap));
+occ.get('/unmapped/:kind', asyncHandler(occurrences.unmapped));
+occ.post('/import', sheets.array('files', 20), asyncHandler(occurrences.importFiles));
+occ.post('/validate', asyncHandler(occurrences.validate));
+occ.post('/migrate', asyncHandler(occurrences.migrate));
+occ.post('/retry', asyncHandler(occurrences.retry));
+occ.get('/', validate(schema.listSchema, 'query'), asyncHandler(occurrences.list));
+occ.get('/:id', asyncHandler(occurrences.get));
+occ.patch('/:id', validate(schema.patchSchema), asyncHandler(occurrences.patch));
+occ.patch('/:id/ignore', asyncHandler(occurrences.ignore));
+occ.patch('/:id/restore', asyncHandler(occurrences.restore));
+router.use('/occurrences', occ);
+
+// ─── B.O.s do legado (GIPP.gbo) ──────────────────────────────────────────────
+const bo = express.Router();
+bo.get('/summary', asyncHandler(reports.summary));
+bo.get('/maps', asyncHandler(reports.listMaps));
+bo.put('/maps', validate(schema.setReportMapSchema), asyncHandler(reports.setMap));
+bo.delete('/maps', validate(schema.deleteReportMapSchema, 'query'), asyncHandler(reports.deleteMap));
+bo.get('/unmapped/:kind', asyncHandler(reports.unmapped));
+bo.post('/load', asyncHandler(reports.loadLegacy));
+bo.post('/files', fileUpload.array('files', MAX_PDFS), asyncHandler(reports.uploadFiles));
+bo.post('/validate', asyncHandler(reports.validate));
+bo.post('/migrate', asyncHandler(reports.migrate));
+bo.post('/retry', asyncHandler(reports.retry));
+bo.get('/', validate(schema.listSchema, 'query'), asyncHandler(reports.list));
+bo.get('/:id', asyncHandler(reports.get));
+bo.patch('/:id', validate(schema.reportPatchSchema), asyncHandler(reports.patch));
+bo.put('/:id/representative', validate(schema.representativeSchema), asyncHandler(reports.setRepresentative));
+bo.patch('/:id/ignore', asyncHandler(reports.ignore));
+bo.patch('/:id/restore', asyncHandler(reports.restore));
+router.use('/police-reports', bo);
 
 module.exports = router;

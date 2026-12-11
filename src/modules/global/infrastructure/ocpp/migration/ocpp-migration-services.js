@@ -1,7 +1,8 @@
 /**
- * @fileoverview Instância do caso de uso da migração TEMPORÁRIA das planilhas
- * de ocorrências. Reaproveita naturezas e o diretório do Protheus (com o cache
- * de filiais) do `ocpp-services`.
+ * @fileoverview Instâncias dos casos de uso das migrações TEMPORÁRIAS do OCPP
+ * (planilhas de ocorrências e B.O.s do legado). Reaproveitam naturezas, o
+ * diretório do Protheus (com o cache de filiais) e o armazenamento de anexos
+ * do `ocpp-services`; o CPF do representante usa a busca por CPF do CPPP.
  *
  * @module modules/global/infrastructure/ocpp/migration/ocpp-migration-services
  */
@@ -9,6 +10,10 @@
 const { OcppOccurrenceMigrationUseCases } = require('../../../application/ocpp/migration/ocpp-occurrence-migration.use-cases');
 const { MysqlOccurrenceMigrationRepository } = require('./mysql-occurrence-migration.repository');
 const { XlsxOccurrenceSheetReader } = require('./xlsx-occurrence-sheet.reader');
+const { OcppPoliceReportMigrationUseCases } = require('../../../application/ocpp/migration/ocpp-police-report-migration.use-cases');
+const { MysqlPoliceReportMigrationRepository } = require('./mysql-police-report-migration.repository');
+const { SqlServerCpppEmployeeDirectory } = require('../../cppp/sqlserver-cppp-employee.directory');
+const { OcppAttachmentStorage } = require('../ocpp-attachment.storage');
 const { natureUseCases, lookupUseCases } = require('../ocpp-services');
 
 const occurrenceMigrationUseCases = new OcppOccurrenceMigrationUseCases({
@@ -18,4 +23,14 @@ const occurrenceMigrationUseCases = new OcppOccurrenceMigrationUseCases({
     lookup: lookupUseCases,
 });
 
-module.exports = { occurrenceMigrationUseCases };
+const cpfDirectory = new SqlServerCpppEmployeeDirectory();
+
+const policeReportMigrationUseCases = new OcppPoliceReportMigrationUseCases({
+    migrations: new MysqlPoliceReportMigrationRepository(),
+    natures: natureUseCases,
+    lookup: lookupUseCases,
+    employees: { findByCpfs: (cpfs) => cpfDirectory.findByIdentifiers(cpfs) },
+    attachments: new OcppAttachmentStorage(),
+});
+
+module.exports = { occurrenceMigrationUseCases, policeReportMigrationUseCases };

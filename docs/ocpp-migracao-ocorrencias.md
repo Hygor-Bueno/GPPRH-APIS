@@ -1,4 +1,4 @@
-# OCPP — Migração temporária das planilhas de ocorrências
+# OCPP — Migrações temporárias: planilhas de ocorrências e B.O.s do legado
 
 Módulo **temporário** para trazer as ocorrências das planilhas (.xlsx) para o
 OCPP. Acesso: só `SYSTEM_OWNER`. Tela: **Ocorrências › Migração de planilhas**.
@@ -61,11 +61,38 @@ Importar planilhas → mapear lojas e naturezas pendentes → conferir revisão
 (datas, títulos, duplicadas) → **migrar lote de teste (5)** → abrir 2 ou 3 em
 Ocorrências → migrar o restante → Reprocessar erros → ignorar o que não entra.
 
+## B.O.s do legado (`GIPP.gbo`)
+
+Tela: **Ocorrências › Migração de B.O.s**. Rotas em `/api/v1/global/ocpp/migration/police-reports`
+(mesmas do bloco acima, mais `POST /load`, `POST /files` e `PUT /:id/representative`).
+
+1. **Carregar do legado** — `INSERT IGNORE ... SELECT` de `GIPP.gbo` (precisa de
+   `SELECT` em `GIPP.gbo` para o usuário do `poolGlobal`). Rodar de novo só traz códigos novos.
+2. **Enviar PDFs** (até 20 por requisição; a tela manda em lotes) — dígitos antes do primeiro hífen do nome =
+   `codigo` (`1-boletim de ocorrência`, `12 - Boletim de Ocorrencia`). Gravados pelo
+   armazenamento do OCPP (`_files`, módulo OCPP), como no cadastro. Reenviar troca o PDF.
+3. **Validar** — por linha:
+
+| Legado | Destino | Regra |
+|---|---|---|
+| `n_boletim` | `report_number` | Texto sem letra/dígito ("." "-") = vazio → `NUMBER_EMPTY` |
+| `iniciado_em` | `report_date` | Inválida/futura → `DATE_INVALID` |
+| `vitima` | `branch_code` | Equivalência (texto inteiro) → CNPJ de UMA filial (`M0_CGC`) → nome de UMA filial contido no texto. Senão `BRANCH_UNMAPPED`/`_AMBIGUOUS` |
+| `natureza` | `nature_id_fk` | Equivalência → título igual → **palavras-chave** (FURTO, ROUBO...; cadastradas na tela). Palavras para naturezas diferentes → `NATURE_AMBIGUOUS` |
+| `representante` | filial + matrícula | CPF válido no texto → Protheus (um só); senão nome completo igual a UM colaborador. Senão `REPRESENTATIVE_UNRESOLVED` (escolher pelo `Employees`) |
+| PDF | `file_id_fk` | Sem PDF → `PDF_MISSING` |
+
+Decisões: sem representante, loja ou PDF a linha **fica em revisão** (nada
+migra incompleto). O B.O. migrado é **avulso** (sem ocorrência).
+
+DDL: `repositories/mysql/ocpp-migration/ocpp-police-report-migration-deploy.sql`
+(depois do das ocorrências — amplia o `kind` de `ocpp_migration_map`).
+
 ## Remoção (quando terminar)
 
 As ocorrências migradas ficam (linhas normais de `ocpp_occurrences`).
 
-Backend — apagar a linha `router.use('/ocpp/migration/occurrences', ...)` e o
+Backend — apagar a linha `router.use('/ocpp/migration', ...)` e o
 `require` em `modules/global/routes.js`, o `lookupUseCases` extra no export
 de `ocpp-services.js` (opcional) e:
 
@@ -74,10 +101,12 @@ de `ocpp-services.js` (opcional) e:
 - `modules/global/application/ocpp/migration/` (pasta)
 - `modules/global/domain/ocpp/migration/` (pasta)
 - `modules/global/infrastructure/ocpp/migration/` (pasta)
-- `modules/global/repositories/mysql/ocpp-migration/` (pasta — rodar antes o ROLLBACK do `.sql`)
+- `modules/global/repositories/mysql/ocpp-migration/` (pasta — rodar antes o ROLLBACK dos dois `.sql`)
 - `schemas/ocpp-migration.schema.js`
 - este documento
 
-Front: a pasta `features/ocpp/migration/`, a entrada `ocpp-occurrence-migration`
-no catálogo (`entities/service/model/catalog.ts`), a linha em `SERVICE_PAGES`
-e a página em `pages/Services/OcppPages.tsx`.
+Front: a pasta `features/ocpp/migration/`, as entradas `ocpp-occurrence-migration`
+e `ocpp-police-report-migration` no catálogo (`entities/service/model/catalog.ts`),
+as linhas em `SERVICE_PAGES` e as páginas em `pages/Services/OcppPages.tsx`.
+
+O `cnpj` acrescentado à lista de filiais (`ocpp-protheus.queries`) pode ficar.
