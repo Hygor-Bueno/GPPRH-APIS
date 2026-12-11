@@ -1,7 +1,10 @@
 const { poolGlobal } = require("../../../../config/mysql");
 const { AppError } = require("../../../../errors/app.error");
 const { MaintenanceProcessRepositoryPorts } = require("../../application/gapp/maintenance-process/ports/maitenance-process.repository-ports");
-const { SQL_VIEW_MAITENANCE, SQL_CREATE_MAITENANCE, SQL_CREATE_MAITENANCE_LOGS, SQL_UPDATE_MAITENANCE, SQL_UPDATE_MAITENANCE_LOGS, SQL_VIEW_MAITENANCE_LOGS_BY_ID } = require("../../repositories/mysql/gapp-maitenance-process.queries");
+const {
+    SQL_CREATE_MAITENANCE, SQL_CREATE_MAITENANCE_LOGS, SQL_UPDATE_MAITENANCE, SQL_UPDATE_MAITENANCE_LOGS, SQL_VIEW_MAITENANCE_LOGS_BY_ID,
+    sqlListMaintenanceProcess, sqlGetMaintenanceProcessById, sqlListActiveHolders,
+} = require("../../repositories/mysql/gapp-maitenance-process.queries");
 
 class MysqlMaintenanceProcessReposiroty extends MaintenanceProcessRepositoryPorts {
     /** @private */
@@ -17,20 +20,22 @@ class MysqlMaintenanceProcessReposiroty extends MaintenanceProcessRepositoryPort
         }
     }
 
-    async listMaintenanceProcess() {
-        const [rows] = await this._query(SQL_VIEW_MAITENANCE)
-        return rows
+    /** Processos com os dados do ativo; `filters` já normalizados pelo use case. */
+    async listMaintenanceProcess(filters = {}) {
+        const { sql, params } = sqlListMaintenanceProcess(filters);
+        const [rows] = await this._query(sql, params);
+        return rows;
     }
 
+    /** O processo pedido (não o primeiro da lista), o histórico e quem está com o ativo; `null` se não existir. */
     async listMaintenanceProcessById(id) {
-        const [rows] = await this._query(SQL_VIEW_MAITENANCE)
-        const logs = await this._query(SQL_VIEW_MAITENANCE_LOGS_BY_ID, id);
-
-        const response = {
-            ...rows[0],
-            ...(logs && { process_logs: logs[0] })
-        }
-        return response
+        const [[process]] = await this._query(sqlGetMaintenanceProcessById(), [id]);
+        if (!process) return null;
+        const [[logs], [holders]] = await Promise.all([
+            this._query(SQL_VIEW_MAITENANCE_LOGS_BY_ID, [id]),
+            this._query(sqlListActiveHolders(), [process.active_id_fk]),
+        ]);
+        return { ...process, process_logs: logs, holders };
     }
 
     async createMaitenanceProcess(payload) {

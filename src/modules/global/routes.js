@@ -2730,7 +2730,10 @@ router.put('/gapp/operator/:id',
 
 /**
  * @route GET /gapp/maintenance-process
- * @description Retorna processos de manutenção.
+ * @description Retorna processos de manutenção com os dados que identificam o ativo
+ * (asset_type, license_plates, imei_1/imei_2, sim_number, identifier_value).
+ * Filtros: license_plates, imei, serial_number (parte do valor), date_start/date_end
+ * (AAAA-MM-DD, sobre a abertura) e status_process (0/1).
  * @access Requer `GAPP_VIEW_MAINTENANCE_PROCESS`
  */
 router.get('/gapp/maintenance-process',
@@ -2741,7 +2744,9 @@ router.get('/gapp/maintenance-process',
 
 /**
  * @route GET /gapp/maintenance-process/:id
- * @description Retorna um processos de manutenção especifico.
+ * @description Retorna um processo de manutenção: dados do ativo (série, local, ciclo de
+ * vida, condição), `process_logs` e `holders` (colaboradores com vínculo ativo no ativo).
+ * 404 se não existir.
  * @access Requer `GAPP_VIEW_MAINTENANCE_PROCESS`
  */
 router.get('/gapp/maintenance-process/:id',

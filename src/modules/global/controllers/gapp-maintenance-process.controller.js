@@ -8,12 +8,13 @@ const useCases = new MaintenanceProcessUseCases({
     userRepository: new MysqlGappUserRepository(),
 })
 
+// Query: ?license_plates&imei&serial_number&date_start&date_end&status_process (todos opcionais)
 async function listMaintenanceProcess(req, res) {
-    const result = await useCases.repository.listMaintenanceProcess();
+    const result = await useCases.listMaintenanceProcess(req.query);
     return respond.ok(res, result);
 }
 async function listMaintenanceProcessById(req, res) {
-    const result = await useCases.repository.listMaintenanceProcessById(Number(req.params.id), req.user);
+    const result = await useCases.listMaintenanceProcessById(req.params.id);
     return respond.ok(res, result);
 }
 
