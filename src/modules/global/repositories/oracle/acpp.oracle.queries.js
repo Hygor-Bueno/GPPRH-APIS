@@ -679,6 +679,10 @@ async function findStockSnapshot(params) {
 }
 
 module.exports = {
+    // fragmentos (usados também pela Análise de Estoque em fila)
+    categoryCte,
+    SUPPLIER_NAME,
+    SUPPLIER_JOINS,
     // builders (puros — cobertos por teste)
     buildProfitabilityQuery,
     buildCategoryTreeQuery,

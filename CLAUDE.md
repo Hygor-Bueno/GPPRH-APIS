@@ -210,10 +210,15 @@ Detalhes: [`docs/repp.md`](docs/repp.md). DDL: `GIPP-SQL/re-reserva-espacos-depl
   (`createOraclePool`, 2 conexões) para não tirar conexão do BPPP, e cada
   consulta confere `SERVER_HOST` = `srvora01` (o `srvora02` tem dados antigos e
   responde sem erro). Ver `repositories/oracle/acpp.oracle.connection.js`.
+- O `oracleQuery` compartilhado (5 conexões: BPPP, EPP, refeitório, MGPP,
+  MIEPP) tem tempo máximo por consulta (`ORACLE_CALL_TIMEOUT_MS`, padrão 45s):
+  estourou → conexão descartada e 504 `ORACLE_QUERY_TIMEOUT`; pool sem conexão
+  livre → 503 `ORACLE_BUSY`. Sem isso, 5 consultas presas derrubaram todas as
+  telas do Consinco em 11/12/2026 (NJS-040). Não tirar o limite.
 - Validar contra o Consinco real com `scripts/acpp-smoke.js` (imagem
   descartável, só leitura) antes de deploy que mexa no módulo.
-- A análise de Lucratividade (Excel + PDF) é **fila**: `POST /acpp/reports`
-  só grava em `acpp_reports`; quem gera é o worker `acpp-report-worker` (app
+- As análises de Lucratividade e de Estoque (Excel + PDF) são **fila**:
+  `POST /acpp/reports` e `POST /acpp/reports/stock` só gravam em `acpp_reports`; quem gera é o worker `acpp-report-worker` (app
   PM2, `instances: 1`). Nunca gerar análise dentro da API (cluster de 2,
   minutos de Oracle + Chromium). Planilha e PDF vão pelo **FileService**
   (`_files`, módulo `ACPP`, restrito na rota `/files/:fileId`); a fila guarda
@@ -221,7 +226,11 @@ Detalhes: [`docs/repp.md`](docs/repp.md). DDL: `GIPP-SQL/re-reserva-espacos-depl
   pasta, e nunca subir um worker de teste contra o banco `global` de produção
   — foi o que deixou a análise #1 sem arquivo em 09/12/2026. Nada é apagado
   automaticamente. DDL: `repositories/mysql/acpp-reports.sql` (+
-  `acpp-reports-file-service.sql` em tabela já existente).
+  `acpp-reports-file-service.sql` e `acpp-reports-stock.sql` em tabela já
+  existente).
+- Análise de Estoque com duas datas: data passada vem do Consinco **DW**
+  (`consincodw.fato_estoque`), só hoje da base produção. Não ler histórico de
+  dias passados da produção (`mrl_prodestoquedia`): é o que pesaria nela.
 
 Detalhes, rotas e decisões: [`docs/acpp.md`](docs/acpp.md).
 

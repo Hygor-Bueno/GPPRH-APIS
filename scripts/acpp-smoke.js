@@ -32,6 +32,7 @@
  * Flags:
  *   --store=1        loja usada nos testes de preço/estoque (padrão 1)
  *   --skip-heavy     pula a lucratividade de todas as lojas (a consulta mais pesada)
+ *   --skip-stock-report  pula a Análise de Estoque em fila (planilha/PDF em memória, sem gravar nada)
  */
 
 'use strict';
@@ -54,6 +55,9 @@ const { localClock } = require(path.join(SRC, 'domain/acpp/period.rules'));
 const { ProfitabilityReportBuilder } = require(path.join(SRC, 'application/acpp/report/profitability-report.builder'));
 const { OracleReportRepository } = require(path.join(SRC, 'infrastructure/acpp/oracle-report.repository'));
 const { EFFECTS, EFFECT_NAMES } = require(path.join(SRC, 'domain/acpp/report/report.constants'));
+const { StockReportBuilder } = require(path.join(SRC, 'application/acpp/report/stock-report.builder'));
+const { renderStockXlsx } = require(path.join(SRC, 'infrastructure/acpp/report/stock-excel'));
+const { buildStockPdfContent } = require(path.join(SRC, 'domain/acpp/report/stock-pdf-content'));
 
 const args = process.argv.slice(2).reduce((acc, a) => {
     const [k, v] = a.replace(/^--/, '').split('=');
@@ -70,7 +74,13 @@ const OBJECTS = [
     'mrl_concorrente', 'mrl_concorrenteempresa', 'mrl_produtoempresa',
     // relatório de Lucratividade (worker)
     'map_prodcodigovencimento', 'mrl_promocao', 'mrl_lecustoverba',
+    // Análise de Estoque (worker): receitas, lotes, outros locais, custo/histórico do dia
+    'mrl_rrprodutofinal', 'mrl_rrcomponente', 'mrl_receitarendto', 'mad_cargarecitem', 'mad_cargareceb',
+    'mrl_prodlocal', 'mrl_local', 'mrl_custodiaemp', 'mrl_prodestoquedia',
 ];
+
+/** Consinco DW (schema CONSINCODW): datas passadas da Análise de Estoque. */
+const DW_OBJECTS = ['fato_estoque', 'fato_compra', 'fato_movtoestq'];
 
 const results = [];
 let failures = 0;
@@ -120,16 +130,17 @@ async function main() {
 
     // 2. Acesso às views/tabelas
     const missing = [];
-    for (const obj of OBJECTS) {
-        console.log(`...   acesso a consinco.${obj}`);
+    const all = [...OBJECTS.map(o => `consinco.${o}`), ...DW_OBJECTS.map(o => `consincodw.${o}`)];
+    for (const obj of all) {
+        console.log(`...   acesso a ${obj}`);
         try {
-            await acppQuery(`SELECT 1 FROM consinco.${obj} WHERE ROWNUM = 1`);
+            await acppQuery(`SELECT 1 FROM ${obj} WHERE ROWNUM = 1`);
         } catch (err) {
             missing.push(`${obj} (${String(err.message).split('\n')[0]})`);
         }
     }
     if (missing.length) line('FALHA', 'Acesso às views do Consinco', `sem acesso a: ${missing.join('; ')}`);
-    else line('OK', 'Acesso às views do Consinco', `${OBJECTS.length} objetos`);
+    else line('OK', 'Acesso às views do Consinco', `${all.length} objetos`);
 
     const catalog = new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() });
     const profit = new AcppProfitabilityUseCases({ oracleRepository: new OracleProfitabilityRepository(), catalog });
@@ -226,6 +237,32 @@ async function main() {
         await timed(`Estoque do comprador ${buyers.buyers[0].code} na loja ${STORE}`, () => stock.getStockSituation({
             stores: String(STORE), buyers: String(buyers.buyers[0].code), limit: 10,
         }), r => r.summary_by_situation.map(s => `${s.label}: ${s.items}`).join(', '));
+    }
+
+    // 8. Análise de Estoque em fila (o que o worker faz, sem gravar arquivo nem fila)
+    if (!args['skip-stock-report'] && buyers?.buyers?.[0]) {
+        const stockReport = new StockReportBuilder({ oracleRepository: new OracleReportRepository(), scopeResolver: report });
+        const scope = { stores: String(STORE), buyers: String(buyers.buyers[0].code) };
+        const run = async (q) => {
+            const ctx = await stockReport.build(await stockReport.resolveRequest({ ...scope, ...q }));
+            const xlsx = await renderStockXlsx(ctx);
+            const pdf = buildStockPdfContent(ctx);
+            return {
+                items: ctx.items.length, value: ctx.totals.value, others: ctx.others.length,
+                withLot: ctx.items.filter(i => i.hasLot).length, comparison: ctx.comparison?.length ?? null,
+                v1: ctx.totals.v1, v2: ctx.totals.v2, xlsxKb: Math.round(xlsx.length / 1024), blocks: pdf.blocks.length, warnings: ctx.warnings,
+            };
+        };
+        const describe = r => `${r.items} itens, R$ ${Math.round(r.value)} a custo, ${r.withLot} com lote, ${r.others} em outros locais`
+            + (r.comparison === null ? '' : `; comparação: ${r.comparison} linhas, R$ ${Math.round(r.v1)} → R$ ${Math.round(r.v2)}`)
+            + `; planilha ${r.xlsxKb} KB, PDF ${r.blocks} blocos` + (r.warnings.length ? `; avisos: ${r.warnings.join(' | ')}` : '');
+        await timed(`Análise de Estoque (só hoje) comprador ${buyers.buyers[0].code} loja ${STORE}`, () => run({ mode: 'today' }), describe);
+        await timed(`Análise de Estoque (DW: ${shift(today, -30)} x ${shift(today, -1)})`,
+            () => run({ mode: 'compare', d1: shift(today, -30), d2: shift(today, -1) }),
+            r => (r.comparison ? '' : '!sem linhas na comparação; ') + describe(r));
+        await timed(`Análise de Estoque (DW x hoje: ${shift(today, -30)} x ${today})`,
+            () => run({ mode: 'compare', d1: shift(today, -30), d2: today }),
+            r => (r.comparison ? '' : '!sem linhas na comparação; ') + describe(r));
     }
 
     console.log(`\n${failures ? `${failures} FALHA(S)` : 'Tudo OK'} — ${results.length} verificações. lojas: ${stores?.stores?.length ?? '?'}`);

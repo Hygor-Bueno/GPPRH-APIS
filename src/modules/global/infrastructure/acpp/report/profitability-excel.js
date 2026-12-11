@@ -716,4 +716,11 @@ async function renderProfitabilityXlsx(ctx, texts) {
     return Buffer.from(await buildProfitabilityWorkbook(ctx, texts).xlsx.writeBuffer());
 }
 
-module.exports = { buildProfitabilityWorkbook, renderProfitabilityXlsx, col };
+module.exports = {
+    buildProfitabilityWorkbook,
+    renderProfitabilityXlsx,
+    col,
+    // estilos e utilitários reaproveitados pela planilha da Análise de Estoque
+    F, FB, FT, FI, SFILL, NEG, RS, RS0, QT, WRAP_TOP,
+    fx, isUpper, capFirst, cmp, colWidth, set, header, style, title, freeze,
+};

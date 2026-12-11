@@ -42,6 +42,10 @@ const { poolGlobal } = require('../config/mysql');
 const { acppReportsConfig } = require('../config/acpp-reports');
 const { AcppReportRunner } = require('../modules/global/application/acpp/report/acpp-report.runner');
 const { ProfitabilityReportBuilder } = require('../modules/global/application/acpp/report/profitability-report.builder');
+const { StockReportBuilder } = require('../modules/global/application/acpp/report/stock-report.builder');
+const { REPORT_KIND } = require('../modules/global/domain/acpp/report/report-job.rules');
+const { buildStockPdfContent } = require('../modules/global/domain/acpp/report/stock-pdf-content');
+const { renderStockXlsx } = require('../modules/global/infrastructure/acpp/report/stock-excel');
 const { AcppCatalogUseCases } = require('../modules/global/application/acpp/catalog/acpp-catalog.use-cases');
 const { MysqlReportJobRepository } = require('../modules/global/infrastructure/acpp/mysql-report-job.repository');
 const { OracleReportRepository } = require('../modules/global/infrastructure/acpp/oracle-report.repository');
@@ -63,15 +67,30 @@ const pdfRenderer = new PuppeteerTaskDossierRenderer({
     },
 });
 
+const oracleReportRepository = new OracleReportRepository();
+const profitabilityBuilder = new ProfitabilityReportBuilder({
+    oracleRepository: oracleReportRepository,
+    catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
+    queryTimeoutMs: acppReportsConfig.queryTimeoutMs,
+});
+
 const runner = new AcppReportRunner({
     repository: new MysqlReportJobRepository(),
-    builder: new ProfitabilityReportBuilder({
-        oracleRepository: new OracleReportRepository(),
-        catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
-        queryTimeoutMs: acppReportsConfig.queryTimeoutMs,
-    }),
+    builder: profitabilityBuilder,
     renderXlsx: renderProfitabilityXlsx,
     renderPdf: content => renderProfitabilityPdf(pdfRenderer, content),
+    kinds: {
+        [REPORT_KIND.STOCK]: {
+            builder: new StockReportBuilder({
+                oracleRepository: oracleReportRepository,
+                scopeResolver: profitabilityBuilder,
+                queryTimeoutMs: acppReportsConfig.queryTimeoutMs,
+            }),
+            renderXlsx: ctx => renderStockXlsx(ctx),
+            pdfContent: ctx => buildStockPdfContent(ctx),
+            result: ctx => ({ summary: ctx.totals }),
+        },
+    },
     files: new AcppReportFileStorage(),
     config: acppReportsConfig,
 });

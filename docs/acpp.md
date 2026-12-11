@@ -214,6 +214,7 @@ gerar Excel e PDF em segundo plano. Roda no worker, não na API.
 |---|---|
 | `POST /acpp/reports` | enfileira (body: `stores`, `p1_start`, `p1_end`, `p2_start`, `p2_end`, `categories`, `buyers`, `products`, `suppliers`) — 201 |
 | `GET /acpp/reports` | "Análises geradas" de **todos**, com quem pediu, `message` de andamento, `queue_position`, `estimate`, `can_cancel`, `files` |
+| `POST /acpp/reports/stock` | enfileira a Análise de Estoque (body: `mode` = `today` ou `compare`, `d1`, `d2`, e os mesmos filtros) — 201 |
 | `POST /acpp/reports/:id/cancel` | na fila: cancela na hora; rodando: o worker para em até `ACPP_REPORT_CANCEL_CHECK_SECONDS` |
 | `GET /acpp/reports/:id/xlsx` | planilha (download) |
 | `GET /acpp/reports/:id/pdf` | PDF no navegador (`?download=1` baixa) |
@@ -258,6 +259,43 @@ gerar Excel e PDF em segundo plano. Roda no worker, não na API.
   Tabela criada antes de 09/12/2026: `acpp-reports-file-service.sql` (só
   adiciona `xlsx_file_id` e `pdf_file_id`; as colunas `xlsx_file`/`pdf_file`
   ficam como legado até a migração).
+  Tabela criada antes de 11/12/2026: `acpp-reports-stock.sql` (p1 vira
+  opcional e entra `summary` JSON) — **antes** do deploy que traz o Estoque.
+
+### Análise de Estoque (mesma fila, `kind = 'stock'`)
+
+Porte da aba "Estoque" da ferramenta Python (`motor/estoque.py`, `app.py`),
+com a mesma planilha e o mesmo PDF. Dois modos:
+
+- `today` — só a foto de hoje: vencimentos mais próximos (lotes da
+  conferência de recebimento), itens sem venda há mais tempo, ruptura,
+  excesso, negativos, outros locais. Na fila: `p1 = NULL`, `p2` = hoje.
+- `compare` — hoje + Data 1 x Data 2 (aumentou ou diminuiu, foi quantidade
+  ou custo, qual fornecedor entregou mais). Regras do formulário do Python:
+  Data 2 até hoje, Data 1 antes da Data 2.
+
+**De onde vem cada data** (`acpp-stock-report.oracle.queries.js`, o
+`historico = dw` do Python): data passada → Consinco DW
+(`consincodw.fato_estoque`, saldo do local LOJA no fim do dia + custo do
+dia), sem pesar na base produção; hoje → base produção (`estqloja` e último
+custo de `mrl_custodiaemp`). Entradas entre as datas: DW para os dias
+passados (`fato_compra` + `fato_movtoestq`), produção só para o dia de hoje.
+O modo `historico = producao` do Python (histórico diário da produção para
+datas passadas) não foi portado, de propósito.
+
+- Regras: `domain/acpp/report/stock-report.js` (validade por lote,
+  classificação, comparação, resumo); planilha:
+  `infrastructure/acpp/report/stock-excel.js`; PDF:
+  `domain/acpp/report/stock-pdf-content.js` (mesmo renderizador da
+  Lucratividade, com `highlight` de célula).
+- O runner escolhe o montador e os renderizadores pela coluna `kind`
+  (`kinds` no `AcppReportRunner`); `summary` guarda valor e itens com saldo
+  e, na comparação, o valor nas duas datas (`margin0/1` são DECIMAL(12,8) e
+  não cabem dinheiro).
+- Diferença conhecida: `classifyStock` da tela (`stock.rules.js`) não tem a
+  exceção de lote no risco de vencimento; o relatório tem (como o Python).
+- Smoke: `scripts/acpp-smoke.js` testa os dois modos (DW x DW e DW x hoje) e
+  o acesso a `consincodw.*` — o usuário Oracle da API não lia esse schema antes.
 
 ### A trava do worker
 

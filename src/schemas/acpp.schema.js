@@ -97,6 +97,22 @@ const reportCreateSchema = {
     suppliers:  { type: 'string', required: false, pattern: ID_LIST_PATTERN, maxLength: 5000 },
 };
 
+/**
+ * Análise de Estoque na fila. `mode`: `today` (só a foto de hoje) ou
+ * `compare` (Data 1 x Data 2; Data 2 ausente = hoje). As regras entre as
+ * datas (Data 2 até hoje, Data 1 antes da Data 2) ficam no builder.
+ */
+const reportStockCreateSchema = {
+    mode:       { type: 'string', required: true,  enum: ['today', 'compare'] },
+    d1:         { type: 'string', required: false, pattern: DATE_PATTERN },
+    d2:         { type: 'string', required: false, pattern: DATE_PATTERN },
+    stores:     { type: 'string', required: false, pattern: STORE_LIST_PATTERN },
+    categories: { type: 'string', required: false, pattern: ID_LIST_PATTERN, maxLength: 5000 },
+    buyers:     { type: 'string', required: false, pattern: ID_LIST_PATTERN, maxLength: 2000 },
+    products:   { type: 'string', required: false, pattern: ID_LIST_PATTERN, maxLength: 20000 },
+    suppliers:  { type: 'string', required: false, pattern: ID_LIST_PATTERN, maxLength: 5000 },
+};
+
 const reportParamsSchema = {
     id: { type: 'string', required: true, pattern: /^\d{1,10}$/ },
 };
@@ -116,6 +132,7 @@ module.exports = {
     competitorsSchema,
     stockSchema,
     reportCreateSchema,
+    reportStockCreateSchema,
     reportParamsSchema,
     reportFileQuerySchema,
 };

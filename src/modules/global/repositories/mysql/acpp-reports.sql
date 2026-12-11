@@ -9,6 +9,7 @@
 -- a fila guarda só os `_files.id`. Nada é apagado automaticamente.
 --
 -- Tabela criada antes de 2026-12-09? Rode acpp-reports-file-service.sql.
+-- Tabela criada antes de 2026-12-11? Rode acpp-reports-stock.sql (Estoque).
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS acpp_reports (
@@ -19,8 +20,8 @@ CREATE TABLE IF NOT EXISTS acpp_reports (
     params             JSON             NOT NULL COMMENT 'pedido como veio da tela',
     request            JSON             NOT NULL COMMENT 'pedido validado: códigos + rótulos',
     filters_label      VARCHAR(500)     NULL,
-    p1_start           DATE             NOT NULL,
-    p1_end             DATE             NOT NULL,
+    p1_start           DATE             NULL COMMENT 'estoque só de hoje: NULL',
+    p1_end             DATE             NULL,
     p2_start           DATE             NOT NULL,
     p2_end             DATE             NOT NULL,
     status             ENUM('queued','running','done','error','cancelled','interrupted') NOT NULL DEFAULT 'queued',
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS acpp_reports (
     cancel_requested   TINYINT(1)       NOT NULL DEFAULT 0,
     margin0            DECIMAL(12,8)    NULL COMMENT 'lucratividade % do período 1 (fração)',
     margin1            DECIMAL(12,8)    NULL COMMENT 'lucratividade % do período 2 (fração)',
+    summary            JSON             NULL COMMENT 'estoque: {value, items, v1, v2}',
     xlsx_file          VARCHAR(100)     NULL COMMENT 'LEGADO (até 2026-12-08): nome em storage/acpp/reports',
     pdf_file           VARCHAR(100)     NULL COMMENT 'LEGADO (até 2026-12-08)',
     xlsx_file_id       INT              NULL COMMENT '_files.id da planilha (FileService, módulo ACPP)',

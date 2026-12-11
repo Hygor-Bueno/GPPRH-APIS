@@ -37,7 +37,7 @@ class ReportJobRepositoryPort {
     async setMessage(id, message) { throw new Error('not implemented'); }
     /** @returns {Promise<boolean>} */
     async isCancelRequested(id) { throw new Error('not implemented'); }
-    /** @param {{ message, margin0, margin1, xlsxFileId: number, pdfFileId: number, warnings }} result */
+    /** @param {{ message, margin0, margin1, summary?: object|null, xlsxFileId: number, pdfFileId: number, warnings }} result */
     async finishDone(id, result) { throw new Error('not implemented'); }
     async finish(id, status, message, errorDetail) { throw new Error('not implemented'); }
 

@@ -33,14 +33,16 @@ function parseJson(value, fallback) {
 
 function mapRow(row) {
     if (!row) return null;
-    return { ...row, request: parseJson(row.request, {}), warnings: parseJson(row.warnings, []) };
+    return {
+        ...row, request: parseJson(row.request, {}), warnings: parseJson(row.warnings, []), summary: parseJson(row.summary, null),
+    };
 }
 
 class MysqlReportJobRepository extends ReportJobRepositoryPort {
     async create(job) {
         const result = await query(Q.SQL_INSERT_REPORT, [
             job.kind, job.requestedBy, job.requestedByName, JSON.stringify(job.params), JSON.stringify(job.request),
-            job.filtersLabel || null, job.p1.start, job.p1.end, job.p2.start, job.p2.end, job.message,
+            job.filtersLabel || null, job.p1?.start ?? null, job.p1?.end ?? null, job.p2.start, job.p2.end, job.message,
         ]);
         return Number(result.insertId);
     }
@@ -97,8 +99,11 @@ class MysqlReportJobRepository extends ReportJobRepositoryPort {
         return Number(row?.cancel_requested) === 1;
     }
 
-    async finishDone(id, { message, margin0, margin1, xlsxFileId, pdfFileId, warnings }) {
-        await query(Q.SQL_FINISH_DONE, [message, margin0, margin1, xlsxFileId, pdfFileId, JSON.stringify(warnings || []), id]);
+    async finishDone(id, { message, margin0, margin1, summary = null, xlsxFileId, pdfFileId, warnings }) {
+        await query(Q.SQL_FINISH_DONE, [
+            message, margin0, margin1, summary === null ? null : JSON.stringify(summary),
+            xlsxFileId, pdfFileId, JSON.stringify(warnings || []), id,
+        ]);
     }
 
     async finish(id, status, message, errorDetail = null) {

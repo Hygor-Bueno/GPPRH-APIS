@@ -51,7 +51,7 @@ const { CAN_READ } = require('./domain/acpp/acpp-access.rules');
 const {
     searchSchema, productSearchSchema, buyersSchema, profitabilitySchema, productParamsSchema,
     priceSchema, competitorsSchema, stockSchema,
-    reportCreateSchema, reportParamsSchema, reportFileQuerySchema,
+    reportCreateSchema, reportStockCreateSchema, reportParamsSchema, reportFileQuerySchema,
 } = require('../../schemas/acpp.schema');
 
 // ─── Cadastros (achar o código) ──────────────────────────────────────────────
@@ -190,6 +190,19 @@ router.get('/stock',
 router.post('/reports',
     authMiddleware, canAny(CAN_READ), validate(reportCreateSchema, 'body'),
     asyncHandler(reportController.createReport));
+
+/**
+ * @route POST /acpp/reports/stock
+ * @description Enfileira a Análise de Estoque (Excel + PDF, porte da
+ * ferramenta Python). `mode=today`: só o estoque de hoje (vencimentos,
+ * sem venda, ruptura, excesso, negativos). `mode=compare`: hoje + Data 1 x
+ * Data 2 (`d1`, `d2`). Data passada é lida do Consinco DW; hoje, da base
+ * produção. Mesmos filtros e o mesmo limite por pessoa do POST /reports.
+ * @access ACPP_USE
+ */
+router.post('/reports/stock',
+    authMiddleware, canAny(CAN_READ), validate(reportStockCreateSchema, 'body'),
+    asyncHandler(reportController.createStockReport));
 
 /**
  * @route GET /acpp/reports

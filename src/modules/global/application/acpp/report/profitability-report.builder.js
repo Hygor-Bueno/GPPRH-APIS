@@ -65,7 +65,16 @@ class ProfitabilityReportBuilder {
         const p1 = validatePeriod({ start: q.p1Start, end: q.p1End, label: 'período 1', today, maxDays: MAX_PERIOD_DAYS });
         const p2 = validatePeriod({ start: q.p2Start, end: q.p2End, label: 'período 2', today, maxDays: MAX_PERIOD_DAYS });
         if (overlaps(p1, p2)) throw paramError('Os dois períodos não podem se sobrepor.');
+        return { ...(await this.resolveScope(q)), p1, p2 };
+    }
 
+    /**
+     * Lojas, categorias, compradores, produtos e fornecedores do pedido, com os
+     * rótulos. Usado também pela Análise de Estoque (mesmo formulário).
+     * @param {{stores?:*, categories?:*, buyers?:*, products?:*, suppliers?:*}} q
+     * @throws {AppError} 400 `ACPP_INVALID_PARAM`
+     */
+    async resolveScope(q) {
         const stores = resolveStores(q.stores, await this.catalog.validStores());
 
         // Categorias: marcar uma categoria vale pelo que está dentro dela. Se a
@@ -112,8 +121,6 @@ class ProfitabilityReportBuilder {
         return {
             stores: stores.ids,
             storesLabel: stores.label,
-            p1,
-            p2,
             categories,
             categoriesLabel,
             buyers,

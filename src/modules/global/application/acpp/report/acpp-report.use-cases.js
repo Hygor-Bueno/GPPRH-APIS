@@ -27,13 +27,15 @@ class AcppReportUseCases {
      * @param {{
      *   repository: import('./ports/report-job-repository.port').ReportJobRepositoryPort,
      *   builder: { resolveRequest: (q: object) => Promise<object> },
+     *   stockBuilder?: { resolveRequest: (q: object) => Promise<object> },
      *   files: import('./ports/report-file-storage.port').ReportFileStoragePort,
      *   config: { maxActivePerUser: number, listLimit: number },
      * }} deps
      */
-    constructor({ repository, builder, files, config }) {
+    constructor({ repository, builder, stockBuilder = null, files, config }) {
         this.repository = repository;
         this.builder = builder;
+        this.stockBuilder = stockBuilder;
         this.files = files;
         this.config = config;
     }
@@ -53,6 +55,34 @@ class AcppReportUseCases {
      * @param {{id:number, name?:string, username?:string}} user
      */
     async createProfitabilityReport(input, user) {
+        await this._checkActive(user);
+        const params = {
+            stores: input.stores, p1Start: input.p1_start, p1End: input.p1_end, p2Start: input.p2_start, p2End: input.p2_end,
+            categories: input.categories, buyers: input.buyers, products: input.products, suppliers: input.suppliers,
+        };
+        const request = await this.builder.resolveRequest(params);
+        return this._enqueue(REPORT_KIND.PROFITABILITY, { params, request, p1: request.p1, p2: request.p2 }, user);
+    }
+
+    /**
+     * Análise de Estoque: `mode` `today` (só a foto de hoje) ou `compare`
+     * (Data 1 x Data 2, Data 2 até hoje). Mesmos filtros da Lucratividade.
+     * @param {object} input - mode, d1, d2, stores, categories, buyers, products, suppliers
+     * @param {{id:number, name?:string, username?:string}} user
+     */
+    async createStockReport(input, user) {
+        if (!this.stockBuilder) throw new Error('stockBuilder não configurado');
+        await this._checkActive(user);
+        const params = {
+            mode: input.mode, d1: input.d1, d2: input.d2, stores: input.stores,
+            categories: input.categories, buyers: input.buyers, products: input.products, suppliers: input.suppliers,
+        };
+        const request = await this.stockBuilder.resolveRequest(params);
+        const day = d => ({ start: d, end: d });
+        return this._enqueue(REPORT_KIND.STOCK, { params, request, p1: request.d1 ? day(request.d1) : null, p2: day(request.d2) }, user);
+    }
+
+    async _checkActive(user) {
         const active = await this.repository.countActiveByUser(user.id);
         if (active >= this.config.maxActivePerUser) {
             throw new AppError(
@@ -60,22 +90,20 @@ class AcppReportUseCases {
                 429, { code: 'ACPP_REPORT_TOO_MANY' },
             );
         }
-        const params = {
-            stores: input.stores, p1Start: input.p1_start, p1End: input.p1_end, p2Start: input.p2_start, p2End: input.p2_end,
-            categories: input.categories, buyers: input.buyers, products: input.products, suppliers: input.suppliers,
-        };
-        const request = await this.builder.resolveRequest(params);
+    }
+
+    async _enqueue(kind, { params, request, p1, p2 }, user) {
         const filtersLabel = [request.categoriesLabel, request.buyersLabel, request.suppliersLabel, request.productsLabel]
             .filter(Boolean).join(' · ');
         const id = await this.repository.create({
-            kind: REPORT_KIND.PROFITABILITY,
+            kind,
             requestedBy: user.id,
             requestedByName: String(user.name || user.username || `Usuário ${user.id}`).slice(0, 150),
             params,
             request,
             filtersLabel: filtersLabel.slice(0, 500),
-            p1: request.p1,
-            p2: request.p2,
+            p1,
+            p2,
             message: MESSAGES.queued,
         });
         const row = await this.repository.findById(id);
@@ -88,13 +116,19 @@ class AcppReportUseCases {
      * a estimativa de duração (últimas 15 concluídas).
      */
     async listReports(user) {
-        const [rows, queued, durations] = await Promise.all([
+        const [rows, queued, durations, stockDurations] = await Promise.all([
             this.repository.list(this.config.listLimit),
             this.repository.queuedIds(),
             this.repository.recentDurations(REPORT_KIND.PROFITABILITY, DURATION_SAMPLE),
+            this.repository.recentDurations(REPORT_KIND.STOCK, DURATION_SAMPLE),
         ]);
         return {
+            /** Lucratividade (mantido por compatibilidade); por tipo em `estimates`. */
             estimate: estimateFromDurations(durations),
+            estimates: {
+                [REPORT_KIND.PROFITABILITY]: estimateFromDurations(durations),
+                [REPORT_KIND.STOCK]: estimateFromDurations(stockDurations),
+            },
             queue_length: queued.length,
             items: rows.map(r => toPublicJob(r, {
                 position: queued.indexOf(Number(r.id)) + 1 || null,

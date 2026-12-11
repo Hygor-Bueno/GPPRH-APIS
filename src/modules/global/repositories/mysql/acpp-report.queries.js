@@ -12,7 +12,7 @@ const COLUMNS = `
     id, kind, requested_by, requested_by_name, request, filters_label,
     DATE_FORMAT(p1_start, '%Y-%m-%d') AS p1_start, DATE_FORMAT(p1_end, '%Y-%m-%d') AS p1_end,
     DATE_FORMAT(p2_start, '%Y-%m-%d') AS p2_start, DATE_FORMAT(p2_end, '%Y-%m-%d') AS p2_end,
-    status, message, cancel_requested, margin0, margin1, xlsx_file_id, pdf_file_id, warnings,
+    status, message, cancel_requested, margin0, margin1, summary, xlsx_file_id, pdf_file_id, warnings,
     DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s') AS created_at,
     DATE_FORMAT(started_at, '%Y-%m-%dT%H:%i:%s') AS started_at,
     DATE_FORMAT(finished_at, '%Y-%m-%dT%H:%i:%s') AS finished_at,
@@ -69,7 +69,7 @@ const SQL_CANCEL_REQUESTED = `SELECT cancel_requested FROM acpp_reports WHERE id
 
 const SQL_FINISH_DONE = `
     UPDATE acpp_reports
-       SET status = 'done', message = ?, margin0 = ?, margin1 = ?, xlsx_file_id = ?, pdf_file_id = ?,
+       SET status = 'done', message = ?, margin0 = ?, margin1 = ?, summary = ?, xlsx_file_id = ?, pdf_file_id = ?,
            warnings = ?, finished_at = NOW()
      WHERE id = ?`;
 

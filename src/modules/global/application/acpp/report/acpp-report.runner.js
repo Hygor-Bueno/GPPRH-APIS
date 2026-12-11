@@ -22,7 +22,7 @@
 const { AppError } = require('../../../../../errors/app.error');
 const { buildReportTexts } = require('../../../domain/acpp/report/report-texts');
 const { buildPdfContent } = require('../../../domain/acpp/report/report-pdf-content');
-const { REPORT_STATUS, MESSAGES, storedFileName } = require('../../../domain/acpp/report/report-job.rules');
+const { REPORT_STATUS, REPORT_KIND, MESSAGES, storedFileName } = require('../../../domain/acpp/report/report-job.rules');
 
 const MIME = {
     xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -44,6 +44,17 @@ function friendlyMessage(err) {
     return MESSAGES.failed;
 }
 
+/**
+ * O que muda de um tipo de análise para outro (coluna `kind` da fila).
+ * @typedef {{
+ *   builder: { build: (request: object, opts: object) => Promise<object> },
+ *   prepare?: (ctx: object) => object,
+ *   renderXlsx: (ctx: object, prepared: object) => Promise<Buffer>,
+ *   pdfContent: (ctx: object, prepared: object) => object,
+ *   result: (ctx: object) => { margin0?: number|null, margin1?: number|null, summary?: object|null },
+ * }} ReportKindHandler
+ */
+
 class AcppReportRunner {
     /**
      * @param {{
@@ -51,12 +62,13 @@ class AcppReportRunner {
      *   builder: { build: (request: object, opts: object) => Promise<object> },
      *   renderXlsx: (ctx: object, texts: object) => Promise<Buffer>,
      *   renderPdf: (content: object) => Promise<Buffer>,
+     *   kinds?: Record<string, ReportKindHandler>,
      *   files: import('./ports/report-file-storage.port').ReportFileStoragePort,
      *   config: { cancelCheckMs: number },
      *   logger?: Pick<Console, 'log'|'warn'|'error'>,
-     * }} deps
+     * }} deps - `builder`/`renderXlsx` são os da Lucratividade; outros tipos vêm em `kinds`.
      */
-    constructor({ repository, builder, renderXlsx, renderPdf, files, config, logger = console }) {
+    constructor({ repository, builder, renderXlsx, renderPdf, kinds = {}, files, config, logger = console }) {
         this.repository = repository;
         this.builder = builder;
         this.renderXlsx = renderXlsx;
@@ -64,6 +76,17 @@ class AcppReportRunner {
         this.files = files;
         this.config = config;
         this.logger = logger;
+        /** @type {Record<string, ReportKindHandler>} */
+        this.kinds = {
+            [REPORT_KIND.PROFITABILITY]: {
+                builder,
+                prepare: buildReportTexts,
+                renderXlsx: (ctx, texts) => this.renderXlsx(ctx, texts),
+                pdfContent: buildPdfContent,
+                result: ctx => ({ margin0: ctx.totals.all.margin0, margin1: ctx.totals.all.margin1 }),
+            },
+            ...kinds,
+        };
     }
 
     /**
@@ -133,17 +156,19 @@ class AcppReportRunner {
             .catch(err => this.logger.warn(`[acpp:report] #${id} mensagem não gravada: ${err.message}`));
 
         try {
-            this.logger.log(`[acpp:report] #${id} iniciada (${job.requested_by_name}).`);
-            const ctx = await this.builder.build(job.request, { onProgress: progress, signal: controller.signal });
+            const kind = this.kinds[job.kind || REPORT_KIND.PROFITABILITY];
+            if (!kind) throw new Error(`Tipo de análise desconhecido: ${job.kind}`);
+            this.logger.log(`[acpp:report] #${id} (${job.kind}) iniciada (${job.requested_by_name}).`);
+            const ctx = await kind.builder.build(job.request, { onProgress: progress, signal: controller.signal });
             await checkpoint();
-            const texts = buildReportTexts(ctx);
+            const prepared = kind.prepare ? kind.prepare(ctx) : null;
 
             await progress(MESSAGES.excel);
-            const xlsx = await this.renderXlsx(ctx, texts);
+            const xlsx = await kind.renderXlsx(ctx, prepared);
             await checkpoint();
 
             await progress(MESSAGES.pdf);
-            const pdf = await this.renderPdf(buildPdfContent(ctx, texts));
+            const pdf = await this.renderPdf(kind.pdfContent(ctx, prepared));
             // Última conferência: daqui em diante a análise só termina como pronta.
             await checkpoint();
 
@@ -151,10 +176,12 @@ class AcppReportRunner {
             const xlsxFileId = await this._store(id, 'xlsx', xlsx, userId);
             const pdfFileId = await this._store(id, 'pdf', pdf, userId);
 
+            const result = kind.result(ctx);
             await this.repository.finishDone(id, {
                 message: MESSAGES.done,
-                margin0: ctx.totals.all.margin0,
-                margin1: ctx.totals.all.margin1,
+                margin0: result.margin0 ?? null,
+                margin1: result.margin1 ?? null,
+                summary: result.summary ?? null,
                 xlsxFileId,
                 pdfFileId,
                 warnings: ctx.warnings || [],
