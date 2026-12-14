@@ -14,8 +14,29 @@ const { ExpenseType } = require('../../../domain/gapp/expenses/expense-type.enum
 const { pickTypeDetail } = require('../../../domain/gapp/expenses/expense-detail.selector');
 const { resolveFuelDetail } = require('../../../domain/gapp/expenses/fuel-detail.calculator');
 const { shapeExpenseDetail } = require('../../../domain/gapp/expenses/expense-detail.shaper');
+const { normalizeMaintenanceDetail, maintenanceError, toCents } = require('../../../domain/gapp/expenses/maintenance-detail.rules');
 const { validateSchema } = require('../../../../../middlewares/validate.middleware');
 const { fuelSchema, finesSchema, maintenanceSchema } = require('../../../../../schemas/gapp.schema');
+
+/**
+ * Valida o detalhe contra o schema. `validateSchema` só DEVOLVE os erros (e
+ * converte "12" → 12); antes o resultado era ignorado e nada era recusado.
+ * @throws {AppError} 400 com os erros juntos
+ */
+function assertDetailSchema(detail, schema) {
+    const errors = validateSchema(detail ?? {}, schema);
+    if (errors.length) throw new AppError(errors.join(' | '), 400);
+}
+
+/** Desconto maior que o total: comparado em centavos (o body pode chegar como texto). */
+function assertDiscount(data) {
+    if (toCents(data.discount) > toCents(data.total_value)) {
+        throw new AppError('O valor do desconto não pode ser maior que o valor total!', 400);
+    }
+}
+
+/** Exclusão lógica (`status_expen = 0`): só muda o status, sem revalidar nem regravar o detalhe. */
+const isDeletion = data => data?.status_expen != null && Number(data.status_expen) === 0;
 
 class GappExpensesUseCases {
     /**
@@ -53,61 +74,56 @@ class GappExpensesUseCases {
     }
 
     /**
-     * Seleciona o detalhe correspondente ao tipo e, se for Combustível,
-     * resolve `liter_value` quando ausente — pura orquestração de domínio,
-     * sem I/O.
+     * Seleciona e valida o detalhe do tipo. `expenId` só no update: a
+     * quilometragem é conferida com as despesas vizinhas, sem contar a própria.
      */
-    async _resolveDetail(data, expTypeId) {
+    async _resolveDetail(data, expTypeId, expenId = null) {
         const detail = pickTypeDetail(data);
-
-        if (data.total_value < data.discount) {
-            throw new AppError(`O valor do desconto não pode ser maior que o valor total!`);
+        assertDiscount(data);
+        if (!detail) return detail;
+        switch (Number(expTypeId)) {
+            case ExpenseType.FUEL: return this._resolveFuel(data, detail, expenId);
+            case ExpenseType.MAINTENANCE: return this._resolveMaintenance(data, detail);
+            case ExpenseType.FINE: assertDetailSchema(detail, finesSchema); return detail;
+            default: return detail;
         }
+    }
 
-        if (detail && Number(expTypeId) === ExpenseType.FUEL) {
-            await validateSchema(data.fuel, fuelSchema);
-            const tank = await this.repository.findTankCapacity(data.active_id_fk);
-            const lastKm = await this.repository.findLastKm(data.active_id_fk)
+    /** Mão de obra + itens = valor total; sem garantia, prazo `null`. @private */
+    _resolveMaintenance(data, detail) {
+        assertDetailSchema(detail, maintenanceSchema);
+        const normalized = normalizeMaintenanceDetail(detail);
+        const error = maintenanceError(data.total_value, normalized);
+        if (error) throw new AppError(error, 400);
+        return normalized;
+    }
 
-            if (!Number(detail.km_day) || !Number(detail.liter_qtd)) {
-                throw new AppError(`Campo '${Number(detail.km_day) ? 'liter_qtd' : 'km_day'}' é obrigatorio e não podem ser zerado!`, 400);
-            }
-
-            if (Number(detail.liter_qtd) > tank.tank_capacity) {
-                throw new AppError(`Quantidade de litros excede a capacidade do veículo.`, 400);
-            }
-            if (detail.km_day < lastKm.km_day) {
-                throw new AppError(`A quilometragem informada é inferior à da última despesa registrada.`, 400);
-            }
-
-            return resolveFuelDetail(detail, data.total_value);
+    /**
+     * Litros dentro do tanque (quando a capacidade está cadastrada) e
+     * quilometragem entre a do abastecimento anterior e a do seguinte.
+     * @private
+     */
+    async _resolveFuel(data, detail, expenId) {
+        assertDetailSchema(detail, fuelSchema);
+        const km = Number(detail.km_day);
+        const liters = Number(detail.liter_qtd);
+        if (!km || !liters) {
+            throw new AppError(`Campo '${km ? 'liter_qtd' : 'km_day'}' é obrigatório e não pode ser zero!`, 400);
         }
-
-        if (detail && Number(expTypeId) === ExpenseType.MAINTENANCE) {
-            await validateSchema(data.maintenance, maintenanceSchema);
-
-            const maintenanceData = data.maintenance
-            const totalParts = maintenanceData.value_parts ?? 0;
-            const serviceValue = maintenanceData.service_value ?? 0;
-
-            if ((Number(data.total_value) - (totalParts + serviceValue)) !== 0) {
-                throw new AppError('A somatoria total dos valores é divergente do valor total da despesa!', 400)
-            }
-
-            if (maintenanceData.validity && (!maintenanceData.warranty || maintenanceData.warranty === "0")) {
-                throw new AppError('O campo garantia deve esta ativo para passar um prazo!', 400)
-            }
-            
-            if (maintenanceData.warranty === "1" && !maintenanceData.validity) {
-                throw new AppError('O campo prazo e obrigatorio quando existe uma garantia!', 400)
-            }
+        const [tank, previous, next] = await Promise.all([
+            this.repository.findTankCapacity(data.active_id_fk),
+            this.repository.findLastKm(data.active_id_fk, expenId),
+            expenId ? this.repository.findNextKm(data.active_id_fk, expenId) : null,
+        ]);
+        const capacity = Number(tank?.tank_capacity);
+        if (capacity > 0 && liters > capacity) throw new AppError('Quantidade de litros excede a capacidade do veículo.', 400);
+        if (previous && km < Number(previous.km_day)) {
+            throw new AppError('A quilometragem informada é inferior à do abastecimento anterior.', 400);
         }
-
-        if (detail && Number(expTypeId) === ExpenseType.FINE) {
-            await validateSchema(data.fine, finesSchema);
+        if (next && km > Number(next.km_day)) {
+            throw new AppError('A quilometragem informada é superior à do abastecimento seguinte.', 400);
         }
-
-        return detail;
+        return resolveFuelDetail(detail, data.total_value);
     }
 
     async create(data, currentUser) {
@@ -123,20 +139,24 @@ class GappExpensesUseCases {
     /**
      * `exp_type_id_fk` é definitivo — não pode ser alterado depois do
      * cadastro (trava de segurança; o front tem telas distintas por tipo).
+     * Exclusão lógica (`status_expen = 0`) não revalida nem regrava o detalhe:
+     * antes, excluir uma manutenção sem reenviar a lista de peças falhava
+     * na soma (ou apagava a lista).
      * @throws {AppError} 404 se a despesa não existir; 400 se tentar mudar o tipo.
      */
     async update(id, data, currentUser) {
         const gappUser = await this._resolveGappUser(currentUser);
         await this._assertActiveOwnership(data.active_id_fk, gappUser.work_group_fk);
 
-        const current = await this.repository.findExpenseType(id);
+        // Só despesa do grupo do usuário: antes qualquer id podia ser alterado
+        const current = await this.repository.findExpenseType(id, gappUser.work_group_fk);
         if (!current) throw new AppError('Despesa não encontrada', 404);
         if (Number(current.exp_type_id_fk) !== Number(data.exp_type_id_fk)) {
             throw new AppError("Não é possível alterar o tipo de uma despesa já registrada ('exp_type_id_fk')", 400);
         }
 
         const payload = { ...data, expen_id: id };
-        const detail = await this._resolveDetail(data, current.exp_type_id_fk);
+        const detail = isDeletion(data) ? null : await this._resolveDetail(data, current.exp_type_id_fk, id);
 
         return this.repository.updateExpenseWithDetail(id, payload, current.exp_type_id_fk, detail, data.active_id_fk);
     }

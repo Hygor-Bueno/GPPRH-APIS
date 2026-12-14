@@ -15,6 +15,9 @@ function makeFakeRepository(overrides = {}) {
     repo.list = jest.fn().mockResolvedValue({ items: [], total: 0, page: 1, limit: 20 });
     repo.listVehicleExpenses = jest.fn().mockResolvedValue({ items: [], total: 0, page: 1, limit: 50 });
     repo.findExpenseById = jest.fn().mockResolvedValue({ expen_id: 1, fuel_id: null, maint_id: null, sinister_id: null, fine_id: null, id_insurance: null });
+    repo.findTankCapacity = jest.fn().mockResolvedValue({ tank_capacity: 50 });
+    repo.findLastKm = jest.fn().mockResolvedValue(null);
+    repo.findNextKm = jest.fn().mockResolvedValue(null);
     return Object.assign(repo, overrides);
 }
 
@@ -52,7 +55,7 @@ describe('GappExpensesUseCases', () => {
 
             await useCases.create({
                 exp_type_id_fk: 1, active_id_fk: 1, total_value: 50,
-                fuel: { liter_qtd: 10 }
+                fuel: { liter_qtd: 10, km_day: 1000, fuel_type_id_fk: 1 }
             }, CURRENT_USER);
 
             expect(repository.createExpenseWithDetail).toHaveBeenCalledWith(

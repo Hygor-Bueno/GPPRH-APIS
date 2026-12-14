@@ -190,7 +190,8 @@ function buildInsertFineParams(data, expenId) {
         data.points ?? null,
         data.article_ctb ?? null,
         data.offending_driver_date ?? null,
-        data.offending_driver_fk ?? null,
+        // A tela envia `offending_driver`; sem o fallback o condutor nunca era gravado
+        data.offending_driver_fk ?? data.offending_driver ?? null,
         expenId,
         data.infraction_id_fk ?? null
     ];
@@ -218,8 +219,14 @@ function sqlGetInsuranceIdByExpenseId() {
  * Tipo atual da despesa — usado no update pra recusar troca de
  * exp_type_id_fk (regra de negócio: tipo é definitivo após o cadastro).
  */
+/** Tipo da despesa, só se o ativo dela for do grupo de trabalho. Params: [expen_id, work_group_fk] */
 function sqlGetExpenseType() {
-    return 'SELECT exp_type_id_fk FROM global.gapp_expenses_register WHERE expen_id = ?';
+    return `
+        SELECT reg.exp_type_id_fk
+        FROM global.gapp_expenses_register reg
+        JOIN global.gapp_active a ON a.active_id = reg.active_id_fk
+        WHERE reg.expen_id = ? AND a.work_group_fk = ?
+    `;
 }
 
 // ─── Escrita — atualização do detalhe (usado só no update) ────────────────
@@ -348,7 +355,8 @@ function buildUpdateFineParams(data, expenId) {
         data.points ?? null,
         data.article_ctb ?? null,
         data.offending_driver_date ?? null,
-        data.offending_driver_fk ?? null,
+        // A tela envia `offending_driver`; sem o fallback o condutor nunca era gravado
+        data.offending_driver_fk ?? data.offending_driver ?? null,
         data.infraction_id_fk ?? null,
         expenId
     ];
@@ -555,12 +563,27 @@ function sqlGetExpenseById() {
     `;
 }
 
+/**
+ * Km do abastecimento anterior (ativo, não excluído). No update, só os
+ * registrados antes da própria despesa. Params: [active_id, expen_id|null, expen_id|null]
+ */
 function sqlGetKmOnLastExpense() {
-    return `SELECT km_day FROM global.gapp_expenses_register ex 
-                INNER JOIN global.gapp_fuel f ON (ex.expen_id = f.expen_id_fk) 
+    return `SELECT f.km_day FROM global.gapp_expenses_register ex
+                INNER JOIN global.gapp_fuel f ON (ex.expen_id = f.expen_id_fk)
             WHERE ex.exp_type_id_fk = 1 AND ex.status_expen = 1 AND ex.active_id_fk = ?
-                ORDER BY fuel_id DESC
-            LIMIT 1;`
+                AND (? IS NULL OR ex.expen_id < ?)
+            ORDER BY ex.expen_id DESC
+            LIMIT 1`;
+}
+
+/** Km do abastecimento seguinte à despesa (só no update). Params: [active_id, expen_id] */
+function sqlGetKmOnNextExpense() {
+    return `SELECT f.km_day FROM global.gapp_expenses_register ex
+                INNER JOIN global.gapp_fuel f ON (ex.expen_id = f.expen_id_fk)
+            WHERE ex.exp_type_id_fk = 1 AND ex.status_expen = 1 AND ex.active_id_fk = ?
+                AND ex.expen_id > ?
+            ORDER BY ex.expen_id ASC
+            LIMIT 1`;
 }
 
 function sqlGetTankCapacity() {
@@ -582,5 +605,5 @@ module.exports = {
     sqlLinkInsuranceToExpense, sqlGetInsuranceIdByExpenseId,
     sqlListExpenses, sqlCountExpenses,
     sqlListVehicleExpenses, sqlCountVehicleExpenses,
-    sqlGetExpenseById, sqlGetKmOnLastExpense, sqlGetTankCapacity
+    sqlGetExpenseById, sqlGetKmOnLastExpense, sqlGetKmOnNextExpense, sqlGetTankCapacity
 };
