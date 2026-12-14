@@ -707,13 +707,20 @@ function buildProfitabilityWorkbook(ctx, texts) {
 }
 
 /**
- * Grava a planilha em disco.
- * @param {string} filePath
+ * Planilha pronta, em memória — quem grava é o `FileService`.
  * @param {object} ctx
  * @param {object} texts
+ * @returns {Promise<Buffer>}
  */
-async function writeProfitabilityXlsx(filePath, ctx, texts) {
-    await buildProfitabilityWorkbook(ctx, texts).xlsx.writeFile(filePath);
+async function renderProfitabilityXlsx(ctx, texts) {
+    return Buffer.from(await buildProfitabilityWorkbook(ctx, texts).xlsx.writeBuffer());
 }
 
-module.exports = { buildProfitabilityWorkbook, writeProfitabilityXlsx, col };
+module.exports = {
+    buildProfitabilityWorkbook,
+    renderProfitabilityXlsx,
+    col,
+    // estilos e utilitários reaproveitados pela planilha da Análise de Estoque
+    F, FB, FT, FI, SFILL, NEG, RS, RS0, QT, WRAP_TOP,
+    fx, isUpper, capFirst, cmp, colWidth, set, header, style, title, freeze,
+};

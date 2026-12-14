@@ -62,6 +62,34 @@ describe('AcppProfitabilityUseCases', () => {
         await uc.getProfitability({ start: '2026-11-01', end: '2026-11-10', channels: 'ifood' });
         expect(repo.sumProfitability.mock.calls[0][0].cgos).toEqual([531]);
     });
+
+    test('sem limit: todos os grupos, sem "others" — passa de 100', async () => {
+        const many = Array.from({ length: 150 }, (_, i) => row('P', String(i + 1), 150 - i, 1));
+        const { uc } = setup(many);
+        const r = await uc.getProfitability({ start: '2026-11-01', end: '2026-11-10', groupBy: 'product' });
+        expect(r.groups).toHaveLength(150);
+        expect(r.total_groups).toBe(150);
+        expect(r.others).toBeUndefined();
+        const sum = r.groups.reduce((s, g) => s + g.sales, 0);
+        expect(sum).toBe(r.totals.period.sales);
+    });
+
+    test('limit=0 também é todos; limit positivo corta e soma o resto, sem teto de 100', async () => {
+        const many = Array.from({ length: 150 }, (_, i) => row('P', String(i + 1), 10, 1));
+        const { uc } = setup(many);
+        const q = { start: '2026-11-01', end: '2026-11-10', groupBy: 'product' };
+        expect((await uc.getProfitability({ ...q, limit: '0' })).groups).toHaveLength(150);
+        const top = await uc.getProfitability({ ...q, limit: '120' });
+        expect(top.groups).toHaveLength(120);
+        expect(top.others).toMatchObject({ groups: 30, sales: 300 });
+    });
+
+    test('repassa o sinal de cancelamento para as duas consultas (DW e hoje)', async () => {
+        const { repo, uc } = setup();
+        const signal = new AbortController().signal;
+        await uc.getProfitability({ start: '2026-12-01', end: '2026-12-08' }, { signal });
+        expect(repo.sumProfitability.mock.calls.map(c => c[1])).toEqual([{ signal }, { signal }]);
+    });
 });
 
 describe('AcppPricingUseCases', () => {
@@ -161,5 +189,53 @@ describe('AcppCatalogUseCases', () => {
         await uc.searchProducts({ q: 'coca 2l' });
         expect(r.searchProducts.mock.calls[2][0]).toMatchObject({ useDescription: true, pattern: '%COCA%2L%', codeTypes: [] });
         await expect(uc.searchProducts({ q: 'a' })).rejects.toThrow(/2 caracteres/);
+    });
+
+    test('pedidos simultâneos fazem uma consulta só', async () => {
+        const r = repo();
+        let release;
+        r.findActiveStores.mockImplementation(() => new Promise((ok) => {
+            release = () => ok([{ NROEMPRESA: 1, NOMEREDUZIDO: 'MATRIZ' }]);
+        }));
+        const uc = new AcppCatalogUseCases({ oracleRepository: r });
+        const pending = [uc.listStores(), uc.validStores(), uc.listStores()];
+        release();
+        const [a, b, c] = await Promise.all(pending);
+        expect(r.findActiveStores).toHaveBeenCalledTimes(1);
+        expect(a.stores).toEqual(b);
+        expect(c.stores).toEqual(b);
+    });
+
+    test('vencido: responde na hora com o que tem e, se a atualização falhar, continua com ele', async () => {
+        let t = 0;
+        const r = repo();
+        const uc = new AcppCatalogUseCases({ oracleRepository: r, cacheTtlMs: 1000, now: () => t });
+        await uc.validStores();
+        t = 2000;
+        r.findActiveStores.mockRejectedValueOnce(new Error('NJS-040'));
+        await expect(uc.validStores()).resolves.toEqual([{ code: 1, name: 'MATRIZ' }]);
+        await new Promise((ok) => setImmediate(ok)); // deixa a atualização por trás falhar
+        await expect(uc.validStores()).resolves.toEqual([{ code: 1, name: 'MATRIZ' }]);
+        expect(r.findActiveStores).toHaveBeenCalledTimes(3);
+    });
+
+    test('primeira carga que falha não fica em cache: a próxima tenta de novo', async () => {
+        const r = repo();
+        r.findActiveStores.mockRejectedValueOnce(new Error('NJS-040'));
+        const uc = new AcppCatalogUseCases({ oracleRepository: r });
+        await expect(uc.validStores()).rejects.toThrow('NJS-040');
+        await expect(uc.validStores()).resolves.toEqual([{ code: 1, name: 'MATRIZ' }]);
+    });
+
+    test('compradores em cache; a busca filtra em memória', async () => {
+        const r = repo();
+        r.findBuyers.mockResolvedValue([
+            { SEQCOMPRADOR: 1, COMPRADOR: 'ANA SOUZA', STATUS: 'A', FAMILIAS: 3 },
+            { SEQCOMPRADOR: 2, COMPRADOR: 'BRUNO LIMA', STATUS: 'A', FAMILIAS: 1 },
+        ]);
+        const uc = new AcppCatalogUseCases({ oracleRepository: r });
+        expect((await uc.listBuyers()).total).toBe(2);
+        expect((await uc.listBuyers({ q: 'bruno' })).buyers.map(b => b.code)).toEqual([2]);
+        expect(r.findBuyers).toHaveBeenCalledTimes(1);
     });
 });

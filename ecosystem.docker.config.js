@@ -186,6 +186,67 @@ module.exports = {
       env: {
         NODE_ENV: "production"
       }
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Fila de e-mail (SMTP da Locaweb)
+    // ─────────────────────────────────────────────────────────────────────────
+    //
+    // ⚠️ `instances: 1`: no cluster da API cada e-mail sairia duas vezes. A
+    //    rota só enfileira (`mail_queue`). Leve (MySQL + uma conexão SMTP por
+    //    e-mail), por isso no mesmo container.
+    //
+    // `kill_timeout` acima do MAIL_TIMEOUT_SECONDS (30s): no SIGTERM o worker
+    // termina o e-mail em andamento antes de sair. Se for morto antes, o
+    // e-mail vira `interrupted` (conferir antes de reenviar), nunca duplica.
+    {
+      name: "mail-sender",
+      script: "./src/workers/mail-sender.js",
+
+      exec_mode: "fork",
+      instances: 1,
+
+      kill_timeout: 45000,
+      exp_backoff_restart_delay: 100,
+      max_memory_restart: "300M",
+
+      error_file: "/app/logs/mail-sender-error.log",
+      out_file: "/app/logs/mail-sender-out.log",
+      merge_logs: true,
+      log_date_format: "YYYY-MM-DD HH:mm:ss",
+
+      env: {
+        NODE_ENV: "production"
+      }
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Recebimento de e-mail (IMAP da Locaweb) — SOMENTE LEITURA da caixa
+    // ─────────────────────────────────────────────────────────────────────────
+    //
+    // `instances: 1` + GET_LOCK por ciclo, como o mail-sender. Desligado por
+    // padrão (MAIL_IMAP_ENABLED): sobe, avisa no log e não lê nada.
+    // `max_memory_restart` maior que o do envio: a mensagem inteira (até
+    // MAIL_IMAP_MAX_MESSAGE_MB) é lida em memória para separar os anexos.
+    {
+      name: "mail-receiver",
+      script: "./src/workers/mail-receiver.js",
+
+      exec_mode: "fork",
+      instances: 1,
+
+      kill_timeout: 45000,
+      exp_backoff_restart_delay: 100,
+      max_memory_restart: "400M",
+
+      error_file: "/app/logs/mail-receiver-error.log",
+      out_file: "/app/logs/mail-receiver-out.log",
+      merge_logs: true,
+      log_date_format: "YYYY-MM-DD HH:mm:ss",
+
+      env: {
+        NODE_ENV: "production"
+      }
     }
   ]
 };

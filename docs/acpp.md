@@ -76,12 +76,12 @@ Resposta no padrão da casa: `{ error: false, data }`.
 | `products`, `categories`, `buyers`, `suppliers` | filtros por código (categoria em qualquer nível) |
 | `channels` | `pdv`, `b2b`, `ifood`, `ecommerce` |
 | `order_by` | `sales` (padrão), `profit`, `margin`, `quantity`, `profit_change`, `margin_change`, `sales_change` (os `*_change` exigem base) |
-| `order`, `limit` | `desc`/`asc`; grupos mostrados (padrão 15, máx. 100) |
+| `order`, `limit` | `desc`/`asc`; `limit` ausente ou `0` = **todos** os grupos (padrão — a tela ordena, filtra e soma sobre todos); positivo = corta ali e soma o resto em `others`, sem teto |
 
 Resposta: `totals.period` (e `totals.base`) com `sales`, `net_cost`, `taxes`,
 `operating_expense`, `profit`, `margin_pct`, `quantity`, `promo_sales`,
 `documents`; `change` (`margin_pp`, `profit`, `sales_pct`); com `group_by`,
-`groups[]` e `others` — **os grupos além do limite vêm somados em `others`**, então
+`groups[]` e, só quando há `limit`, `others` — **os grupos além do limite vêm somados em `others`**, então
 `groups + others = totals` sempre. Margem de grupo com venda abaixo de R$ 1 é `null`
 (evita % absurdo) e vai para o fim da ordenação.
 
@@ -148,6 +148,7 @@ Item zerado e parado (fora de linha) só aparece quando o filtro é por produto.
 | 404 | `ACPP_NOT_FOUND` | produto sem custo/preço na loja |
 | 503 | `ACPP_WRONG_DB_SERVER` | conexão caiu fora do `srvora01` nas 3 tentativas |
 | 504 | `ACPP_QUERY_TIMEOUT` | consulta passou de `ACPP_ORACLE_CALL_TIMEOUT_MS` |
+| 503 | `ACPP_BUSY` | fila do Oracle cheia (`slow`: 60 s de espera; `fast`: 20 s) |
 
 ---
 
@@ -214,6 +215,7 @@ gerar Excel e PDF em segundo plano. Roda no worker, não na API.
 |---|---|
 | `POST /acpp/reports` | enfileira (body: `stores`, `p1_start`, `p1_end`, `p2_start`, `p2_end`, `categories`, `buyers`, `products`, `suppliers`) — 201 |
 | `GET /acpp/reports` | "Análises geradas" de **todos**, com quem pediu, `message` de andamento, `queue_position`, `estimate`, `can_cancel`, `files` |
+| `POST /acpp/reports/stock` | enfileira a Análise de Estoque (body: `mode` = `today` ou `compare`, `d1`, `d2`, e os mesmos filtros) — 201 |
 | `POST /acpp/reports/:id/cancel` | na fila: cancela na hora; rodando: o worker para em até `ACPP_REPORT_CANCEL_CHECK_SECONDS` |
 | `GET /acpp/reports/:id/xlsx` | planilha (download) |
 | `GET /acpp/reports/:id/pdf` | PDF no navegador (`?download=1` baixa) |
@@ -225,13 +227,119 @@ gerar Excel e PDF em segundo plano. Roda no worker, não na API.
 - Máximo de `ACPP_REPORT_MAX_ACTIVE_PER_USER` (3) na fila/rodando por pessoa → 429.
 - Estimativa: menor e maior duração das últimas 15 prontas ("2 a 5 min"); precisa de 2.
 - Worker `acpp-report-worker` (PM2, `instances: 1`, `GET_LOCK('acpp_report_worker')`
-  segurado a vida toda). Uma análise por vez, na ordem dos pedidos.
-- Arquivos em `storage/acpp/reports/acpp-report-NNNNNN.{xlsx,pdf}` (bind mount,
-  sobrevive a rebuild). **Nada é apagado automaticamente** (decisão de 08/12/2026).
-  O nome de download é montado na hora, no formato do Python.
+  segurado a vida toda). Uma análise por vez, na ordem dos pedidos. Ver
+  "A trava do worker" abaixo.
+- Arquivos pelo **FileService** (desde 09/12/2026): o worker gera planilha e PDF
+  em memória e grava os dois em `_files`, módulo `ACPP`
+  (`storage/uploads/ACPP/AAAA/MM/DD/<hash>.<ext>`, bind mount, sobrevive a
+  rebuild), com as validações de qualquer arquivo (MIME real, varredura de PDF,
+  zip bomb, teto de 50 MB). A fila guarda só `xlsx_file_id` / `pdf_file_id`
+  (`infrastructure/acpp/report/acpp-report-file.storage.js`). **Nada é apagado
+  automaticamente** (decisão de 08/12/2026). O nome de download é montado na
+  hora, no formato do Python.
+- O módulo `ACPP` é restrito na rota genérica `/files/:fileId`
+  (`RESTRICTED_MODULES`): margem é do comercial, os arquivos só saem pelas
+  rotas acima, com `ACPP_USE`.
+- Sem `_files.id` ou com o arquivo fora do disco, o download responde 410
+  `ACPP_REPORT_FILE_GONE` ("gere a análise de novo").
+- Cancelar não apaga nada do `_files`: o worker só grava depois da última
+  conferência de cancelamento, e não se dá soft-delete em `_files` deduplicado
+  por hash (pode ser de outro registro).
+- **Por que mudou** (09/12/2026): o worker gravava direto em
+  `storage/acpp/reports` e a fila guardava só o nome. O antigo container de
+  teste (`acpp-test`, removido) usava o mesmo banco `global` e gerou a análise
+  #1 na pasta dele; a produção registrava a análise como pronta e respondia
+  410. As análises dessa época se migram com
+  `scripts/acpp-migrate-report-files.js` (instruções no cabeçalho).
+- **Não suba outro worker contra o banco de produção** (container de teste,
+  máquina de desenvolvimento): quem pegar o `GET_LOCK` processa a fila de
+  produção com o disco dele.
 - Erro de negócio (sem venda, período inválido) aparece para a pessoa; erro
   técnico vira mensagem genérica, com o detalhe em `acpp_reports.error_detail`.
 - DDL: `src/modules/global/repositories/mysql/acpp-reports.sql` (rodar uma vez no `global`).
+  Tabela criada antes de 09/12/2026: `acpp-reports-file-service.sql` (só
+  adiciona `xlsx_file_id` e `pdf_file_id`; as colunas `xlsx_file`/`pdf_file`
+  ficam como legado até a migração).
+  Tabela criada antes de 11/12/2026: `acpp-reports-stock.sql` (p1 vira
+  opcional e entra `summary` JSON) — **antes** do deploy que traz o Estoque.
+
+### Análise de Estoque (mesma fila, `kind = 'stock'`)
+
+Porte da aba "Estoque" da ferramenta Python (`motor/estoque.py`, `app.py`),
+com a mesma planilha e o mesmo PDF. Dois modos:
+
+- `today` — só a foto de hoje: vencimentos mais próximos (lotes da
+  conferência de recebimento), itens sem venda há mais tempo, ruptura,
+  excesso, negativos, outros locais. Na fila: `p1 = NULL`, `p2` = hoje.
+- `compare` — hoje + Data 1 x Data 2 (aumentou ou diminuiu, foi quantidade
+  ou custo, qual fornecedor entregou mais). Regras do formulário do Python:
+  Data 2 até hoje, Data 1 antes da Data 2.
+
+**De onde vem cada data** (`acpp-stock-report.oracle.queries.js`, o
+`historico = dw` do Python): data passada → Consinco DW
+(`consincodw.fato_estoque`, saldo do local LOJA no fim do dia + custo do
+dia), sem pesar na base produção; hoje → base produção (`estqloja` e último
+custo de `mrl_custodiaemp`). Entradas entre as datas: DW para os dias
+passados (`fato_compra` + `fato_movtoestq`), produção só para o dia de hoje.
+O modo `historico = producao` do Python (histórico diário da produção para
+datas passadas) não foi portado, de propósito.
+
+- Regras: `domain/acpp/report/stock-report.js` (validade por lote,
+  classificação, comparação, resumo); planilha:
+  `infrastructure/acpp/report/stock-excel.js`; PDF:
+  `domain/acpp/report/stock-pdf-content.js` (mesmo renderizador da
+  Lucratividade, com `highlight` de célula).
+- O runner escolhe o montador e os renderizadores pela coluna `kind`
+  (`kinds` no `AcppReportRunner`); `summary` guarda valor e itens com saldo
+  e, na comparação, o valor nas duas datas (`margin0/1` são DECIMAL(12,8) e
+  não cabem dinheiro).
+- Diferença conhecida: `classifyStock` da tela (`stock.rules.js`) não tem a
+  exceção de lote no risco de vencimento; o relatório tem (como o Python).
+- Smoke: `scripts/acpp-smoke.js` testa os dois modos (DW x DW e DW x hoje) e
+  o acesso a `consincodw.*` — o usuário Oracle da API não lia esse schema antes.
+
+### A trava do worker
+
+`GET_LOCK('acpp_report_worker')` numa conexão dedicada do `poolGlobal`
+(`infrastructure/acpp/report/acpp-report-worker.lock.js`). A cada ciclo o
+worker confere `IS_USED_LOCK = CONNECTION_ID()`; se a conferência falha, abre
+outra conexão e pede a trava de novo.
+
+- **O problema** (08/12/2026): a trava do MySQL é da *sessão*. Numa queda de
+  rede o Node fecha o socket, mas o FIN não chega ao servidor, e a sessão
+  antiga continua viva segurando a trava até o keepalive TCP do Linux do
+  servidor derrubá-la (7200s + 9×75s ≈ 2h11). A queda foi das 23:04 às 23:07;
+  a fila ficou parada até 01:17, com o log repetindo "outro worker está com a
+  fila" sem outro worker nenhum.
+- **A correção** (09/12/2026): o worker guarda o `CONNECTION_ID()` de toda
+  sessão sua que segurou (ou pode ter segurado) a trava. Ao reabrir, se o
+  `GET_LOCK` falha e `IS_USED_LOCK` devolve exatamente um desses ids, a sessão
+  é órfã do próprio worker: ele dá `KILL <id>` pela conexão nova e pede a
+  trava de novo, esperando até 5s (o KILL é assíncrono). A fila volta no
+  primeiro ciclo depois que a rede volta (~5s), não em 2h.
+- **Nunca mata quem não é seu**: id que o processo não guardou é outro worker
+  de verdade (log "outro worker está com a fila (sessão N do MySQL)") e
+  continua esperando. Também não mata se o MySQL reiniciou depois que o id
+  foi guardado (`SHOW GLOBAL STATUS LIKE 'Uptime'` menor que o tempo
+  decorrido): o id pode ter sido reaproveitado por outra conexão. Se o KILL
+  for recusado, o id continua guardado e tenta no próximo ciclo.
+- Se a resposta do próprio `GET_LOCK` se perder, a conexão é destruída (não
+  volta ao pool) e o id dela é guardado — o MySQL pode ter concedido a trava a
+  ela.
+- O mesmo usuário MySQL pode dar `KILL` nas próprias sessões; não precisa de
+  `PROCESS`/`CONNECTION_ADMIN`.
+- **Keepalive curto foi avaliado e não adotado.** O `enableKeepAlive` do
+  mysql2 já vem ligado (atraso inicial = padrão do SO); encurtar o
+  `keepAliveInitialDelay` só faz o lado do *Node* perceber a queda mais cedo —
+  e o timeout de consulta (15s) já faz isso. Quem segura a trava é a sessão
+  no *servidor*, que só cai pelo keepalive do kernel do servidor (sysctl
+  `net.ipv4.tcp_keepalive_*` do 10.10.10.99, afeta tudo naquele host) ou por
+  `wait_timeout`. Um `wait_timeout` curto na sessão da trava a derrubaria no
+  meio de uma análise (a conexão fica ociosa por minutos enquanto o Oracle
+  trabalha). Além disso, o keepalive é opção do pool inteiro, compartilhado
+  com o resto da API.
+- Ao (re)obter a trava, o worker marca as "rodando" órfãs como interrompidas;
+  se isso falhar, tenta de novo no ciclo seguinte (antes ficava sem fazer).
 
 ---
 
@@ -243,9 +351,11 @@ resto da API (`ORACLE_*`).
 | Variável | Padrão | |
 |---|---|---|
 | `ACPP_ORACLE_EXPECTED_HOST` | `srvora01` | servidor aceito; `*` desliga a trava |
-| `ACPP_ORACLE_POOL_MAX` | `2` | conexões do pool do ACPP |
+| `ACPP_ORACLE_POOL_MAX` | `2` | conexões da fila das análises (`slow`) |
+| `ACPP_ORACLE_FAST_POOL_MAX` | `2` | conexões da fila rápida (`fast`: cadastros e simulador) |
+| `ACPP_ORACLE_FAST_CALL_TIMEOUT_MS` | `60000` | tempo máximo de uma consulta na fila rápida |
 | `ACPP_ORACLE_CALL_TIMEOUT_MS` | `120000` | tempo máximo de uma consulta (rotas) |
-| `ACPP_REPORTS_DIR` | `storage/acpp/reports` | onde a fila grava planilha e PDF |
+| `ACPP_PROFITABILITY_TIMEOUT_MS` | `270000` | tempo máximo da Lucratividade da tela (fica abaixo do `Timeout` do Apache, 300 s; o front espera 285 s). Cancelar ou fechar a tela interrompe a consulta no Oracle |
 | `ACPP_REPORT_POLL_SECONDS` | `5` | intervalo em que o worker olha a fila |
 | `ACPP_REPORT_CANCEL_CHECK_SECONDS` | `3` | intervalo da conferência de cancelamento |
 | `ACPP_REPORT_QUERY_TIMEOUT_MINUTES` | `30` | teto de cada consulta da análise |

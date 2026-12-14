@@ -137,11 +137,20 @@ tbody tr:nth-child(even) td { background: #F2F2F2; }
 .pagebreak { break-before: page; page-break-before: always; }
 `;
 
+/** Fundo das células destacadas (`highlight`), o `#F8D7DA` do reportlab. */
+const HIGHLIGHT = '#F8D7DA';
+
+/**
+ * Tabela. `highlight` (opcional): `[[linha, coluna], ...]`, linha contada a
+ * partir de 0 dentro de `rows` — a célula ganha fundo vermelho claro.
+ */
 function tableHtml(b) {
     const total = b.widths.reduce((s, w) => s + w, 0);
     const cols = b.widths.map(w => `<col style="width:${w}cm">`).join('');
     const head = `<tr>${b.header.map(h => `<th>${esc(h)}</th>`).join('')}</tr>`;
-    const body = b.rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+    const marked = new Set((b.highlight || []).map(([r, c]) => `${r}|${c}`));
+    const td = (c, i, j) => (marked.has(`${i}|${j}`) ? `<td style="background:${HIGHLIGHT}">${esc(c)}</td>` : `<td>${esc(c)}</td>`);
+    const body = b.rows.map((r, i) => `<tr>${r.map((c, j) => td(c, i, j)).join('')}</tr>`).join('');
     return `<table class="${b.keepTogether ? 'keep' : ''}" style="width:${total}cm"><colgroup>${cols}</colgroup><thead>${head}</thead><tbody>${body}</tbody></table>`;
 }
 

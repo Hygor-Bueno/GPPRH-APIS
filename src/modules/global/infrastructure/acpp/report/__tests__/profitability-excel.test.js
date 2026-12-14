@@ -8,7 +8,9 @@ const ExcelJS = require('exceljs');
 const { ProfitabilityReportBuilder } = require('../../../../application/acpp/report/profitability-report.builder');
 const { buildReportTexts } = require('../../../../domain/acpp/report/report-texts');
 const { EFFECTS } = require('../../../../domain/acpp/report/report.constants');
-const { buildProfitabilityWorkbook, col } = require('../profitability-excel');
+const { buildProfitabilityWorkbook, renderProfitabilityXlsx, col } = require('../profitability-excel');
+const { detect } = require('../../../../../../utils/file/mime-detector');
+const { scanForBinaryThreats, checkZipBomb } = require('../../../../../../utils/file/scanners');
 
 const catalog = {
     validStores: async () => [{ code: 1, name: 'MATRIZ' }],
@@ -125,5 +127,14 @@ describe('buildProfitabilityWorkbook', () => {
         const back = new ExcelJS.Workbook();
         await back.xlsx.load(buf);
         expect(back.worksheets).toHaveLength(11);
+    });
+
+    test('renderProfitabilityXlsx devolve Buffer que o FileService aceita (MIME real e zip bomb)', async () => {
+        const { ctx, texts } = await build({ b2b: true, validity: true });
+        const buf = await renderProfitabilityXlsx(ctx, texts);
+        expect(Buffer.isBuffer(buf)).toBe(true);
+        expect(detect(buf, 'xlsx')).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        expect(() => scanForBinaryThreats(buf, { allowWebScripts: false })).not.toThrow();
+        expect(() => checkZipBomb(buf)).not.toThrow();
     });
 });

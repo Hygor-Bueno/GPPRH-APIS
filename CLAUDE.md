@@ -207,16 +207,41 @@ Detalhes: [`docs/repp.md`](docs/repp.md). DDL: `GIPP-SQL/re-reserva-espacos-depl
   16127 (`domain/acpp/acpp.constants.js`) — não inventar fórmula. O DW só tem
   até ontem; hoje vem da base produção, somado na mesma chave.
 - O ACPP **não** usa o `oracleQuery` compartilhado: tem pool próprio
-  (`createOraclePool`, 2 conexões) para não tirar conexão do BPPP, e cada
+  (`createOraclePool`) para não tirar conexão do BPPP, e cada
   consulta confere `SERVER_HOST` = `srvora01` (o `srvora02` tem dados antigos e
   responde sem erro). Ver `repositories/oracle/acpp.oracle.connection.js`.
+- São **duas filas** (`lane`): `slow` (análises: lucratividade, estoque,
+  relatórios; 2 conexões) e `fast` (cadastros — lojas, árvore, compradores,
+  busca de produto/fornecedor — e simulador; 2 conexões, 60 s). Consulta nova
+  de cadastro ou simulador vai com `{ lane: 'fast' }`; nunca pôr consulta de
+  minutos na `fast`. No mesmo pool, duas análises seguravam as conexões e a
+  tela abria sem lojas/categorias (cancelado aos 30 s, 500 aos 60 s —
+  14/12/2026). Fila cheia sai 503 `ACPP_BUSY`, não 500.
+- Cadastros em cache por processo numa instância única (`sharedCatalog`):
+  pedidos simultâneos viram uma consulta, e vencido o prazo responde com o
+  que tem e atualiza por trás. Controller novo do ACPP usa `sharedCatalog()`,
+  não `new AcppCatalogUseCases`.
+- O `oracleQuery` compartilhado (5 conexões: BPPP, EPP, refeitório, MGPP,
+  MIEPP) tem tempo máximo por consulta (`ORACLE_CALL_TIMEOUT_MS`, padrão 45s):
+  estourou → conexão descartada e 504 `ORACLE_QUERY_TIMEOUT`; pool sem conexão
+  livre → 503 `ORACLE_BUSY`. Sem isso, 5 consultas presas derrubaram todas as
+  telas do Consinco em 11/12/2026 (NJS-040). Não tirar o limite.
 - Validar contra o Consinco real com `scripts/acpp-smoke.js` (imagem
   descartável, só leitura) antes de deploy que mexa no módulo.
-- A análise de Lucratividade (Excel + PDF) é **fila**: `POST /acpp/reports`
-  só grava em `acpp_reports`; quem gera é o worker `acpp-report-worker` (app
+- As análises de Lucratividade e de Estoque (Excel + PDF) são **fila**:
+  `POST /acpp/reports` e `POST /acpp/reports/stock` só gravam em `acpp_reports`; quem gera é o worker `acpp-report-worker` (app
   PM2, `instances: 1`). Nunca gerar análise dentro da API (cluster de 2,
-  minutos de Oracle + Chromium). Arquivos em `storage/acpp/reports`, nada é
-  apagado automaticamente. DDL: `repositories/mysql/acpp-reports.sql`.
+  minutos de Oracle + Chromium). Planilha e PDF vão pelo **FileService**
+  (`_files`, módulo `ACPP`, restrito na rota `/files/:fileId`); a fila guarda
+  só `xlsx_file_id`/`pdf_file_id`. Nunca gravar arquivo da fila direto em
+  pasta, e nunca subir um worker de teste contra o banco `global` de produção
+  — foi o que deixou a análise #1 sem arquivo em 09/12/2026. Nada é apagado
+  automaticamente. DDL: `repositories/mysql/acpp-reports.sql` (+
+  `acpp-reports-file-service.sql` e `acpp-reports-stock.sql` em tabela já
+  existente).
+- Análise de Estoque com duas datas: data passada vem do Consinco **DW**
+  (`consincodw.fato_estoque`), só hoje da base produção. Não ler histórico de
+  dias passados da produção (`mrl_prodestoquedia`): é o que pesaria nela.
 
 Detalhes, rotas e decisões: [`docs/acpp.md`](docs/acpp.md).
 
@@ -283,6 +308,61 @@ Travas (403), antes de qualquer registro:
 DDL: `GIPP-SQL/access-requests-deploy.sql`, depois
 `GIPP-SQL/access-revisao-deploy.sql`.
 
+### ⚠️ E-mail (SMTP Locaweb) — só pela fila, desligado por padrão
+
+- `src/infra/mail/mail.service.js` (`nodemailer` fixado em 10.6.1) entrega UMA
+  mensagem; não tem fila nem retentativa. **Nunca** chamar `send` dentro de
+  requisição HTTP (cluster de 2, SMTP lento): a rota só enfileira, quem envia
+  é o worker (Fase 2, `instances: 1`).
+- `MAIL_ENABLED` vem desligado (`MAIL_DISABLED`); `MAIL_REDIRECT_TO` manda
+  tudo para um endereço só (modo de teste, tira cc/bcc).
+- Anexo só como `content` em memória: `path`/`href` são recusados e o
+  transporte roda com `disableFileAccess`/`disableUrlAccess`.
+- `MailError.retryable` (de `classifyMailError`) decide retentativa: `EAUTH`
+  nunca (bloqueia a caixa), desconhecido nunca, timeout sim mas pode duplicar.
+- Validar no servidor com `scripts/mail-smoke.sh` (container descartável, só
+  leitura, sem build) antes de ligar.
+- Fila `mail_queue` (banco global): `POST /global/mail` só grava (202); o
+  worker `mail-sender` (PM2, `instances: 1`, `GET_LOCK` por ciclo) envia.
+  `sending` órfão vira `interrupted` e **nunca** é reenviado sozinho (pode ter
+  saído). Timeout também não repete. Outro módulo que queira mandar e-mail
+  chama `MailQueueUseCases.enqueue(..., { source: 'MODULO' })`, nunca o
+  `MailService` direto.
+- Anexos no `_files` com módulo `MAIL`, restrito em `/files/:fileId`.
+- Permissões `MAIL_SEND` (os próprios) e `MAIL_MANAGE` (todos); envio de
+  outra pessoa responde 404. Seed: `repositories/mysql/mail-permissions.sql`.
+- **Recebidos (Fase 4):** worker `mail-receiver` (PM2, `instances: 1`,
+  `GET_LOCK('mail_receiver')`) lê a caixa por IMAP em **somente leitura**
+  (`readOnly`/`BODY.PEEK`) — nunca marcar como lido, mover ou apagar. Desligado
+  por padrão (`MAIL_IMAP_ENABLED`); ligar só na caixa DEDICADA, nunca em caixa
+  pessoal. Na primeira vez só anota o ponto (sem histórico). Resposta liga ao
+  envio pelo Message-ID (`replied_at`), devolução vira `bounced`. `MAIL_SEND`
+  vê só o que responde a envio seu; mensagem solta é de `MAIL_MANAGE`. Anexo
+  recebido sai sempre como download. DDL: `repositories/mysql/mail-inbox.sql`
+  (rodar ANTES do deploy). Validar com `scripts/mail-smoke.sh --imap`.
+- **Caixas por colaborador (Fase 5):** `mail_accounts` (TI cadastra, senha
+  **cifrada** AES-256-GCM com `MAIL_ACCOUNTS_KEY`, presa ao endereço) e
+  `mail_account_users` (N:N, padrão/cargo/ramal; `_user` não muda). Senha
+  nunca sai em resposta nem log; só `SQL_FIND_SECRET` lê `password_enc`.
+  `POST /mail` com `account_id` (ausente = padrão). Quem tem caixa ligada
+  **não** sai pela do sistema (`0` → 403 `MAIL_ACCOUNT_REQUIRED`; caixa fora do
+  ar → 409, nunca cai na do sistema). Remetente e assinatura são fotografados
+  na fila. Cargo da assinatura: sugestão da função no Protheus
+  (`SRA.RA_CODFUNC` → `SRJ.RJ_DESC`, tabela da empresa por `_user.table_protheus`,
+  só da lista `COMPANY_TABLES`), a TI edita. `EAUTH` numa caixa → `invalid_credentials`
+  e os e-mails dela **parados sem gastar tentativa** (nunca insistir). Cópia em
+  Enviados (`APPEND`) é a única escrita numa caixa e falhar nela não desfaz o
+  envio. Gestão só `MAIL_ACCOUNTS_MANAGE`. DDL: `repositories/mysql/mail-accounts.sql`.
+- **HTML e resposta:** HTML vindo da API (`source === 'API'`) passa sempre por
+  `sanitizeMailHtml` (`infra/mail/mail-html.js`, `sanitize-html` fixado em
+  2.17.1 — a 2.18 é ESM e quebra o Jest). Responder = `reply_inbox_id`; só
+  recebido que a pessoa vê (senão 404), e a fila fotografa
+  `in_reply_to`/`reply_references` (Message-ID validado, máx. 20). Sugestão de
+  destinatário só dos envios da própria pessoa. DDL: `mail-reply.sql` (ANTES
+  do deploy).
+
+Detalhes e fases: [`docs/mail.md`](docs/mail.md).
+
 ## Permissões EPP
 | Código | Escopo |
 |---|---|
@@ -319,6 +399,7 @@ Papéis: `CPPP_RH` (USE + ADJUST) e `CPPP_MANAGER` (os três). Seed em
 Não herda de `EPP_USE` (margem é do comercial). Seed:
 `src/modules/global/repositories/mysql/acpp-permissions.sql`
 
+<<<<<<< HEAD
 ## Permissões OCPP
 | Código | Escopo |
 |---|---|
@@ -333,3 +414,14 @@ Não herda de `EPP_USE` (margem é do comercial). Seed:
 | `OCPP_NATURE_UPDATE` | Editar e ativar/desativar natureza |
 
 Papéis: `OCPP_VIEWER`, `OCPP_OPERATOR`, `OCPP_MANAGER`, `OCPP_BO_OPERATOR`, `OCPP_NATURE_MANAGER`.
+=======
+## Permissões MAIL
+| Código | Escopo |
+|---|---|
+| `MAIL_SEND` | Enviar e-mail pelo sistema; ver e cancelar os próprios envios (`/mail`) |
+| `MAIL_MANAGE` | Ver e cancelar os envios de todos (inclui `MAIL_SEND`) |
+| `MAIL_ACCOUNTS_MANAGE` | Cadastrar caixas por colaborador (senha), ligar pessoas, testar conexão (`/mail/accounts`) — TI; não herda de `MAIL_MANAGE` |
+
+Seed: `src/modules/global/repositories/mysql/mail-permissions.sql` e
+`mail-accounts.sql` (`MAIL_ACCOUNTS_MANAGE`)
+>>>>>>> b38b1795c75f86879e9c4bc67aef5bd8b186857b

@@ -24,6 +24,17 @@ const {
     GROUP_BY, ORDER_BY, ORDER_BY_NEEDS_BASE, PROFITABILITY_CRITERIA,
 } = require('../../../domain/acpp/acpp.constants');
 
+/**
+ * Quantos grupos mandar. Sem `limit` (ou 0): todos — cortar e somar o resto em
+ * `others` fazia a tela ordenar, filtrar e somar sobre parte dos grupos.
+ * Com `limit` positivo (ex.: o assistente pedindo um "top 10"), corta e soma
+ * o resto em `others`, sem teto.
+ */
+function groupLimit(value) {
+    const n = clampInt(value, 0, 0, Number.MAX_SAFE_INTEGER);
+    return n > 0 ? n : Infinity;
+}
+
 class AcppProfitabilityUseCases {
     /**
      * @param {{
@@ -42,11 +53,14 @@ class AcppProfitabilityUseCases {
      * @param {{
      *   stores?:*, start:string, end:string, baseStart?:string, baseEnd?:string,
      *   groupBy?:string, products?:*, categories?:*, buyers?:*, suppliers?:*, channels?:*,
-     *   orderBy?:string, order?:string, limit?:number
-     * }} q
+     *   orderBy?:string, order?:string, limit?:number|string
+     * }} q - `limit` ausente ou 0 = todos os grupos (padrão: a tela soma e
+     *   ordena por conta própria, e grupo cortado viraria número irreal).
+     * @param {{signal?: AbortSignal}} [options] - abortar (a tela cancelou ou
+     *   fechou) interrompe a consulta no Oracle e libera a conexão do pool.
      * @throws {AppError} 400 `ACPP_INVALID_PARAM` com a correção esperada
      */
-    async getProfitability(q) {
+    async getProfitability(q, { signal } = {}) {
         const now = this.clock();
         const today = now.date;
         const groupBy = q.groupBy || 'total';
@@ -92,9 +106,9 @@ class AcppProfitabilityUseCases {
         // Até ontem: DW. Hoje (se o período pedir): base produção, em paralelo.
         const includesToday = contains(period, today) || contains(base, today);
         const [dwRows, todayRows] = await Promise.all([
-            this.oracleRepository.sumProfitability({ ...params, source: 'dw' }),
+            this.oracleRepository.sumProfitability({ ...params, source: 'dw' }, { signal }),
             includesToday
-                ? this.oracleRepository.sumProfitability({ ...params, source: 'today', today })
+                ? this.oracleRepository.sumProfitability({ ...params, source: 'today', today }, { signal })
                 : Promise.resolve([]),
         ]);
 
@@ -106,7 +120,7 @@ class AcppProfitabilityUseCases {
             groupBy,
             orderBy,
             order,
-            limit: clampInt(q.limit, 15, 1, 100),
+            limit: groupLimit(q.limit),
             storeNames: new Map(validStores.map(s => [s.code, s.name])),
             criteria: PROFITABILITY_CRITERIA,
         });

@@ -13,18 +13,23 @@ const { respond } = require('../../../utils/respond');
 const { acppReportsConfig } = require('../../../config/acpp-reports');
 const { AcppReportUseCases } = require('../application/acpp/report/acpp-report.use-cases');
 const { ProfitabilityReportBuilder } = require('../application/acpp/report/profitability-report.builder');
-const { AcppCatalogUseCases } = require('../application/acpp/catalog/acpp-catalog.use-cases');
+const { StockReportBuilder } = require('../application/acpp/report/stock-report.builder');
+const { sharedCatalog } = require('../infrastructure/acpp/acpp-catalog.shared');
 const { MysqlReportJobRepository } = require('../infrastructure/acpp/mysql-report-job.repository');
 const { OracleReportRepository } = require('../infrastructure/acpp/oracle-report.repository');
-const { OracleCatalogRepository } = require('../infrastructure/acpp/oracle-catalog.repository');
+const { AcppReportFileStorage } = require('../infrastructure/acpp/report/acpp-report-file.storage');
+
+const profitabilityBuilder = new ProfitabilityReportBuilder({
+    oracleRepository: new OracleReportRepository(),
+    catalog: sharedCatalog(),
+});
 
 const useCases = new AcppReportUseCases({
     repository: new MysqlReportJobRepository(),
     // Só o `resolveRequest` (validar e nomear filtros) roda na API.
-    builder: new ProfitabilityReportBuilder({
-        oracleRepository: new OracleReportRepository(),
-        catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
-    }),
+    builder: profitabilityBuilder,
+    stockBuilder: new StockReportBuilder({ oracleRepository: new OracleReportRepository(), scopeResolver: profitabilityBuilder }),
+    files: new AcppReportFileStorage(),
     config: acppReportsConfig,
 });
 
@@ -46,6 +51,22 @@ async function createReport(req, res) {
         p1_end: b.p1_end,
         p2_start: b.p2_start,
         p2_end: b.p2_end,
+        categories: b.categories,
+        buyers: b.buyers,
+        products: b.products,
+        suppliers: b.suppliers,
+    }, req.user);
+    return respond.created(res, job);
+}
+
+/** POST /acpp/reports/stock — Análise de Estoque (hoje, ou Data 1 x Data 2). */
+async function createStockReport(req, res) {
+    const b = req.body;
+    const job = await useCases.createStockReport({
+        mode: b.mode,
+        d1: b.d1,
+        d2: b.d2,
+        stores: b.stores,
         categories: b.categories,
         buyers: b.buyers,
         products: b.products,
@@ -87,6 +108,7 @@ function sendReportFile(type) {
 
 module.exports = {
     createReport,
+    createStockReport,
     listReports,
     cancelReport,
     downloadXlsx: sendReportFile('xlsx'),

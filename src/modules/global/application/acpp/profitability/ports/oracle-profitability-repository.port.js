@@ -5,8 +5,12 @@
  */
 
 class OracleProfitabilityRepositoryPort {
-    /** @param {object} params - ver `buildProfitabilityQuery` @returns {Promise<object[]>} */
-    sumProfitability(params) { throw new Error('Not implemented'); }
+    /**
+     * @param {object} params - ver `buildProfitabilityQuery`
+     * @param {{signal?: AbortSignal}} [options] - abortar interrompe a consulta no banco
+     * @returns {Promise<object[]>}
+     */
+    sumProfitability(params, options) { throw new Error('Not implemented'); }
 }
 
 module.exports = { OracleProfitabilityRepositoryPort };

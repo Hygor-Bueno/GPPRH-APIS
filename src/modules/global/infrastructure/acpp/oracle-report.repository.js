@@ -12,6 +12,7 @@ const {
     findReportB2bClients,
     findReportVerbas,
 } = require('../../repositories/oracle/acpp.oracle.queries');
+const stockQueries = require('../../repositories/oracle/acpp-stock-report.oracle.queries');
 
 class OracleReportRepository extends OracleReportRepositoryPort {
     async findReportSales(params, options) {
@@ -24,6 +25,24 @@ class OracleReportRepository extends OracleReportRepositoryPort {
 
     async findReportVerbas(params, options) {
         return findReportVerbas(params, options);
+    }
+
+    // ─── Análise de Estoque ──────────────────────────────────────────────
+
+    async findStockReportItems(scope, options) {
+        return stockQueries.findStockReportItems(scope, options);
+    }
+
+    async findStockReportLots(scope, options) {
+        return stockQueries.findStockReportLots(scope, options);
+    }
+
+    async findStockReportOtherLocations(scope, options) {
+        return stockQueries.findStockReportOtherLocations(scope, options);
+    }
+
+    async findStockReportHistory(params, options) {
+        return stockQueries.findStockReportHistory(params, options);
     }
 }
 

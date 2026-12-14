@@ -9,13 +9,12 @@
 
 const { respond } = require('../../../utils/respond');
 const { AcppPricingUseCases } = require('../application/acpp/pricing/acpp-pricing.use-cases');
-const { AcppCatalogUseCases } = require('../application/acpp/catalog/acpp-catalog.use-cases');
+const { sharedCatalog } = require('../infrastructure/acpp/acpp-catalog.shared');
 const { OraclePricingRepository } = require('../infrastructure/acpp/oracle-pricing.repository');
-const { OracleCatalogRepository } = require('../infrastructure/acpp/oracle-catalog.repository');
 
 const useCases = new AcppPricingUseCases({
     oracleRepository: new OraclePricingRepository(),
-    catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
+    catalog: sharedCatalog(),
 });
 
 /**

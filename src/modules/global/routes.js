@@ -67,10 +67,6 @@ const mgppPercentageController = require('./controllers/mgpp-percentage.controll
 const mgppInventoryConfigsController = require('./controllers/mgpp-inventory-configs.controller');
 const mgppInventoryController = require('./controllers/mgpp-inventory.controller');
 const activeDirectoryUsersController = require('./controllers/ActiveDirectoryUsers.controller');
-const mieppRoutes = require('./miepp.routes');
-const cpppRoutes = require('./cppp.routes');
-const reppRoutes = require('./repp.routes');
-const acppRoutes = require('./acpp.routes');
 const ocppMigrationRoutes = require('./ocpp-migration.routes'); // TEMPORÁRIO — migração das planilhas e dos B.O.s
 const ocppNatureController = require('./controllers/ocpp-nature.controller');
 const ocppOccurrenceController = require('./controllers/ocpp-occurrence.controller');
@@ -78,6 +74,11 @@ const ocppPoliceReportController = require('./controllers/ocpp-police-report.con
 const ocppAccess = require('./domain/ocpp/ocpp-access.rules');
 const ocppSchema = require('../../schemas/ocpp.schema');
 const { MAX_UPDATE_MEDIA: OCPP_MAX_UPDATE_MEDIA } = require('./domain/ocpp/ocpp.enums');
+const mieppRoutes = require('./miepp.routes');
+const cpppRoutes = require('./cppp.routes');
+const reppRoutes = require('./repp.routes');
+const acppRoutes = require('./acpp.routes');
+const mailRoutes = require('./mail.routes');
 const { upload: fileUpload } = require('../../utils/file/file.service');
 const authMiddleware = require('../../middlewares/auth.middleware');
 const upload = require('../../middlewares/upload.middleware');
@@ -2736,7 +2737,11 @@ router.put('/gapp/operator/:id',
 
 /**
  * @route GET /gapp/maintenance-process
- * @description Retorna processos de manutenção.
+ * @description Retorna processos de manutenção com os dados que identificam o ativo
+ * (asset_type, license_plates, imei_1/imei_2, sim_number, identifier_value).
+ * Filtros: license_plates, imei, serial_number (parte do valor), date_start/date_end
+ * (AAAA-MM-DD, sobre a abertura) e status_process (0 em andamento, 1 finalizado, 2 cancelado).
+ * Ordem: em andamento, finalizados e cancelados; dentro de cada status, os mais recentes primeiro.
  * @access Requer `GAPP_VIEW_MAINTENANCE_PROCESS`
  */
 router.get('/gapp/maintenance-process',
@@ -2747,7 +2752,9 @@ router.get('/gapp/maintenance-process',
 
 /**
  * @route GET /gapp/maintenance-process/:id
- * @description Retorna um processos de manutenção especifico.
+ * @description Retorna um processo de manutenção: dados do ativo (série, local, ciclo de
+ * vida, condição), `process_logs` e `holders` (colaboradores com vínculo ativo no ativo).
+ * 404 se não existir.
  * @access Requer `GAPP_VIEW_MAINTENANCE_PROCESS`
  */
 router.get('/gapp/maintenance-process/:id',
@@ -2778,6 +2785,19 @@ router.put('/gapp/maintenance-process/:id',
     asyncHandler(gappMaintenanceProcessController.updateMaitenanceProcess)
 )
 
+
+/**
+ * @route PATCH /gapp/maintenance-process/:id/cancel
+ * @description Cancela o processo: status 0 (em andamento) → 2 (cancelado).
+ * O histórico é mantido. 404 inexistente; 409 `GAPP_MAINTENANCE_PROCESS_NOT_IN_PROGRESS`
+ * se já estiver finalizado ou cancelado.
+ * @access Requer `GAPP_UPDATE_MAINTENANCE_PROCESS`
+ */
+router.patch('/gapp/maintenance-process/:id/cancel',
+    authMiddleware,
+    canAll(['GAPP_UPDATE_MAINTENANCE_PROCESS']),
+    asyncHandler(gappMaintenanceProcessController.cancelMaintenanceProcess)
+)
 
 /**
  * @route POST /gapp/maintenance-process-logs
@@ -3480,6 +3500,15 @@ router.use('/spaces', reppRoutes);
 router.use('/acpp', acppRoutes);
 
 /**
+ * Envio de e-mail (SMTP da Locaweb). A API só enfileira; quem envia é o
+ * worker `mail-sender`. Roteador próprio (`mail.routes.js`); detalhes em
+ * `docs/mail.md`.
+ *
+ * Prefixo final: `/api/v1/global/mail/...`
+ */
+router.use('/mail', mailRoutes);
+
+/*
  * OCPP — migração TEMPORÁRIA das planilhas de ocorrências e dos B.O.s do
  * legado (só `SYSTEM_OWNER`). Roteador próprio para sair com uma linha quando
  * terminar (`docs/ocpp-migracao-ocorrencias.md`).

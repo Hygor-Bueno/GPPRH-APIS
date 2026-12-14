@@ -17,6 +17,18 @@
  * interrompidas — senão um segundo worker (subido à mão) interromperia a
  * análise que o primeiro está fazendo.
  *
+ * A trava é da SESSÃO do MySQL, e numa queda de rede a sessão antiga continua
+ * viva no servidor (o FIN do Node não chega) segurando a trava por ~2h11, até
+ * o keepalive TCP do servidor derrubá-la — foi o que parou a fila de 23:04 a
+ * 01:17 em 08/12/2026. Por isso o worker guarda o `CONNECTION_ID()` de cada
+ * sessão sua que segurou a trava: se ao reabrir o `GET_LOCK` falha e
+ * `IS_USED_LOCK` aponta exatamente esse id, a sessão é órfã nossa e leva um
+ * `KILL` pela conexão nova (só se o MySQL não reiniciou desde então — o id
+ * poderia ser de outra conexão). Id que este processo não guardou nunca é
+ * morto: outro worker de verdade continua esperando a vez. Keepalive curto no
+ * mysql2 foi avaliado e não resolve (só acelera o lado do Node). Detalhes em
+ * `infrastructure/acpp/report/acpp-report-worker.lock.js` e docs/acpp.md.
+ *
  * Uso: `node src/workers/acpp-report-worker.js`
  *
  * @module workers/acpp-report-worker
@@ -30,14 +42,20 @@ const { poolGlobal } = require('../config/mysql');
 const { acppReportsConfig } = require('../config/acpp-reports');
 const { AcppReportRunner } = require('../modules/global/application/acpp/report/acpp-report.runner');
 const { ProfitabilityReportBuilder } = require('../modules/global/application/acpp/report/profitability-report.builder');
+const { StockReportBuilder } = require('../modules/global/application/acpp/report/stock-report.builder');
+const { REPORT_KIND } = require('../modules/global/domain/acpp/report/report-job.rules');
+const { buildStockPdfContent } = require('../modules/global/domain/acpp/report/stock-pdf-content');
+const { renderStockXlsx } = require('../modules/global/infrastructure/acpp/report/stock-excel');
 const { AcppCatalogUseCases } = require('../modules/global/application/acpp/catalog/acpp-catalog.use-cases');
 const { MysqlReportJobRepository } = require('../modules/global/infrastructure/acpp/mysql-report-job.repository');
 const { OracleReportRepository } = require('../modules/global/infrastructure/acpp/oracle-report.repository');
 const { OracleCatalogRepository } = require('../modules/global/infrastructure/acpp/oracle-catalog.repository');
-const { writeProfitabilityXlsx } = require('../modules/global/infrastructure/acpp/report/profitability-excel');
+const { renderProfitabilityXlsx } = require('../modules/global/infrastructure/acpp/report/profitability-excel');
 const { renderProfitabilityPdf } = require('../modules/global/infrastructure/acpp/report/profitability-pdf');
+const { AcppReportFileStorage } = require('../modules/global/infrastructure/acpp/report/acpp-report-file.storage');
 const { PuppeteerTaskDossierRenderer } = require('../modules/global/infrastructure/gtpp/puppeteer-task-dossier.renderer');
 const { closeAcppPool } = require('../modules/global/repositories/oracle/acpp.oracle.connection');
+const { AcppReportWorkerLock } = require('../modules/global/infrastructure/acpp/report/acpp-report-worker.lock');
 
 const LOCK_NAME = 'acpp_report_worker';
 const TAG = '[acpp:report]';
@@ -49,45 +67,50 @@ const pdfRenderer = new PuppeteerTaskDossierRenderer({
     },
 });
 
+const oracleReportRepository = new OracleReportRepository();
+const profitabilityBuilder = new ProfitabilityReportBuilder({
+    oracleRepository: oracleReportRepository,
+    catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
+    queryTimeoutMs: acppReportsConfig.queryTimeoutMs,
+});
+
 const runner = new AcppReportRunner({
     repository: new MysqlReportJobRepository(),
-    builder: new ProfitabilityReportBuilder({
-        oracleRepository: new OracleReportRepository(),
-        catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
-        queryTimeoutMs: acppReportsConfig.queryTimeoutMs,
-    }),
-    writeXlsx: writeProfitabilityXlsx,
+    builder: profitabilityBuilder,
+    renderXlsx: renderProfitabilityXlsx,
     renderPdf: content => renderProfitabilityPdf(pdfRenderer, content),
+    kinds: {
+        [REPORT_KIND.STOCK]: {
+            builder: new StockReportBuilder({
+                oracleRepository: oracleReportRepository,
+                scopeResolver: profitabilityBuilder,
+                queryTimeoutMs: acppReportsConfig.queryTimeoutMs,
+            }),
+            renderXlsx: ctx => renderStockXlsx(ctx),
+            pdfContent: ctx => buildStockPdfContent(ctx),
+            result: ctx => ({ summary: ctx.totals }),
+        },
+    },
+    files: new AcppReportFileStorage(),
     config: acppReportsConfig,
 });
 
 let shuttingDown = false;
 let timer = null;
-/** Conexão que segura o `GET_LOCK` (a trava do MySQL pertence à sessão). */
-let lockConn = null;
+/** Trava da fila (`GET_LOCK` numa conexão dedicada; ver o cabeçalho). */
+const workerLock = new AcppReportWorkerLock({ pool: poolGlobal, name: LOCK_NAME, tag: TAG });
+/** Recuperar as órfãs fica pendente até dar certo, mesmo se falhar logo depois de obter a trava. */
+let recoveryPending = false;
 
-/** Garante a trava; na primeira vez que a obtém, recupera as órfãs. */
+/** Garante a trava; sempre que a (re)obtém, recupera as órfãs. */
 async function ensureLock() {
-    if (lockConn) {
-        try {
-            const [[row]] = await lockConn.query('SELECT IS_USED_LOCK(?) = CONNECTION_ID() AS mine', [LOCK_NAME]);
-            if (Number(row.mine) === 1) return true;
-        } catch (error) {
-            console.warn(`${TAG} conexão da trava caiu (${error.message}); reabrindo.`);
-        }
-        try { lockConn.destroy(); } catch { /* já perdida */ }
-        lockConn = null;
+    const { held, acquired } = await workerLock.ensure();
+    if (!held) return false;
+    if (acquired) recoveryPending = true;
+    if (recoveryPending) {
+        await runner.recoverInterrupted();
+        recoveryPending = false;
     }
-
-    const conn = await poolGlobal.getConnection();
-    const [[lock]] = await conn.query('SELECT GET_LOCK(?, 0) AS ok', [LOCK_NAME]);
-    if (Number(lock.ok) !== 1) {
-        conn.release();
-        console.warn(`${TAG} outro worker está com a fila; aguardando.`);
-        return false;
-    }
-    lockConn = conn;
-    await runner.recoverInterrupted();
     return true;
 }
 
@@ -122,7 +145,7 @@ async function shutdown(signal) {
     if (timer) clearTimeout(timer);
     // A análise em andamento fica "rodando"; o próximo boot a marca como
     // interrompida (o PM2 não espera minutos de Oracle).
-    try { lockConn?.destroy(); } catch { /* ignora */ }
+    workerLock.release();
     await closeAcppPool().catch(() => {});
     process.exit(0);
 }
@@ -130,7 +153,7 @@ async function shutdown(signal) {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
-console.log(`${TAG} worker iniciado — fila a cada ${acppReportsConfig.pollMs / 1000}s, arquivos em ${acppReportsConfig.reportsDir}.`);
+console.log(`${TAG} worker iniciado — fila a cada ${acppReportsConfig.pollMs / 1000}s, arquivos pelo FileService (storage/uploads/ACPP).`);
 
 runOnce()
     .catch((error) => console.error(`${TAG} primeiro ciclo falhou:`, error.message))

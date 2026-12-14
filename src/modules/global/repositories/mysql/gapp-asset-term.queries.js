@@ -217,6 +217,7 @@ function sqlSetAssetTermStatus() {
 }
 
 module.exports = {
+    ASSET_TYPE_SQL,
     sqlListAssetTerms, sqlCountAssetTerms, sqlGetAssetTermById,
     sqlCheckActiveExists, sqlCountFileReferences,
     sqlInsertAssetTerm, buildInsertAssetTermParams,

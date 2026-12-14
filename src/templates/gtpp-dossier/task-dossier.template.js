@@ -1,4 +1,6 @@
 'use strict';
+
+const { marksToHtml } = require('../../utils/text/marks');
 /**
  * GTPP — Dossiê da Tarefa (template de PDF)
  *
@@ -6,7 +8,7 @@
  * buildPdfHeaderTemplate(opts)   => string   (headerTemplate do Puppeteer)
  * buildPdfFooterTemplate(opts)   => string   (footerTemplate do Puppeteer)
  *
- * Funções puras: sem I/O, sem banco, sem dependências. Todo texto vindo do
+ * Funções puras: sem I/O, sem banco (só as marcas de `utils/text/marks`). Todo texto vindo do
  * usuário passa por esc(); cores, data URIs e links passam por validação
  * antes de entrar em atributos.
  *
@@ -78,6 +80,15 @@ function clip(value, max) {
 function richText(value, max, cutNotice) {
   const c = clip(value, max);
   return esc(c.text) + (c.cut ? ` <span class="cut-note">${esc(cutNotice || '(texto truncado)')}</span>` : '');
+}
+
+/**
+ * Texto de chat/comentário: as marcas do WhatsApp (*negrito*, listas...) vêm
+ * desenhadas. `marksToHtml` escapa cada pedaço — continua sem HTML do usuário.
+ */
+function marksText(value, max, cutNotice) {
+  const c = clip(value, max);
+  return marksToHtml(c.text) + (c.cut ? ` <span class="cut-note">${esc(cutNotice || '(texto truncado)')}</span>` : '');
 }
 
 function safeColor(c) {
@@ -382,6 +393,11 @@ p{ margin:0; }
 .muted{ color:var(--c-muted); }
 .num{ font-variant-numeric:tabular-nums; }
 .pre{ white-space:pre-wrap; overflow-wrap:anywhere; }
+.marks{ overflow-wrap:anywhere; }
+.marks ul,.marks ol{ margin:2px 0; padding-left:18px; }
+.marks blockquote{ margin:2px 0; padding-left:8px; border-left:2px solid #C9CED4; color:#555; }
+.marks code{ font-family:Consolas,monospace; background:#F1F3F5; padding:0 3px; border-radius:3px; }
+.marks a{ color:inherit; }
 .wrap{ overflow-wrap:anywhere; }
 .nowrap{ white-space:nowrap; overflow-wrap:normal !important; }
 .cut-note{ color:var(--c-muted); font-style:italic; font-size:var(--fs-xs); white-space:nowrap; }
@@ -724,7 +740,7 @@ function renderItemCard(it, registry) {
       const atts = reg.comments[i] || [];
       return `<li class="comment">
         <div class="comment-head"><b>${esc(c.author || '—')}</b> <span class="muted">· ${esc(fmtDateTime(c.created_at))}</span></div>
-        ${c.text ? `<div class="comment-text pre">${richText(c.text, LIMITS.COMMENT_TEXT_MAX)}</div>` : ''}
+        ${c.text ? `<div class="comment-text marks">${marksText(c.text, LIMITS.COMMENT_TEXT_MAX)}</div>` : ''}
         ${atts.length ? `<div class="thumbs">${atts.map(renderThumb).join('')}</div>` : ''}
       </li>`;
     }).join('')}</ul>`);
@@ -824,7 +840,7 @@ function renderChat(d, registry) {
       lastDay = k;
       const att = registry.byMessage.get(m);
       return `${head}<div class="msg"><span class="t">${esc(fmtTime(m.created_at))}</span><span class="a">${esc(m.author || '—')}</span><div>
-        ${m.text ? `<div class="pre">${richText(m.text, LIMITS.CHAT_TEXT_MAX)}</div>` : ''}
+        ${m.text ? `<div class="marks">${marksText(m.text, LIMITS.CHAT_TEXT_MAX)}</div>` : ''}
         ${att ? `<div class="att-ref">${icon(attachmentIcon(att.type))}<b>${esc(att.ref)}</b> ${linkTo(att.url, esc(att.name), 'lnk-text')}</div>` : ''}
       </div></div>`;
     }).join('');

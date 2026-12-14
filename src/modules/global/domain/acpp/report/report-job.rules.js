@@ -21,7 +21,7 @@ const REPORT_STATUS = Object.freeze({
 
 const ACTIVE_STATUSES = Object.freeze([REPORT_STATUS.QUEUED, REPORT_STATUS.RUNNING]);
 
-const REPORT_KIND = Object.freeze({ PROFITABILITY: 'profitability' });
+const REPORT_KIND = Object.freeze({ PROFITABILITY: 'profitability', STOCK: 'stock' });
 
 const REPORT_FILE_TYPES = Object.freeze(['xlsx', 'pdf']);
 
@@ -56,7 +56,8 @@ const brDash = iso => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice
 
 /**
  * Nome do arquivo baixado, como o Python:
- * `Analise_Lucratividade_{lojas}_{filtros}_{p1}_a_{p1}_x_{p2}_a_{p2}_gerado_{dia}.xlsx`.
+ * `Analise_Lucratividade_{lojas}_{filtros}_{p1}_a_{p1}_x_{p2}_a_{p2}_gerado_{dia}.xlsx`, ou
+ * `Analise_Estoque_{lojas}_{filtros}[_{data1}_x_{data2}]_gerado_{dia}.xlsx` no estoque.
  * @param {{ request: object, p1_start:string, p1_end:string, p2_start:string, p2_end:string,
  *   created_at:string, finished_at?:string|null }} job
  * @param {'xlsx'|'pdf'} ext
@@ -66,12 +67,19 @@ function downloadFileName(job, ext) {
     const extra = [r.categoriesLabel, r.buyersLabel, r.suppliersLabel, r.productsLabel]
         .filter(Boolean).map(s => `_${s}`).join('');
     const generated = brDash(String(job.finished_at || job.created_at || '').slice(0, 10));
-    const name = `Analise_Lucratividade_${r.storesLabel || 'Lojas'}${extra}_${brDash(job.p1_start)}_a_${brDash(job.p1_end)}_x_`
+    const name = job.kind === REPORT_KIND.STOCK
+        ? `Analise_Estoque_${r.storesLabel || 'Lojas'}${extra}${job.p1_start ? `_${brDash(job.p1_start)}_x_${brDash(job.p2_start)}` : ''}`
+            + `_gerado_${generated}.${ext}`
+        : `Analise_Lucratividade_${r.storesLabel || 'Lojas'}${extra}_${brDash(job.p1_start)}_a_${brDash(job.p1_end)}_x_`
         + `${brDash(job.p2_start)}_a_${brDash(job.p2_end)}_gerado_${generated}.${ext}`;
     return name.replace(/ /g, '_').replace(/[,:]/g, '').replace(/\//g, '-').replace(/[\\?*"<>|]/g, '');
 }
 
-/** Nome do arquivo gravado no disco (o de download é montado na hora). */
+/**
+ * Nome curto com que o arquivo entra no `_files` (o de download é montado na
+ * hora). Curto de propósito: o `FileService` corta o nome em 200 caracteres,
+ * e o de download, com filtros, passa disso e perderia a extensão.
+ */
 const storedFileName = (id, ext) => `acpp-report-${String(id).padStart(6, '0')}.${ext}`;
 
 /**
@@ -85,12 +93,15 @@ function toPublicJob(row, { position = null, canCancel = false } = {}) {
     return {
         id: Number(row.id),
         kind: row.kind,
+        /** Estoque: `today` (só a foto de hoje) ou `compare` (Data 1 x Data 2). */
+        mode: row.kind === REPORT_KIND.STOCK ? (request.mode || 'today') : null,
         status: row.status,
         message: row.message,
         requested_by: { id: Number(row.requested_by), name: row.requested_by_name },
         stores: request.storesLabel || '',
         filters: row.filters_label || '',
-        p1: { start: row.p1_start, end: row.p1_end },
+        /** Estoque só de hoje não tem período 1. */
+        p1: row.p1_start ? { start: row.p1_start, end: row.p1_end } : null,
         p2: { start: row.p2_start, end: row.p2_end },
         created_at: row.created_at,
         started_at: row.started_at,
@@ -100,10 +111,12 @@ function toPublicJob(row, { position = null, canCancel = false } = {}) {
         queue_position: row.status === REPORT_STATUS.QUEUED ? position : null,
         margin0: row.margin0 === null || row.margin0 === undefined ? null : Number(row.margin0),
         margin1: row.margin1 === null || row.margin1 === undefined ? null : Number(row.margin1),
+        /** Estoque: valor (custo) e itens com saldo hoje; v1/v2 = valor nas duas datas da comparação. */
+        summary: row.summary && typeof row.summary === 'object' ? row.summary : null,
         warnings: Array.isArray(row.warnings) ? row.warnings : [],
         can_cancel: canCancel && ACTIVE_STATUSES.includes(row.status),
-        files: done && row.xlsx_file && row.pdf_file
-            ? { xlsx: downloadFileName(row, 'xlsx'), pdf: downloadFileName(row, 'pdf') }
+        files: done && row.xlsx_file_id && row.pdf_file_id
+            ?{ xlsx: downloadFileName(row, 'xlsx'), pdf: downloadFileName(row, 'pdf') }
             : null,
     };
 }

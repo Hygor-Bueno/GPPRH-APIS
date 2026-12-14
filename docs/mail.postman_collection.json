@@ -1,0 +1,80 @@
+{
+  "info": {
+    "name": "GIPP — E-mail (/global/mail)",
+    "description": "Teste do envio de e-mail. Rode 'Login' primeiro: o Postman guarda o cookie accessToken e as outras chamadas usam. Ajuste a variável baseUrl para a URL do backend interno (termina em /api/v1). Com MAIL_REDIRECT_TO no .env do servidor, TODO e-mail vai só para o endereço de teste.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://SEU-BACKEND-INTERNO/api/v1" },
+    { "key": "username", "value": "" },
+    { "key": "password", "value": "" },
+    { "key": "to", "value": "voce@empresa.com.br" },
+    { "key": "mailId", "value": "1" }
+  ],
+  "item": [
+    {
+      "name": "1. Login (guarda o cookie)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}" },
+        "url": "{{baseUrl}}/global/login"
+      }
+    },
+    {
+      "name": "2. Configuração (ligado? modo de teste? limites)",
+      "request": { "method": "GET", "url": "{{baseUrl}}/global/mail/settings" }
+    },
+    {
+      "name": "3. Enviar (JSON)",
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "const body = pm.response.json();",
+          "if (body && body.data && body.data.id) pm.collectionVariables.set('mailId', body.data.id);"
+        ] }
+      }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"to\": \"{{to}}\",\n  \"subject\": \"Teste pelo Postman\",\n  \"html\": \"<p>Olá! Este é um teste de envio pelo <strong>GIPP</strong>.</p>\",\n  \"text\": \"Olá! Este é um teste de envio pelo GIPP.\"\n}" },
+        "url": "{{baseUrl}}/global/mail"
+      }
+    },
+    {
+      "name": "4. Enviar com anexo (multipart)",
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "const body = pm.response.json();",
+          "if (body && body.data && body.data.id) pm.collectionVariables.set('mailId', body.data.id);"
+        ] }
+      }],
+      "request": {
+        "method": "POST",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "to", "value": "{{to}}", "type": "text" },
+            { "key": "subject", "value": "Teste com anexo", "type": "text" },
+            { "key": "text", "value": "Segue o arquivo em anexo.", "type": "text" },
+            { "key": "attachments", "type": "file", "src": [] }
+          ]
+        },
+        "url": "{{baseUrl}}/global/mail"
+      }
+    },
+    {
+      "name": "5. Acompanhar o envio (status)",
+      "request": { "method": "GET", "url": "{{baseUrl}}/global/mail/{{mailId}}" }
+    },
+    {
+      "name": "6. Listar meus envios",
+      "request": { "method": "GET", "url": "{{baseUrl}}/global/mail?mine=1" }
+    },
+    {
+      "name": "7. Cancelar (só se ainda estiver na fila)",
+      "request": { "method": "POST", "url": "{{baseUrl}}/global/mail/{{mailId}}/cancel" }
+    }
+  ]
+}

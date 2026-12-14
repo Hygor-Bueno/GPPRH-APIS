@@ -32,6 +32,18 @@ describe('errorHandler middleware', () => {
         );
     });
 
+    it('logs the database message kept as text in details (5xx), never in the response', () => {
+        const res = mockRes();
+        const err = new AppError('Erro ao acessar a fila de análises.', 500, { code: 'ACPP_REPORT_DB_ERROR', details: "Unknown column 'summary' in 'field list'" });
+
+        errorHandler(err, { method: 'GET', originalUrl: '/global/acpp/reports' }, res, next);
+
+        expect(console.error).toHaveBeenCalledWith('[server] AppError 5xx:', expect.objectContaining({
+            code: 'ACPP_REPORT_DB_ERROR', cause: "Unknown column 'summary' in 'field list'",
+        }));
+        expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain('Unknown column');
+    });
+
     it('should respond with 500 for generic errors', () => {
         const res = mockRes();
         const err = new Error('Something broke');
