@@ -172,6 +172,7 @@ async function getEcommerceOrder(nroPedido) {
          WHERE C.NROPEDIDOAFV = :nroPedido
            AND C.NROPEDVENDA  = B.NROPEDVENDA
            AND C.SEQPESSOA    = D.SEQPESSOA
+           AND C.CODGERALOPER = 532
          GROUP BY C.NROPEDIDOAFV,
                   C.SITUACAOPED,
                   C.USUINCLUSAO,
