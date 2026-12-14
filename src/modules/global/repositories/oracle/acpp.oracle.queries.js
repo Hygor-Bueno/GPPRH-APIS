@@ -24,6 +24,9 @@
 
 const { buildIntList } = require('../../../../config/oracle');
 const { acppQuery } = require('./acpp.oracle.connection');
+
+/** Cadastros e simulador: fila rápida, que não espera as análises (ver acpp.oracle.connection). */
+const FAST = Object.freeze({ lane: 'fast' });
 const { CHANNEL_CGOS } = require('../../domain/acpp/acpp.constants');
 
 // ─── Fragmentos ─────────────────────────────────────────────────────────────
@@ -231,9 +234,10 @@ select per, ${keyExpr ? 'gkey, max(gname) gname' : 'null gkey, null gname'},
     return { sql, binds };
 }
 
-async function sumProfitability(params) {
+/** @param {{timeoutMs?:number, signal?:AbortSignal}} [options] */
+async function sumProfitability(params, options = {}) {
     const { sql, binds } = buildProfitabilityQuery(params);
-    return acppQuery(sql, binds);
+    return acppQuery(sql, binds, options);
 }
 
 // ─── Relatório de Lucratividade (worker) ────────────────────────────────────
@@ -426,7 +430,7 @@ SELECT nroempresa, nomereduzido
  ORDER BY nroempresa`;
 
 async function findActiveStores() {
-    return acppQuery(SQL_ACTIVE_STORES);
+    return acppQuery(SQL_ACTIVE_STORES, {}, FAST);
 }
 
 /** Compradores com famílias vinculadas na divisão. */
@@ -437,7 +441,7 @@ SELECT c.seqcomprador, MAX(c.comprador) comprador, MAX(c.status) status, COUNT(D
  GROUP BY c.seqcomprador`;
 
 async function findBuyers(division) {
-    return acppQuery(SQL_BUYERS, { division });
+    return acppQuery(SQL_BUYERS, { division }, FAST);
 }
 
 /** Árvore de categorias a partir dos departamentos do relatório. */
@@ -455,7 +459,7 @@ CONNECT BY PRIOR seqcategoria = seqcategoriapai AND PRIOR nrodivisao = nrodivisa
 
 async function findCategoryTree(baseCategories, division) {
     const { sql, binds } = buildCategoryTreeQuery(baseCategories, division);
-    return acppQuery(sql, binds);
+    return acppQuery(sql, binds, FAST);
 }
 
 /**
@@ -500,13 +504,13 @@ select * from (
 
 async function searchProducts(params) {
     const { sql, binds } = buildProductSearchQuery(params);
-    return acppQuery(sql, binds);
+    return acppQuery(sql, binds, FAST);
 }
 
 const SQL_PRODUCT_NAME = `SELECT seqproduto, desccompleta FROM consinco.map_produto WHERE seqproduto = :plu`;
 
 async function findProductName(plu) {
-    const rows = await acppQuery(SQL_PRODUCT_NAME, { plu });
+    const rows = await acppQuery(SQL_PRODUCT_NAME, { plu }, FAST);
     return rows[0] ? String(rows[0].DESCCOMPLETA ?? '').trim() : null;
 }
 
@@ -531,7 +535,7 @@ select * from (
 
 async function searchSuppliers(params) {
     const { sql, binds } = buildSupplierSearchQuery(params);
-    return acppQuery(sql, binds);
+    return acppQuery(sql, binds, FAST);
 }
 
 // ─── Preço (Simulador) ──────────────────────────────────────────────────────
@@ -589,7 +593,7 @@ where g.seqproduto = :plu
 order by g.nroempresa`;
 
 async function findPriceSimulation(plu, store, pack) {
-    return acppQuery(SQL_PRICE_SIMULATION, { plu, store, pack });
+    return acppQuery(SQL_PRICE_SIMULATION, { plu, store, pack }, FAST);
 }
 
 /** Preços de concorrentes ATIVOS (validade >= hoje), como a tela de pesquisa do Consinco. */
@@ -616,7 +620,7 @@ where pr.seqproduto = :plu
 order by c.dtapesquisa desc, g.fantasia, c.vlrprecopraticado`;
 
 async function findCompetitorPrices(plu, store) {
-    return acppQuery(SQL_COMPETITORS, { plu, store });
+    return acppQuery(SQL_COMPETITORS, { plu, store }, FAST);
 }
 
 /** Embalagens da família do produto (`embalagens_banco` do Simulador), da menor para a maior. */
@@ -628,7 +632,7 @@ select e.qtdembalagem, e.embalagem
  order by e.qtdembalagem`;
 
 async function findProductPackages(plu) {
-    return acppQuery(SQL_PRODUCT_PACKAGES, { plu });
+    return acppQuery(SQL_PRODUCT_PACKAGES, { plu }, FAST);
 }
 
 // ─── Estoque ────────────────────────────────────────────────────────────────

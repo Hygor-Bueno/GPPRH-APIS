@@ -14,15 +14,14 @@ const { acppReportsConfig } = require('../../../config/acpp-reports');
 const { AcppReportUseCases } = require('../application/acpp/report/acpp-report.use-cases');
 const { ProfitabilityReportBuilder } = require('../application/acpp/report/profitability-report.builder');
 const { StockReportBuilder } = require('../application/acpp/report/stock-report.builder');
-const { AcppCatalogUseCases } = require('../application/acpp/catalog/acpp-catalog.use-cases');
+const { sharedCatalog } = require('../infrastructure/acpp/acpp-catalog.shared');
 const { MysqlReportJobRepository } = require('../infrastructure/acpp/mysql-report-job.repository');
 const { OracleReportRepository } = require('../infrastructure/acpp/oracle-report.repository');
-const { OracleCatalogRepository } = require('../infrastructure/acpp/oracle-catalog.repository');
 const { AcppReportFileStorage } = require('../infrastructure/acpp/report/acpp-report-file.storage');
 
 const profitabilityBuilder = new ProfitabilityReportBuilder({
     oracleRepository: new OracleReportRepository(),
-    catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
+    catalog: sharedCatalog(),
 });
 
 const useCases = new AcppReportUseCases({

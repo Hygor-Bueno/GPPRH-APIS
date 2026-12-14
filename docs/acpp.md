@@ -76,12 +76,12 @@ Resposta no padrão da casa: `{ error: false, data }`.
 | `products`, `categories`, `buyers`, `suppliers` | filtros por código (categoria em qualquer nível) |
 | `channels` | `pdv`, `b2b`, `ifood`, `ecommerce` |
 | `order_by` | `sales` (padrão), `profit`, `margin`, `quantity`, `profit_change`, `margin_change`, `sales_change` (os `*_change` exigem base) |
-| `order`, `limit` | `desc`/`asc`; grupos mostrados (padrão 15, máx. 100) |
+| `order`, `limit` | `desc`/`asc`; `limit` ausente ou `0` = **todos** os grupos (padrão — a tela ordena, filtra e soma sobre todos); positivo = corta ali e soma o resto em `others`, sem teto |
 
 Resposta: `totals.period` (e `totals.base`) com `sales`, `net_cost`, `taxes`,
 `operating_expense`, `profit`, `margin_pct`, `quantity`, `promo_sales`,
 `documents`; `change` (`margin_pp`, `profit`, `sales_pct`); com `group_by`,
-`groups[]` e `others` — **os grupos além do limite vêm somados em `others`**, então
+`groups[]` e, só quando há `limit`, `others` — **os grupos além do limite vêm somados em `others`**, então
 `groups + others = totals` sempre. Margem de grupo com venda abaixo de R$ 1 é `null`
 (evita % absurdo) e vai para o fim da ordenação.
 
@@ -148,6 +148,7 @@ Item zerado e parado (fora de linha) só aparece quando o filtro é por produto.
 | 404 | `ACPP_NOT_FOUND` | produto sem custo/preço na loja |
 | 503 | `ACPP_WRONG_DB_SERVER` | conexão caiu fora do `srvora01` nas 3 tentativas |
 | 504 | `ACPP_QUERY_TIMEOUT` | consulta passou de `ACPP_ORACLE_CALL_TIMEOUT_MS` |
+| 503 | `ACPP_BUSY` | fila do Oracle cheia (`slow`: 60 s de espera; `fast`: 20 s) |
 
 ---
 
@@ -350,8 +351,11 @@ resto da API (`ORACLE_*`).
 | Variável | Padrão | |
 |---|---|---|
 | `ACPP_ORACLE_EXPECTED_HOST` | `srvora01` | servidor aceito; `*` desliga a trava |
-| `ACPP_ORACLE_POOL_MAX` | `2` | conexões do pool do ACPP |
+| `ACPP_ORACLE_POOL_MAX` | `2` | conexões da fila das análises (`slow`) |
+| `ACPP_ORACLE_FAST_POOL_MAX` | `2` | conexões da fila rápida (`fast`: cadastros e simulador) |
+| `ACPP_ORACLE_FAST_CALL_TIMEOUT_MS` | `60000` | tempo máximo de uma consulta na fila rápida |
 | `ACPP_ORACLE_CALL_TIMEOUT_MS` | `120000` | tempo máximo de uma consulta (rotas) |
+| `ACPP_PROFITABILITY_TIMEOUT_MS` | `270000` | tempo máximo da Lucratividade da tela (fica abaixo do `Timeout` do Apache, 300 s; o front espera 285 s). Cancelar ou fechar a tela interrompe a consulta no Oracle |
 | `ACPP_REPORT_POLL_SECONDS` | `5` | intervalo em que o worker olha a fila |
 | `ACPP_REPORT_CANCEL_CHECK_SECONDS` | `3` | intervalo da conferência de cancelamento |
 | `ACPP_REPORT_QUERY_TIMEOUT_MINUTES` | `30` | teto de cada consulta da análise |

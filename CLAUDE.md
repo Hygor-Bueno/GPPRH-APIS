@@ -207,9 +207,20 @@ Detalhes: [`docs/repp.md`](docs/repp.md). DDL: `GIPP-SQL/re-reserva-espacos-depl
   16127 (`domain/acpp/acpp.constants.js`) — não inventar fórmula. O DW só tem
   até ontem; hoje vem da base produção, somado na mesma chave.
 - O ACPP **não** usa o `oracleQuery` compartilhado: tem pool próprio
-  (`createOraclePool`, 2 conexões) para não tirar conexão do BPPP, e cada
+  (`createOraclePool`) para não tirar conexão do BPPP, e cada
   consulta confere `SERVER_HOST` = `srvora01` (o `srvora02` tem dados antigos e
   responde sem erro). Ver `repositories/oracle/acpp.oracle.connection.js`.
+- São **duas filas** (`lane`): `slow` (análises: lucratividade, estoque,
+  relatórios; 2 conexões) e `fast` (cadastros — lojas, árvore, compradores,
+  busca de produto/fornecedor — e simulador; 2 conexões, 60 s). Consulta nova
+  de cadastro ou simulador vai com `{ lane: 'fast' }`; nunca pôr consulta de
+  minutos na `fast`. No mesmo pool, duas análises seguravam as conexões e a
+  tela abria sem lojas/categorias (cancelado aos 30 s, 500 aos 60 s —
+  14/12/2026). Fila cheia sai 503 `ACPP_BUSY`, não 500.
+- Cadastros em cache por processo numa instância única (`sharedCatalog`):
+  pedidos simultâneos viram uma consulta, e vencido o prazo responde com o
+  que tem e atualiza por trás. Controller novo do ACPP usa `sharedCatalog()`,
+  não `new AcppCatalogUseCases`.
 - O `oracleQuery` compartilhado (5 conexões: BPPP, EPP, refeitório, MGPP,
   MIEPP) tem tempo máximo por consulta (`ORACLE_CALL_TIMEOUT_MS`, padrão 45s):
   estourou → conexão descartada e 504 `ORACLE_QUERY_TIMEOUT`; pool sem conexão

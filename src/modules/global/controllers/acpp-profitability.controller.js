@@ -8,13 +8,12 @@
 
 const { respond } = require('../../../utils/respond');
 const { AcppProfitabilityUseCases } = require('../application/acpp/profitability/acpp-profitability.use-cases');
-const { AcppCatalogUseCases } = require('../application/acpp/catalog/acpp-catalog.use-cases');
+const { sharedCatalog } = require('../infrastructure/acpp/acpp-catalog.shared');
 const { OracleProfitabilityRepository } = require('../infrastructure/acpp/oracle-profitability.repository');
-const { OracleCatalogRepository } = require('../infrastructure/acpp/oracle-catalog.repository');
 
 const useCases = new AcppProfitabilityUseCases({
     oracleRepository: new OracleProfitabilityRepository(),
-    catalog: new AcppCatalogUseCases({ oracleRepository: new OracleCatalogRepository() }),
+    catalog: sharedCatalog(),
 });
 
 /**
@@ -25,7 +24,23 @@ const useCases = new AcppProfitabilityUseCases({
  */
 async function getProfitability(req, res) {
     const q = req.query;
-    const data = await useCases.getProfitability({
+    // A tela cancelou (botão "Cancelar consulta") ou fechou: interrompe a
+    // consulta no Oracle em vez de segurar uma das 2 conexões do ACPP até o
+    // tempo máximo (minutos).
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+    let data;
+    try {
+        data = await useCases.getProfitability(query(q), { signal: controller.signal });
+    } catch (err) {
+        if (controller.signal.aborted) return undefined; // ninguém esperando a resposta
+        throw err;
+    }
+    return respond.ok(res, data);
+}
+
+function query(q) {
+    return {
         stores:     q.stores,
         start:      q.start,
         end:        q.end,
@@ -40,8 +55,7 @@ async function getProfitability(req, res) {
         orderBy:    q.order_by,
         order:      q.order,
         limit:      q.limit,
-    });
-    return respond.ok(res, data);
+    };
 }
 
 module.exports = { getProfitability };

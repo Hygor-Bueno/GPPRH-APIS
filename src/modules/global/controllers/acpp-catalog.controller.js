@@ -9,12 +9,9 @@
  */
 
 const { respond } = require('../../../utils/respond');
-const { AcppCatalogUseCases } = require('../application/acpp/catalog/acpp-catalog.use-cases');
-const { OracleCatalogRepository } = require('../infrastructure/acpp/oracle-catalog.repository');
+const { sharedCatalog } = require('../infrastructure/acpp/acpp-catalog.shared');
 
-const useCases = new AcppCatalogUseCases({
-    oracleRepository: new OracleCatalogRepository(),
-});
+const useCases = sharedCatalog();
 
 /** GET /acpp/stores */
 async function listStores(req, res) {

@@ -7,8 +7,13 @@
  * São as buscas que transformam o que a pessoa (ou o assistente) escreveu em
  * CÓDIGOS, que é o que as consultas de lucratividade, preço e estoque aceitam.
  *
- * Lojas e árvore de categorias mudam raramente e ficam em memória por
- * `cacheTtlMs` (padrão 30 min) — cada processo do cluster tem a sua cópia.
+ * Lojas, árvore de categorias e compradores mudam raramente e ficam em memória
+ * por `cacheTtlMs` (padrão 30 min) — cada processo do cluster tem a sua cópia,
+ * e os controllers do ACPP dividem UMA instância (`sharedCatalog`).
+ *  - Pedidos simultâneos da mesma chave fazem uma consulta só.
+ *  - Vencido o prazo, responde na hora com o que tem e atualiza por trás; se
+ *    a atualização falhar (Consinco ocupado), continua com o que tem. Só a
+ *    primeira carga do processo espera o Oracle.
  *
  * @module modules/global/application/acpp/catalog/acpp-catalog.use-cases
  */
@@ -35,15 +40,36 @@ class AcppCatalogUseCases {
         this.cacheTtlMs = cacheTtlMs;
         this.now = now;
         this._cache = new Map();
+        /** @type {Map<string, Promise<any>>} cargas em andamento, por chave */
+        this._loading = new Map();
     }
 
     /** @private */
     async _cached(key, load) {
         const hit = this._cache.get(key);
         if (hit && this.now() - hit.at < this.cacheTtlMs) return hit.value;
-        const value = await load();
-        this._cache.set(key, { at: this.now(), value });
-        return value;
+        if (hit) {
+            this._load(key, load).catch(() => {}); // vencido: atualiza por trás
+            return hit.value;
+        }
+        return this._load(key, load);
+    }
+
+    /** @private Uma carga por chave por vez; quem chega junto espera a mesma. */
+    _load(key, load) {
+        const running = this._loading.get(key);
+        if (running) return running;
+        const promise = (async () => {
+            try {
+                const value = await load();
+                this._cache.set(key, { at: this.now(), value });
+                return value;
+            } finally {
+                this._loading.delete(key);
+            }
+        })();
+        this._loading.set(key, promise);
+        return promise;
     }
 
     /**
@@ -108,7 +134,7 @@ class AcppCatalogUseCases {
     }
 
     async listBuyers({ q } = {}) {
-        const rows = await this.oracleRepository.findBuyers(DIVISION);
+        const rows = await this._cached('buyers', () => this.oracleRepository.findBuyers(DIVISION));
         return toBuyers(rows, String(q ?? '').trim() || null);
     }
 
