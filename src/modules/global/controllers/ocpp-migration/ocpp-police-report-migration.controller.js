@@ -7,6 +7,7 @@
 
 const { policeReportMigrationUseCases: useCases } = require('../../infrastructure/ocpp/migration/ocpp-migration-services');
 const { respond } = require('../../../../utils/respond');
+const { sendAttachment } = require('../ocpp-attachment.response');
 
 /** O multer entrega o nome em latin1; "ocorrência" viraria "ocorrÃªncia". */
 const fixName = (file) => ({ ...file, originalname: Buffer.from(file.originalname, 'latin1').toString('utf8') });
@@ -16,6 +17,21 @@ async function loadLegacy(req, res) { return respond.ok(res, await useCases.load
 
 /** @route POST /ocpp/migration/police-reports/files  multipart: `files` (PDFs, código antes do hífen) */
 async function uploadFiles(req, res) { return respond.ok(res, await useCases.uploadFiles((req.files ?? []).map(fixName), req.user)); }
+
+/** @route POST /ocpp/migration/police-reports/:id/file  multipart: `file` (PDF desta linha) */
+async function attachFile(req, res) { return respond.ok(res, await useCases.attachFile(req.params.id, req.file && fixName(req.file), req.user)); }
+
+/** @route GET /ocpp/migration/police-reports/:id/file  PDF anexado (sem cache) */
+async function file(req, res) { return sendAttachment(res, await useCases.file(req.params.id)); }
+
+/** @route GET /ocpp/migration/police-reports/managers */
+async function listManagers(req, res) { return respond.ok(res, await useCases.listManagers()); }
+
+/** @route POST /ocpp/migration/police-reports/managers  body: `{ entries: [{ name, branch_code?, registration? }] }` */
+async function addManagers(req, res) { return respond.ok(res, await useCases.addManagers(req.body?.entries, req.user)); }
+
+/** @route DELETE /ocpp/migration/police-reports/managers?name= */
+async function deleteManager(req, res) { return respond.ok(res, await useCases.deleteManager(req.query)); }
 
 /** @route GET /ocpp/migration/police-reports/summary */
 async function summary(req, res) { return respond.ok(res, await useCases.summary()); }
@@ -63,5 +79,5 @@ async function setMap(req, res) { return respond.ok(res, await useCases.setMap(r
 async function deleteMap(req, res) { return respond.ok(res, await useCases.deleteMap(req.query)); }
 
 module.exports = {
-    loadLegacy, uploadFiles, summary, previewKeyword, list, get, validate, migrate, retry, patch, setRepresentative, ignore, restore, unmapped, listMaps, setMap, deleteMap,
+    loadLegacy, uploadFiles, attachFile, file, listManagers, addManagers, deleteManager, summary, previewKeyword, list, get, validate, migrate, retry, patch, setRepresentative, ignore, restore, unmapped, listMaps, setMap, deleteMap,
 };

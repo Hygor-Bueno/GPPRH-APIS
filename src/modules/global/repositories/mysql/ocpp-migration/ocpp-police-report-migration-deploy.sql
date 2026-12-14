@@ -13,10 +13,10 @@ CREATE TABLE ocpp_police_report_migration (
     legacy_code                 INT UNSIGNED  NOT NULL COMMENT 'GIPP.gbo.codigo',
     raw_number                  VARCHAR(100)  NULL COMMENT 'n_boletim',
     raw_date                    VARCHAR(30)   NULL COMMENT 'iniciado_em como texto',
-    raw_victim                  VARCHAR(500)  NULL COMMENT 'vitima',
-    raw_location                VARCHAR(500)  NULL COMMENT 'local — 2º critério da loja',
-    raw_representative          VARCHAR(500)  NULL COMMENT 'representante',
-    raw_nature                  VARCHAR(500)  NULL COMMENT 'natureza',
+    raw_victim                  TEXT          NULL COMMENT 'vitima (inteiro)',
+    raw_location                TEXT          NULL COMMENT 'local — 2º critério da loja (inteiro)',
+    raw_representative          TEXT          NULL COMMENT 'representante (inteiro)',
+    raw_nature                  TEXT          NULL COMMENT 'natureza (inteiro)',
     override_number             VARCHAR(50)   NULL COMMENT 'correções só desta linha',
     override_date               DATE          NULL,
     override_branch_code        VARCHAR(10)   NULL,
@@ -24,13 +24,14 @@ CREATE TABLE ocpp_police_report_migration (
     representative_branch_code  VARCHAR(10)   NULL COMMENT 'achado por CPF/nome ou escolhido',
     representative_mat          VARCHAR(10)   NULL,
     representative_name         VARCHAR(150)  NULL,
-    representative_source       ENUM('cpf','name','manual') NULL,
+    representative_source       ENUM('cpf','list','name','manual') NULL COMMENT 'list = lista de gestores',
     file_id_fk                  INT UNSIGNED  NULL COMMENT 'PDF enviado pela tela',
     file_name                   VARCHAR(255)  NULL,
     report_number               VARCHAR(50)   NULL COMMENT 'resolvidos na validação',
     report_date                 DATE          NULL,
     branch_code                 VARCHAR(10)   NULL,
     nature_id_fk                INT UNSIGNED  NULL,
+    nature_candidates           VARCHAR(100)  NULL COMMENT 'ids das naturezas possíveis (vários crimes)',
     status                      ENUM('pending','validated','review','processing','migrated','error','ignored') NOT NULL DEFAULT 'pending',
     issue_code                  VARCHAR(50)   NULL,
     issue_detail                VARCHAR(255)  NULL,
@@ -46,7 +47,7 @@ CREATE TABLE ocpp_police_report_migration (
 
 -- Palavras-chave de natureza (FURTO, ROUBO...) entram na mesma tabela de equivalência.
 ALTER TABLE ocpp_migration_map
-    MODIFY kind ENUM('branch','nature','victim','nature_keyword','victim_keyword') NOT NULL;
+    MODIFY kind ENUM('branch','nature','victim','nature_keyword','victim_keyword','manager') NOT NULL;
 
 -- =============================================================================
 -- ROLLBACK (depois de terminar a migração e remover o código)

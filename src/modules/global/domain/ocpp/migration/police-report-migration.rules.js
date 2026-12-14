@@ -12,6 +12,7 @@
  * @module modules/global/domain/ocpp/migration/police-report-migration.rules
  */
 
+const crypto = require('crypto');
 const { normalize, storeKey, parseSheetDate } = require('./occurrence-migration.rules');
 
 const ReportIssue = Object.freeze({
@@ -72,28 +73,47 @@ const wordIn = (needle, haystack) => new RegExp(`(^|\\s)${needle.replace(/[.*+?^
 
 const haystackOf = (text) => ` ${normalize(text).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()} `;
 
+/** Termos de uma palavra-chave: "furto + tenta" → ['furto', 'tenta'] (TODOS precisam aparecer). */
+const termsOf = (keyword) => String(keyword ?? '').split('+').map((t) => haystackOf(t).trim()).filter(Boolean);
+
+/** Palavra-chave válida: cada termo com 3 caracteres ou mais. */
+const isValidKeyword = (keyword) => termsOf(keyword).length > 0 && termsOf(keyword).every((t) => t.length >= 3);
+
+/** Todo termo de `a` está dentro de um termo de `b`. */
+const within = (a, b) => a.terms.every((t) => b.terms.some((u) => u.includes(t)));
+
+/** `b` é mais específica que `a` e a cobre ("furto" ⊂ "furto + tenta"; "roubo" ⊂ "tentativa de roubo"). */
+const coveredBy = (a, b) => within(a, b) && !within(b, a);
+
 /**
  * Palavras-chave cadastradas encontradas no texto (sem acento, caixa nem
- * pontuação: "Av. Exemplo, 456" acha "AV EXEMPLO 456"). Quando acham destinos
- * diferentes, vence a MAIS ESPECÍFICA — a mais longa; uma palavra contida em
- * outra que também bateu ("roubo" dentro de "tentativa de roubo") sai da
- * disputa. Empate entre destinos diferentes → ambígua.
+ * pontuação: "Av. Exemplo, 456" acha "AV EXEMPLO 456"). Uma palavra-chave
+ * pode ter vários termos ligados por "+" — vale só se TODOS aparecem
+ * ("furto + tenta + estabelecimento"). A mais específica tira da disputa a
+ * que ela cobre ("furto" sai quando "furto + tenta" também bateu). Se ainda
+ * sobram destinos diferentes, é ambígua e devolve os candidatos; com
+ * `longestWins` (lojas), antes disso vence a mais longa.
  * @param {string} text
  * @param {Array<{keyword: string, target: string|number}>} keywords
- * @returns {?{ target?: string, ambiguous?: true }} `null` se nenhuma bateu
+ * @param {{ longestWins?: boolean }} [options]
+ * @returns {?{ target?: string, ambiguous?: true, candidates?: string[] }} `null` se nenhuma bateu
  */
-function matchKeywords(text, keywords) {
+function matchKeywords(text, keywords, { longestWins = false } = {}) {
     const haystack = haystackOf(text);
     const hits = keywords
-        .map((k) => ({ needle: haystackOf(k.keyword).trim(), target: String(k.target) }))
-        .filter((k) => k.needle.length >= 3 && haystack.includes(k.needle));
+        .map((k) => ({ terms: termsOf(k.keyword), target: String(k.target) }))
+        .map((k) => ({ ...k, size: k.terms.join('').length }))
+        .filter((k) => k.terms.length && k.terms.every((t) => t.length >= 3 && haystack.includes(` ${t}`)));
     if (hits.length === 0) return null;
-    const specific = hits.filter((h) => !hits.some((o) => o.needle !== h.needle && o.needle.includes(h.needle)));
-    const longest = Math.max(...specific.map((h) => h.needle.length));
-    const targets = new Set(specific.filter((h) => h.needle.length === longest).map((h) => h.target));
-    const all = new Set(specific.map((h) => h.target));
-    if (all.size === 1) return { target: [...all][0] };
-    return targets.size === 1 ? { target: [...targets][0] } : { ambiguous: true };
+    const specific = hits.filter((h) => !hits.some((o) => coveredBy(h, o)));
+    const targets = [...new Set(specific.map((h) => h.target))];
+    if (targets.length === 1) return { target: targets[0] };
+    if (longestWins) {
+        const longest = Math.max(...specific.map((h) => h.size));
+        const top = new Set(specific.filter((h) => h.size === longest).map((h) => h.target));
+        if (top.size === 1) return { target: [...top][0] };
+    }
+    return { ambiguous: true, candidates: targets };
 }
 
 const byCnpj = (text, branches) => {
@@ -126,7 +146,7 @@ function matchBranchInText(texts, branches, keywords = []) {
     const rules = keywords.map((k) => ({ keyword: k.keyword, target: k.code }));
     const steps = [
         ...list.map((t) => () => fromCodes(byCnpj(t, branches))),
-        ...list.map((t) => () => fromKeyword(matchKeywords(t, rules))),
+        ...list.map((t) => () => fromKeyword(matchKeywords(t, rules, { longestWins: true }))),
         ...list.map((t) => () => fromCodes(byBranchName(t, branches))),
     ];
     let ambiguous = false;
@@ -139,13 +159,42 @@ function matchBranchInText(texts, branches, keywords = []) {
 }
 
 /**
+ * Nome como chave de comparação: sem acento, caixa nem pontuação. Na lista de
+ * gestores precisa de nome e sobrenome (um nome solto acharia gente demais).
+ * @returns {string} '' se tiver menos de duas palavras
+ */
+function managerKey(name) {
+    const key = haystackOf(String(name ?? '').replace(/\+/g, ' ')).trim();
+    return key.split(' ').filter(Boolean).length >= 2 ? key : '';
+}
+
+/**
+ * Representante pela lista de gestores: o primeiro texto (representante,
+ * depois vítima) em que aparece um nome da lista decide. Nomes de pessoas
+ * diferentes no mesmo texto → nenhum (fica para escolher, não chuta).
+ * @param {string[]} texts
+ * @param {Array<{name: string, target: string}>} managers - `target` = `filial|matrícula`
+ * @returns {?string} target
+ */
+function matchManager(texts, managers) {
+    const rules = managers.map((m) => ({ keyword: m.name, target: m.target }));
+    for (const text of texts) {
+        if (isBlank(text)) continue;
+        const hit = matchKeywords(text, rules);
+        if (hit) return hit.target ?? null;
+    }
+    return null;
+}
+
+/**
  * Natureza: título igual (normalizado) → senão palavras-chave (`matchKeywords`:
- * várias para a mesma natureza resolvem; para naturezas diferentes vence a
- * mais específica; empate é ambígua).
+ * várias para a mesma natureza resolvem; a mais específica tira a que ela
+ * cobre). Sobrando naturezas diferentes (ex.: B.O. com vários crimes), fica
+ * para escolha — com as `candidates` achadas, para a tela filtrar a lista.
  * @param {string} text
  * @param {Array<{id: number, title: string}>} natures
  * @param {Array<{keyword: string, natureId: number}>} keywords
- * @returns {{ id?: number, issue?: string }}
+ * @returns {{ id?: number, issue?: string, candidates?: number[] }}
  */
 function matchNatureInText(text, natures, keywords) {
     if (isBlank(text)) return { issue: ReportIssue.NatureUnmapped };
@@ -154,7 +203,8 @@ function matchNatureInText(text, natures, keywords) {
     if (exact.length === 1) return { id: exact[0].id };
     const hit = matchKeywords(text, keywords.map((k) => ({ keyword: k.keyword, target: k.natureId })));
     if (hit?.target) return { id: Number(hit.target) };
-    return { issue: hit?.ambiguous ? ReportIssue.NatureAmbiguous : ReportIssue.NatureUnmapped };
+    if (hit?.ambiguous) return { issue: ReportIssue.NatureAmbiguous, candidates: hit.candidates.map(Number).sort((a, b) => a - b) };
+    return { issue: ReportIssue.NatureUnmapped };
 }
 
 /**
@@ -180,7 +230,10 @@ function resolveReport(row, ctx) {
     if (!row.file_id_fk) issues.push(ReportIssue.PdfMissing);
 
     return {
-        resolved: { report_number: number, report_date: date, branch_code: branch.code ?? null, nature_id_fk: nature.id ?? null },
+        resolved: {
+            report_number: number, report_date: date, branch_code: branch.code ?? null, nature_id_fk: nature.id ?? null,
+            nature_candidates: nature.candidates?.length ? nature.candidates.join(',') : null,
+        },
         issues,
     };
 }
@@ -196,14 +249,30 @@ function resolveStore(row, ctx) {
 }
 
 function resolveNatureText(raw, ctx) {
-    const mapped = ctx.maps.nature.get(normalize(raw));
+    const mapped = ctx.maps.nature.get(natureKey(raw));
     return mapped ? { id: Number(mapped) } : matchNatureInText(raw, ctx.natures, ctx.keywords);
 }
 
-/** Chave da equivalência da vítima: o texto inteiro normalizado (não só o nome de loja). */
-function victimKey(raw) {
-    return isBlank(raw) ? '' : normalize(raw);
+/** Cabe em `ocpp_migration_map.source_key` (VARCHAR 255). */
+const MAP_KEY_MAX = 255;
+
+/**
+ * Chave de equivalência: o texto inteiro normalizado. Texto maior que a
+ * coluna vira começo + hash do texto todo — dois textos que só diferem no
+ * fim não dividem a mesma equivalência. Idempotente (chave → mesma chave).
+ */
+function mapKey(raw) {
+    const key = isBlank(raw) ? '' : normalize(raw);
+    if (key.length <= MAP_KEY_MAX) return key;
+    const hash = crypto.createHash('sha1').update(key).digest('hex');
+    return normalize(`${key.slice(0, MAP_KEY_MAX - hash.length - 2).trimEnd()} #${hash}`);
 }
+
+/** Chave da equivalência da vítima: o texto inteiro (não só o nome de loja). */
+const victimKey = mapKey;
+
+/** Chave da equivalência da natureza. */
+const natureKey = mapKey;
 
 const pad = (n) => String(n).padStart(2, '0');
 function localToday(now) {
@@ -231,5 +300,9 @@ module.exports = {
     matchKeywords,
     resolveReport,
     victimKey,
+    natureKey,
+    isValidKeyword,
+    managerKey,
+    matchManager,
     codeFromFileName,
 };

@@ -5,7 +5,7 @@
  * Fluxo: carregar do legado → enviar PDFs (código no nome do arquivo) →
  * validar (número, data, loja pela vítima e depois pelo local — CNPJ, nome ou
  * palavra-chave de loja —, natureza por texto/palavra-chave,
- * representante por CPF/nome) → revisar (equivalências, palavras-chave,
+ * representante por CPF, lista de gestores ou nome) → revisar (equivalências, palavras-chave,
  * correção da linha, representante pelo `Employees`) → migrar em lotes.
  *
  * Decisões: sem representante, sem loja ou sem PDF a linha fica em revisão —
@@ -21,12 +21,26 @@ const R = require('../../../domain/ocpp/migration/police-report-migration.rules'
 
 const MAP_KINDS = ['victim', 'nature', 'nature_keyword', 'victim_keyword'];
 const KEYWORD_KINDS = ['nature_keyword', 'victim_keyword'];
+const LOCKED_FOR_FILE = ['migrated', 'processing', 'ignored'];
+/** Lista de gestores: `source_key` = nome (chave), `target` = `filial|matrícula`. */
+const MANAGER_KIND = 'manager';
+const MAX_MANAGERS = 500;
+
+/** Chave gravada: equivalência = texto inteiro (com hash se for longo); palavra-chave = normalizada. */
+const keyOf = (kind, text) => {
+    if (kind === 'victim') return R.victimKey(text);
+    return kind === 'nature' ? R.natureKey(text) : normalize(text);
+};
 const DEFAULT_BATCH = 5;
 const MAX_BATCH = 100;
 const NAME_SEARCH_LIMIT = 10;
 
 const cleanIds = (ids) => (Array.isArray(ids) ? [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : []);
 const employeeKey = (e) => `${e.branch_code}|${e.registration}`;
+const fromEmployeeKey = (key) => {
+    const [branch_code, registration] = String(key).split('|');
+    return { branch_code, registration };
+};
 
 class OcppPoliceReportMigrationUseCases {
     /**
@@ -77,6 +91,29 @@ class OcppPoliceReportMigrationUseCases {
         }
         if (touched.length) await this.validate({ ids: touched });
         return { files: report.map(({ id, ...rest }) => rest) };
+    }
+
+    /**
+     * PDF de UMA linha, escolhido na própria linha (o nome do arquivo não
+     * importa). Troca o que houver e revalida a linha.
+     */
+    async attachFile(id, file, actor) {
+        const row = await this.get(id);
+        if (!file) throw new AppError('Envie o PDF do B.O.', 400, { code: 'OCPP_MIGRATION_NO_FILE' });
+        if (LOCKED_FOR_FILE.includes(row.status)) {
+            throw new AppError('Linha migrada, em migração ou ignorada não recebe PDF.', 409, { code: 'OCPP_MIGRATION_ROW_LOCKED' });
+        }
+        const saved = await this.attachments.save(file, actor.id, ['pdf']);
+        await this.migrations.setFile(row.id, saved.fileId, saved.fileName ?? file.originalname);
+        await this.validate({ ids: [row.id] });
+        return this.get(id);
+    }
+
+    /** PDF já anexado à linha, para conferir antes de migrar. */
+    async file(id) {
+        const row = await this.get(id);
+        if (!row.file_id_fk) throw new AppError('Esta linha ainda não tem PDF.', 404, { code: 'OCPP_MIGRATION_NO_FILE' });
+        return this.attachments.resolve(row.file_id_fk);
     }
 
     async _attach(file, actor) {
@@ -132,29 +169,110 @@ class OcppPoliceReportMigrationUseCases {
         };
     }
 
-    /** CPF válido no texto → Protheus (um só); senão nome completo igual a UM colaborador. */
+    /**
+     * Na ordem, o primeiro que der UM colaborador: CPF válido no texto →
+     * lista de gestores (nome no texto do representante, depois da vítima) →
+     * nome completo igual a UM colaborador do Protheus.
+     */
     async _findRepresentatives(rows) {
         if (rows.length === 0) return;
         const cpfsByRow = new Map(rows.map((r) => [r.id, R.extractCpfs(r.raw_representative)]));
         const byCpf = await this.employees.findByCpfs([...new Set([...cpfsByRow.values()].flat())]).catch(() => new Map());
+        const managers = await this._managers();
         for (const row of rows) {
             const viaCpf = [...new Map(cpfsByRow.get(row.id).map((c) => byCpf.get(c)).filter(Boolean).map((e) => [employeeKey(e), e])).values()];
             if (viaCpf.length === 1) { await this.migrations.setRepresentative(row.id, viaCpf[0], 'cpf'); continue; }
+            const viaList = managers.employees.get(R.matchManager([row.raw_representative, row.raw_victim], managers.list));
+            if (viaList) { await this.migrations.setRepresentative(row.id, viaList, 'list'); continue; }
             const viaName = await this._byName(R.nameFromText(row.raw_representative));
             if (viaName) await this.migrations.setRepresentative(row.id, viaName, 'name');
         }
     }
 
-    /** Cache por processo: o mesmo nome não vai ao Protheus de novo a cada validação. */
+    /** Lista de gestores com o colaborador de cada um (quem saiu do Protheus fica de fora). */
+    async _managers() {
+        const list = (await this.migrations.listMaps()).filter((m) => m.kind === MANAGER_KIND).map((m) => ({ name: m.source_key, target: m.target }));
+        if (list.length === 0) return { list, employees: new Map() };
+        const found = await this.lookup.directory.findEmployees(list.map((m) => fromEmployeeKey(m.target))).catch(() => new Map());
+        return { list, employees: new Map([...found.values()].map((e) => [employeeKey(e), e])) };
+    }
+
+    /** Uma só pessoa com o nome (ou o nome do meio de fora) — `null` se nenhuma ou homônimos. */
     async _byName(name) {
-        if (!name) return null;
+        const same = await this._sameName(name);
+        return same.length === 1 ? same[0] : null;
+    }
+
+    /** Colaboradores de nome completo igual. Cache por processo: o mesmo nome não vai ao Protheus a cada validação. */
+    async _sameName(name) {
+        if (!name) return [];
         if (!this.nameCache.has(name)) {
             const found = await this.lookup.directory.searchEmployees({ search: name, limit: NAME_SEARCH_LIMIT }).catch(() => []);
-            const same = found.filter((e) => [e.full_name, e.name].some((n) => normalize(n) === name));
-            const unique = [...new Map(same.map((e) => [employeeKey(e), e])).values()];
-            this.nameCache.set(name, unique.length === 1 ? unique[0] : null);
+            const same = found.filter((e) => [e.full_name, e.name].some((n) => R.managerKey(n) === name || normalize(n) === name));
+            this.nameCache.set(name, [...new Map(same.map((e) => [employeeKey(e), e])).values()]);
         }
         return this.nameCache.get(name);
+    }
+
+    // ─── Lista de gestores ───────────────────────────────────────────────────
+
+    /** Nomes da lista, com o colaborador ligado a cada um. */
+    async listManagers() {
+        const { list, employees } = await this._managers();
+        return list.map((m) => ({ name: m.name, ...fromEmployeeKey(m.target), employee_name: employees.get(m.target)?.name ?? null }));
+    }
+
+    /**
+     * Inclui nomes na lista. Cada nome vai para UM colaborador: com filial +
+     * matrícula, conferido no Protheus; só com o nome, o colaborador de nome
+     * completo igual (homônimo → `AMBIGUOUS`, com os candidatos). Linhas sem
+     * representante são revalidadas no fim.
+     * @param {Array<{name: string, branch_code?: string, registration?: string}>} entries
+     */
+    async addManagers(entries, actor) {
+        if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_MANAGERS) {
+            throw new AppError(`Envie de 1 a ${MAX_MANAGERS} nomes em "entries".`, 400, { code: 'OCPP_MIGRATION_MANAGERS' });
+        }
+        const results = [];
+        for (const entry of entries) results.push(await this._addManager(entry ?? {}, actor));
+        const validation = results.some((r) => r.result === 'ok') ? await this.validate({}) : null;
+        return { results, validation };
+    }
+
+    async _addManager({ name, branch_code, registration }, actor) {
+        const key = R.managerKey(name);
+        if (!key) return { name, result: 'INVALID', message: 'Informe nome e sobrenome.' };
+        const found = await this._managerEmployee(key, branch_code, registration);
+        if (found.result !== 'ok') return { name, ...found };
+        const { employee } = found;
+        await this.migrations.upsertMap(MANAGER_KIND, key, employeeKey(employee), actor.id);
+        return { name, result: 'ok', branch_code: employee.branch_code, registration: employee.registration, employee_name: employee.name };
+    }
+
+    async _managerEmployee(key, branch, registration) {
+        if (branch && registration) {
+            const employee = await this.lookup.assertEmployee(String(branch), String(registration)).catch(() => null);
+            return employee ? { result: 'ok', employee } : { result: 'NOT_FOUND', message: 'Matrícula não encontrada nessa filial do Protheus.' };
+        }
+        const same = await this._sameName(key);
+        if (same.length === 1) return { result: 'ok', employee: same[0] };
+        if (same.length === 0) return { result: 'NOT_FOUND', message: 'Nenhum colaborador com esse nome completo. Informe filial e matrícula.' };
+        const candidates = same.slice(0, 5).map((e) => ({ branch_code: e.branch_code, registration: e.registration, name: e.full_name ?? e.name }));
+        return { result: 'AMBIGUOUS', message: 'Mais de um colaborador com esse nome. Informe filial e matrícula.', candidates };
+    }
+
+    /**
+     * Tira um nome da lista e desfaz o representante que ELE achou (só onde
+     * não migrou), revalidando essas linhas — outro nome da lista ainda pode achar.
+     */
+    async deleteManager({ name }) {
+        const key = R.managerKey(name);
+        const entry = (await this.migrations.listMaps()).find((m) => m.kind === MANAGER_KIND && m.source_key === key);
+        if (!entry) throw new AppError('Nome não está na lista de gestores.', 404, { code: 'OCPP_MIGRATION_MANAGER_NOT_FOUND' });
+        await this.migrations.deleteMap(MANAGER_KIND, key);
+        const { branch_code, registration } = fromEmployeeKey(entry.target);
+        const ids = await this.migrations.clearListRepresentative(branch_code, registration);
+        return ids.length ? this.validate({ ids }) : { validated: 0, review: 0 };
     }
 
     /** Representante escolhido na tela (componente `Employees`). */
@@ -225,7 +343,7 @@ class OcppPoliceReportMigrationUseCases {
         if (!['victim', 'nature'].includes(kind)) throw this._kindError();
         const groups = new Map();
         for (const { raw, total } of await this.migrations.unmapped(kind)) {
-            const key = kind === 'victim' ? R.victimKey(raw) : normalize(raw);
+            const key = keyOf(kind, raw);
             const group = groups.get(key) ?? { source_key: key, samples: [], total: 0 };
             group.total += total;
             if (raw && group.samples.length < 5) group.samples.push(raw);
@@ -259,9 +377,9 @@ class OcppPoliceReportMigrationUseCases {
     /** Equivalência (`victim`/`nature`) ou palavra-chave (`nature_keyword`/`victim_keyword`); revalida tudo. */
     async setMap({ kind, source_key, target }, actor) {
         if (!MAP_KINDS.includes(kind)) throw this._kindError();
-        const key = kind === 'victim' ? R.victimKey(source_key) : normalize(source_key);
-        if (!target || (KEYWORD_KINDS.includes(kind) && key.length < 3)) {
-            throw new AppError('Informe o texto (palavra-chave com 3 letras ou mais) e o destino.', 400, { code: 'OCPP_MIGRATION_MAP_TARGET' });
+        const key = keyOf(kind, source_key);
+        if (!target || !key || (KEYWORD_KINDS.includes(kind) && !R.isValidKeyword(key))) {
+            throw new AppError('Informe o texto (cada termo da palavra-chave com 3 letras ou mais) e o destino.', 400, { code: 'OCPP_MIGRATION_MAP_TARGET' });
         }
         await this.migrations.upsertMap(kind, key, String(target), actor.id);
         return this.validate({});
@@ -269,7 +387,7 @@ class OcppPoliceReportMigrationUseCases {
 
     async deleteMap({ kind, source_key }) {
         if (!MAP_KINDS.includes(kind)) throw this._kindError();
-        await this.migrations.deleteMap(kind, kind === 'victim' ? R.victimKey(source_key) : normalize(source_key));
+        await this.migrations.deleteMap(kind, keyOf(kind, source_key));
         return this.validate({});
     }
 

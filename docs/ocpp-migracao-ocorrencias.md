@@ -64,10 +64,18 @@ Ocorrências → migrar o restante → Reprocessar erros → ignorar o que não 
 ## B.O.s do legado (`GIPP.gbo`)
 
 Tela: **Ocorrências › Migração de B.O.s**. Rotas em `/api/v1/global/ocpp/migration/police-reports`
-(mesmas do bloco acima, mais `POST /load`, `POST /files` e `PUT /:id/representative`).
+(mesmas do bloco acima, mais `POST /load`, `POST /files`, `PUT /:id/representative`,
+`POST /:id/file` — PDF de UMA linha, campo `file`, qualquer nome — e `GET /:id/file`, que
+abre o PDF anexado para conferir) e a lista de gestores: `GET /managers`, `POST /managers`
+(`{ entries: [{ name, branch_code?, registration? }] }`, até 500 — só o nome vale se houver UM
+colaborador com o nome completo; homônimo volta `AMBIGUOUS` com candidatos) e `DELETE /managers?name=`
+(desfaz o representante que aquele nome achou nas linhas não migradas e revalida).
+Quem já tinha rodado o deploy antes da lista roda `ocpp-police-report-migration-managers.sql`.
 
-1. **Carregar do legado** — `INSERT IGNORE ... SELECT` de `GIPP.gbo` (precisa de
-   `SELECT` em `GIPP.gbo` para o usuário do `poolGlobal`). Rodar de novo só traz códigos novos.
+1. **Carregar do legado** — `INSERT ... SELECT` de `GIPP.gbo` com os textos
+   **inteiros** (precisa de `SELECT` em `GIPP.gbo` para o usuário do `poolGlobal`).
+   Rodar de novo traz códigos novos e atualiza só os textos brutos dos já
+   carregados (correções, representante e PDF ficam).
 2. **Enviar PDFs** (até 20 por requisição; a tela manda em lotes) — dígitos antes do primeiro hífen do nome =
    `codigo` (`1-boletim de ocorrência`, `12 - Boletim de Ocorrencia`). Gravados pelo
    armazenamento do OCPP (`_files`, módulo OCPP), como no cadastro. Reenviar troca o PDF.
@@ -78,8 +86,8 @@ Tela: **Ocorrências › Migração de B.O.s**. Rotas em `/api/v1/global/ocpp/mi
 | `n_boletim` | `report_number` | Texto sem letra/dígito ("." "-") = vazio → `NUMBER_EMPTY` |
 | `iniciado_em` | `report_date` | Inválida/futura → `DATE_INVALID` |
 | `vitima`, depois `local` | `branch_code` | Equivalência da vítima (texto inteiro) → na vítima: CNPJ de UMA filial (`M0_CGC`), nome de UMA filial contido no texto, **palavra-chave de loja** (ex.: "av interlagos" → 0101). Se a vítima não der UMA loja, o mesmo no `local` (endereço). Senão `BRANCH_UNMAPPED`/`_AMBIGUOUS` |
-| `natureza` | `nature_id_fk` | Equivalência → título igual → **palavras-chave** (FURTO, ROUBO...; cadastradas na tela). Palavras para naturezas diferentes → `NATURE_AMBIGUOUS` |
-| `representante` | filial + matrícula | CPF válido no texto → Protheus (um só); senão nome completo igual a UM colaborador. Senão `REPRESENTATIVE_UNRESOLVED` (escolher pelo `Employees`) |
+| `natureza` | `nature_id_fk` | Equivalência → título igual → **palavras-chave** (cadastradas na tela). Uma palavra-chave pode juntar termos com `+` e só vale se TODOS aparecem (`furto + tenta + estabelecimento`); termo casa no começo de palavra (`tenta` pega "tentado" e "tentativa"). A mais específica tira a que ela cobre (`furto` sai quando `furto + tenta` também bateu). Sobrando naturezas diferentes (B.O. com vários crimes) → `NATURE_AMBIGUOUS`, com as naturezas achadas em `nature_candidates` — a tela só oferece essas |
+| `representante` | filial + matrícula | CPF válido no texto → Protheus (um só); senão **lista de gestores** (nome da lista no texto do representante, depois no da vítima; dois nomes no mesmo texto não valem); senão nome completo igual a UM colaborador. Senão `REPRESENTATIVE_UNRESOLVED` (escolher pelo `Employees`) |
 | PDF | `file_id_fk` | Sem PDF → `PDF_MISSING` |
 
 Decisões: sem representante, loja ou PDF a linha **fica em revisão** (nada
@@ -89,6 +97,20 @@ DDL: `repositories/mysql/ocpp-migration/ocpp-police-report-migration-deploy.sql`
 (depois do das ocorrências — amplia o `kind` de `ocpp_migration_map`). Quem já
 tinha rodado o deploy antes do `local` roda `ocpp-police-report-migration-local.sql`
 e clica em "Carregar do legado" de novo (só preenche o local das linhas já carregadas).
+Quem já tinha rodado antes dos textos inteiros roda
+`ocpp-police-report-migration-full-text.sql` (colunas `TEXT` + `nature_candidates`),
+depois "Carregar do legado" e "Validar".
+
+Regras de furto usadas hoje (natureza ← palavra-chave):
+
+| Palavra-chave | Natureza |
+|---|---|
+| `furto + tenta + estabelecimento` · `furto + tenta + mercadoria` | Tentativa de furto – Mercadorias |
+| `furto + estabelecimento` · `furto + mercadoria` | Furto de Mercadorias |
+| `furto` | Furto – Outros (inclusive tentado + "Outros") |
+
+Equivalência de texto maior que 255 caracteres é gravada como começo + hash
+(SHA-1) do texto todo.
 
 ## Remoção (quando terminar)
 

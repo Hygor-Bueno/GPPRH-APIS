@@ -56,10 +56,15 @@ const keywordPreviewSchema = {
     keyword: { type: 'string', required: true, minLength: 3, maxLength: 255 },
 };
 
+/** Tirar um nome da lista de gestores (os nomes entram pelo body de `POST /managers`, conferidos no caso de uso). */
+const managerDeleteSchema = {
+    name: { type: 'string', required: true, minLength: 3, maxLength: 255 },
+};
+
 const setReportMapSchema = { ...setMapSchema, kind: REPORT_KIND, source_key: { type: 'string', required: true, maxLength: 255 } };
 const deleteReportMapSchema = { ...deleteMapSchema, kind: REPORT_KIND };
 
 module.exports = {
     listSchema, patchSchema, setMapSchema, deleteMapSchema,
-    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema,
+    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema, managerDeleteSchema,
 };

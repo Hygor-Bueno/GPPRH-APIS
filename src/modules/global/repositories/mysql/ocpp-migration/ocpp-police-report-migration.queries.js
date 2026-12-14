@@ -11,7 +11,7 @@ const ROW_COLUMNS = `
     m.override_number, DATE_FORMAT(m.override_date, '%Y-%m-%d') AS override_date, m.override_branch_code, m.override_nature_id,
     m.representative_branch_code, m.representative_mat, m.representative_name, m.representative_source,
     m.file_id_fk, m.file_name,
-    m.report_number, DATE_FORMAT(m.report_date, '%Y-%m-%d') AS report_date, m.branch_code, m.nature_id_fk, n.title AS nature_title,
+    m.report_number, DATE_FORMAT(m.report_date, '%Y-%m-%d') AS report_date, m.branch_code, m.nature_id_fk, n.title AS nature_title, m.nature_candidates,
     m.status, m.issue_code, m.issue_detail, m.police_report_id_fk`;
 
 const ROW_FROM = `
@@ -19,8 +19,10 @@ const ROW_FROM = `
     LEFT JOIN ocpp_natures n ON n.id = m.nature_id_fk`;
 
 /**
- * Copia o legado. Rodar de novo traz os códigos novos e só ATUALIZA o local
- * dos já carregados (o resto da linha pode já ter correções). `?` = quem carregou.
+ * Copia o legado com os textos INTEIROS (vítima e representante passam de 500
+ * caracteres; cortar perdia CNPJ e CPF). Rodar de novo traz os códigos novos
+ * e só ATUALIZA os textos brutos dos já carregados — correções, representante
+ * e PDF da linha ficam. `?` = quem carregou.
  */
 const SQL_LOAD_LEGACY = `
     INSERT INTO ocpp_police_report_migration
@@ -28,13 +30,17 @@ const SQL_LOAD_LEGACY = `
     SELECT b.codigo,
            LEFT(TRIM(CAST(b.n_boletim AS CHAR)), 100),
            LEFT(TRIM(CAST(b.iniciado_em AS CHAR)), 30),
-           LEFT(TRIM(b.vitima), 500),
-           LEFT(TRIM(b.local), 500),
-           LEFT(TRIM(b.representante), 500),
-           LEFT(TRIM(b.natureza), 500),
+           TRIM(b.vitima),
+           TRIM(b.local),
+           TRIM(b.representante),
+           TRIM(b.natureza),
            ?
       FROM GIPP.gbo b
-    ON DUPLICATE KEY UPDATE raw_location = VALUES(raw_location)`;
+    ON DUPLICATE KEY UPDATE
+        raw_victim = VALUES(raw_victim),
+        raw_location = VALUES(raw_location),
+        raw_representative = VALUES(raw_representative),
+        raw_nature = VALUES(raw_nature)`;
 
 const SQL_SUMMARY = `
     SELECT status, issue_code, COUNT(*) AS total
@@ -82,10 +88,23 @@ function sqlRowsToValidate(withIds) {
 
 const SQL_SET_RESOLVED = `
     UPDATE ocpp_police_report_migration
-       SET report_number = ?, report_date = ?, branch_code = ?, nature_id_fk = ?, status = ?, issue_code = ?, issue_detail = ?
+       SET report_number = ?, report_date = ?, branch_code = ?, nature_id_fk = ?, nature_candidates = ?,
+           status = ?, issue_code = ?, issue_detail = ?
      WHERE id = ? AND status IN ('pending', 'review', 'validated')`;
 
-/** Representante achado (CPF/nome) ou escolhido. Nunca em linha migrada. */
+/** Linhas (ainda não migradas) cujo representante veio da lista de gestores para este colaborador. */
+const SQL_LIST_REPRESENTATIVE_IDS = `
+    SELECT id FROM ocpp_police_report_migration
+     WHERE representative_source = 'list' AND representative_branch_code = ? AND representative_mat = ?
+       AND status IN ('pending', 'review', 'validated')`;
+
+/** Desfaz o representante dessas linhas (nome tirado da lista). */
+const SQL_CLEAR_REPRESENTATIVE = `
+    UPDATE ocpp_police_report_migration
+       SET representative_branch_code = NULL, representative_mat = NULL, representative_name = NULL, representative_source = NULL
+     WHERE id IN (?) AND status IN ('pending', 'review', 'validated')`;
+
+/** Representante achado (CPF/lista/nome) ou escolhido. Nunca em linha migrada. */
 const SQL_SET_REPRESENTATIVE = `
     UPDATE ocpp_police_report_migration
        SET representative_branch_code = ?, representative_mat = ?, representative_name = ?, representative_source = ?
@@ -147,6 +166,8 @@ module.exports = {
     sqlRowsToValidate,
     SQL_SET_RESOLVED,
     SQL_SET_REPRESENTATIVE,
+    SQL_LIST_REPRESENTATIVE_IDS,
+    SQL_CLEAR_REPRESENTATIVE,
     SQL_SET_FILE,
     sqlValidatedIds,
     SQL_CLAIM,

@@ -63,7 +63,8 @@ class MysqlPoliceReportMigrationRepository {
 
     async saveResolution(id, r, status, issues) {
         await execute(Q.SQL_SET_RESOLVED, [
-            r.report_number, r.report_date, r.branch_code, r.nature_id_fk, status, issues[0] ?? null, issues.length ? issues.join(',') : null, id,
+            r.report_number, r.report_date, r.branch_code, r.nature_id_fk, r.nature_candidates ?? null,
+            status, issues[0] ?? null, issues.length ? issues.join(',') : null, id,
         ]);
     }
 
@@ -71,6 +72,13 @@ class MysqlPoliceReportMigrationRepository {
     async setRepresentative(id, employee, source) {
         const values = employee ? [employee.branch_code, employee.registration, employee.name?.slice(0, 150) ?? null, source] : [null, null, null, null];
         return affected(await execute(Q.SQL_SET_REPRESENTATIVE, [...values, id])) === 1;
+    }
+
+    /** Desfaz o representante achado pela lista para este colaborador; devolve os ids. */
+    async clearListRepresentative(branchCode, registration) {
+        const ids = (await query(Q.SQL_LIST_REPRESENTATIVE_IDS, [branchCode, registration])).map((r) => Number(r.id));
+        if (ids.length) await execute(Q.SQL_CLEAR_REPRESENTATIVE, [ids]);
+        return ids;
     }
 
     async setFile(id, fileId, fileName) {

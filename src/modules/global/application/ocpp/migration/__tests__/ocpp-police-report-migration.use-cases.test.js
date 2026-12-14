@@ -19,7 +19,13 @@ class FakeMigrations {
     async findByCode(code) { const r = this.rows.find((x) => x.legacy_code === code); return r ? { id: r.id, status: r.status } : null; }
     async setFile(id, fileId, name) { Object.assign(this.row(id), { file_id_fk: fileId, file_name: name, status: 'pending' }); return true; }
     async listMaps() { return this.maps; }
-    async upsertMap(kind, source_key, target) { this.maps.push({ kind, source_key, target }); }
+    async upsertMap(kind, source_key, target) { this.maps = this.maps.filter((m) => !(m.kind === kind && m.source_key === source_key)).concat({ kind, source_key, target }); }
+    async deleteMap(kind, source_key) { this.maps = this.maps.filter((m) => !(m.kind === kind && m.source_key === source_key)); }
+    async clearListRepresentative(branch, mat) {
+        const hit = this.rows.filter((r) => r.representative_source === 'list' && r.representative_branch_code === branch && r.representative_mat === mat);
+        hit.forEach((r) => Object.assign(r, { representative_branch_code: null, representative_mat: null, representative_source: null }));
+        return hit.map((r) => r.id);
+    }
     async validatedIds(ids, limit) { return this.rows.filter((r) => r.status === 'validated').slice(0, limit).map((r) => r.id); }
     async claim(id) { const r = this.row(id); if (r.status !== 'validated') return false; r.status = 'processing'; return true; }
     async findById(id) { return { ...this.row(id) }; }
@@ -40,6 +46,7 @@ function setup(rows) {
         directory: {
             listBranches: async () => BRANCHES,
             searchEmployees: async ({ search }) => PEOPLE.filter((p) => p.full_name.toLowerCase().includes(search)),
+            findEmployees: async (keys) => new Map(PEOPLE.filter((p) => keys.some((k) => k.branch_code === p.branch_code && k.registration === p.registration)).map((p) => [`${p.branch_code}|${p.registration}`, p])),
         },
         assertEmployee: async (branch, mat) => ({ branch_code: branch, registration: mat, name: 'ESCOLHIDO' }),
     };
@@ -70,6 +77,45 @@ describe('migração dos B.O.s do legado', () => {
         ]);
         await useCases.setRepresentative(3, { branch_code: '0102', registration: '000789' });
         expect(migrations.row(3)).toMatchObject({ representative_mat: '000789', representative_source: 'manual' });
+    });
+
+    it('lista de gestores: inclui por nome (único) ou matrícula; homônimo e nome solto voltam com o motivo', async () => {
+        const { useCases, migrations } = setup([]);
+        const { results } = await useCases.addManagers([
+            { name: 'João da Silva' }, { name: 'Maria Souza' }, { name: 'Maria Souza', branch_code: '0102', registration: '000789' }, { name: 'Maria' }, { name: 'Pedro Alves' },
+        ], OWNER);
+        expect(results.map((r) => r.result)).toEqual(['ok', 'AMBIGUOUS', 'ok', 'INVALID', 'NOT_FOUND']);
+        expect(results[1].candidates).toHaveLength(2);
+        expect(migrations.maps.filter((m) => m.kind === 'manager')).toEqual([
+            { kind: 'manager', source_key: 'joao da silva', target: '0101|000123' }, { kind: 'manager', source_key: 'maria souza', target: '0102|000789' },
+        ]);
+        await expect(useCases.addManagers([], OWNER)).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it('representante pela lista (representante, depois vítima); CPF vem antes; tirar o nome desfaz o que ele achou', async () => {
+        const { useCases, migrations } = setup([
+            legacy(1, { raw_representative: 'Nome: Maria Souza\nRG 0000 Mãe: Exemplo' }),
+            legacy(2, { raw_representative: '.', raw_victim: 'PEG PESE INTERLAGOS\nVítima: Maria Souza - Gerente' }),
+            legacy(3, { raw_representative: 'Maria Souza - CPF 529.982.247-25' }),
+        ]);
+        migrations.maps.push({ kind: 'manager', source_key: 'maria souza', target: '0102|000789' });
+        await useCases.validate({});
+        expect(migrations.rows.map((r) => [r.representative_mat, r.representative_source])).toEqual([['000789', 'list'], ['000789', 'list'], ['000456', 'cpf']]);
+        await useCases.deleteManager({ name: 'Maria Souza' });
+        expect(migrations.rows.map((r) => r.representative_mat ?? null)).toEqual([null, null, '000456']);
+        await expect(useCases.deleteManager({ name: 'Maria Souza' })).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it('PDF anexado na própria linha (qualquer nome) revalida; linha ignorada não recebe; abre o anexado', async () => {
+        const { useCases, migrations } = setup([legacy(1), legacy(2)]);
+        useCases.attachments.resolve = async (fileId) => ({ absolutePath: `/x/${fileId}.pdf` });
+        await expect(useCases.file(1)).rejects.toMatchObject({ statusCode: 404 });
+        const row = await useCases.attachFile(1, { code: 7, pdf: true, originalname: 'scan.pdf' }, OWNER);
+        expect(row).toMatchObject({ file_id_fk: 907, file_name: 'scan.pdf' });
+        expect(migrations.row(1).issue_detail).not.toContain('PDF_MISSING');
+        expect(await useCases.file(1)).toEqual({ absolutePath: '/x/907.pdf' });
+        migrations.row(2).status = 'ignored';
+        await expect(useCases.attachFile(2, { code: 8, pdf: true, originalname: 'b.pdf' }, OWNER)).rejects.toMatchObject({ statusCode: 409 });
     });
 
     it('palavra-chave cadastrada resolve a natureza; sem PDF fica em revisão', async () => {
