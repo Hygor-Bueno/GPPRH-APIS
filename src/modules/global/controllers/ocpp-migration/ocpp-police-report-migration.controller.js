@@ -50,6 +50,9 @@ async function restore(req, res) { return respond.ok(res, await useCases.restore
 /** @route GET /ocpp/migration/police-reports/unmapped/:kind  (`victim` | `nature`) */
 async function unmapped(req, res) { return respond.ok(res, await useCases.unmapped(req.params.kind)); }
 
+/** @route GET /ocpp/migration/police-reports/keyword-preview?kind&keyword */
+async function previewKeyword(req, res) { return respond.ok(res, await useCases.previewKeyword(req.query)); }
+
 /** @route GET /ocpp/migration/police-reports/maps */
 async function listMaps(req, res) { return respond.ok(res, await useCases.listMaps()); }
 
@@ -60,5 +63,5 @@ async function setMap(req, res) { return respond.ok(res, await useCases.setMap(r
 async function deleteMap(req, res) { return respond.ok(res, await useCases.deleteMap(req.query)); }
 
 module.exports = {
-    loadLegacy, uploadFiles, summary, list, get, validate, migrate, retry, patch, setRepresentative, ignore, restore, unmapped, listMaps, setMap, deleteMap,
+    loadLegacy, uploadFiles, summary, previewKeyword, list, get, validate, migrate, retry, patch, setRepresentative, ignore, restore, unmapped, listMaps, setMap, deleteMap,
 };

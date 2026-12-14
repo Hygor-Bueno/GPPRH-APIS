@@ -7,7 +7,7 @@
  */
 
 const ROW_COLUMNS = `
-    m.id, m.legacy_code, m.raw_number, m.raw_date, m.raw_victim, m.raw_representative, m.raw_nature,
+    m.id, m.legacy_code, m.raw_number, m.raw_date, m.raw_victim, m.raw_location, m.raw_representative, m.raw_nature,
     m.override_number, DATE_FORMAT(m.override_date, '%Y-%m-%d') AS override_date, m.override_branch_code, m.override_nature_id,
     m.representative_branch_code, m.representative_mat, m.representative_name, m.representative_source,
     m.file_id_fk, m.file_name,
@@ -18,18 +18,23 @@ const ROW_FROM = `
     FROM ocpp_police_report_migration m
     LEFT JOIN ocpp_natures n ON n.id = m.nature_id_fk`;
 
-/** Copia o legado; rodar de novo só traz códigos novos. `?` = quem carregou. */
+/**
+ * Copia o legado. Rodar de novo traz os códigos novos e só ATUALIZA o local
+ * dos já carregados (o resto da linha pode já ter correções). `?` = quem carregou.
+ */
 const SQL_LOAD_LEGACY = `
-    INSERT IGNORE INTO ocpp_police_report_migration
-        (legacy_code, raw_number, raw_date, raw_victim, raw_representative, raw_nature, loaded_by)
+    INSERT INTO ocpp_police_report_migration
+        (legacy_code, raw_number, raw_date, raw_victim, raw_location, raw_representative, raw_nature, loaded_by)
     SELECT b.codigo,
            LEFT(TRIM(CAST(b.n_boletim AS CHAR)), 100),
            LEFT(TRIM(CAST(b.iniciado_em AS CHAR)), 30),
            LEFT(TRIM(b.vitima), 500),
+           LEFT(TRIM(b.local), 500),
            LEFT(TRIM(b.representante), 500),
            LEFT(TRIM(b.natureza), 500),
            ?
-      FROM GIPP.gbo b`;
+      FROM GIPP.gbo b
+    ON DUPLICATE KEY UPDATE raw_location = VALUES(raw_location)`;
 
 const SQL_SUMMARY = `
     SELECT status, issue_code, COUNT(*) AS total
@@ -40,8 +45,8 @@ const LIST_FILTERS = {
     status: { clause: 'm.status = ?', param: (v) => v },
     issue_code: { clause: 'FIND_IN_SET(?, m.issue_detail)', param: (v) => v },
     search: {
-        clause: '(m.raw_number LIKE ? OR m.raw_victim LIKE ? OR m.raw_representative LIKE ? OR m.raw_nature LIKE ? OR m.legacy_code = ?)',
-        param: (v) => [`%${v}%`, `%${v}%`, `%${v}%`, `%${v}%`, Number(v) || 0],
+        clause: '(m.raw_number LIKE ? OR m.raw_victim LIKE ? OR m.raw_location LIKE ? OR m.raw_representative LIKE ? OR m.raw_nature LIKE ? OR m.legacy_code = ?)',
+        param: (v) => [`%${v}%`, `%${v}%`, `%${v}%`, `%${v}%`, `%${v}%`, Number(v) || 0],
     },
 };
 

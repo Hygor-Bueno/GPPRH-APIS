@@ -77,7 +77,7 @@ Tela: **Ocorrências › Migração de B.O.s**. Rotas em `/api/v1/global/ocpp/mi
 |---|---|---|
 | `n_boletim` | `report_number` | Texto sem letra/dígito ("." "-") = vazio → `NUMBER_EMPTY` |
 | `iniciado_em` | `report_date` | Inválida/futura → `DATE_INVALID` |
-| `vitima` | `branch_code` | Equivalência (texto inteiro) → CNPJ de UMA filial (`M0_CGC`) → nome de UMA filial contido no texto. Senão `BRANCH_UNMAPPED`/`_AMBIGUOUS` |
+| `vitima`, depois `local` | `branch_code` | Equivalência da vítima (texto inteiro) → na vítima: CNPJ de UMA filial (`M0_CGC`), nome de UMA filial contido no texto, **palavra-chave de loja** (ex.: "av interlagos" → 0101). Se a vítima não der UMA loja, o mesmo no `local` (endereço). Senão `BRANCH_UNMAPPED`/`_AMBIGUOUS` |
 | `natureza` | `nature_id_fk` | Equivalência → título igual → **palavras-chave** (FURTO, ROUBO...; cadastradas na tela). Palavras para naturezas diferentes → `NATURE_AMBIGUOUS` |
 | `representante` | filial + matrícula | CPF válido no texto → Protheus (um só); senão nome completo igual a UM colaborador. Senão `REPRESENTATIVE_UNRESOLVED` (escolher pelo `Employees`) |
 | PDF | `file_id_fk` | Sem PDF → `PDF_MISSING` |
@@ -86,7 +86,9 @@ Decisões: sem representante, loja ou PDF a linha **fica em revisão** (nada
 migra incompleto). O B.O. migrado é **avulso** (sem ocorrência).
 
 DDL: `repositories/mysql/ocpp-migration/ocpp-police-report-migration-deploy.sql`
-(depois do das ocorrências — amplia o `kind` de `ocpp_migration_map`).
+(depois do das ocorrências — amplia o `kind` de `ocpp_migration_map`). Quem já
+tinha rodado o deploy antes do `local` roda `ocpp-police-report-migration-local.sql`
+e clica em "Carregar do legado" de novo (só preenche o local das linhas já carregadas).
 
 ## Remoção (quando terminar)
 

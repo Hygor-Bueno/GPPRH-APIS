@@ -399,22 +399,6 @@ Papéis: `CPPP_RH` (USE + ADJUST) e `CPPP_MANAGER` (os três). Seed em
 Não herda de `EPP_USE` (margem é do comercial). Seed:
 `src/modules/global/repositories/mysql/acpp-permissions.sql`
 
-<<<<<<< HEAD
-## Permissões OCPP
-| Código | Escopo |
-|---|---|
-| `OCPP_VIEW_OCCURRENCE` | Consultar ocorrências, atualizações e naturezas; B.O.s vinculados |
-| `OCPP_CREATE_OCCURRENCE` | Registrar ocorrência e lançar atualização |
-| `OCPP_UPDATE_OCCURRENCE` | Editar, finalizar/reabrir, marcar processo, corrigir atualização |
-| `OCPP_BO_VIEW` | Consultar B.O.s e abrir os PDFs |
-| `OCPP_BO_CREATE` | Lançar B.O. |
-| `OCPP_BO_UPDATE` | Editar B.O. e vincular/desvincular de ocorrência |
-| `OCPP_NATURE_VIEW` | Consultar naturezas |
-| `OCPP_NATURE_CREATE` | Cadastrar natureza |
-| `OCPP_NATURE_UPDATE` | Editar e ativar/desativar natureza |
-
-Papéis: `OCPP_VIEWER`, `OCPP_OPERATOR`, `OCPP_MANAGER`, `OCPP_BO_OPERATOR`, `OCPP_NATURE_MANAGER`.
-=======
 ## Permissões MAIL
 | Código | Escopo |
 |---|---|
@@ -424,4 +408,3 @@ Papéis: `OCPP_VIEWER`, `OCPP_OPERATOR`, `OCPP_MANAGER`, `OCPP_BO_OPERATOR`, `OC
 
 Seed: `src/modules/global/repositories/mysql/mail-permissions.sql` e
 `mail-accounts.sql` (`MAIL_ACCOUNTS_MANAGE`)
->>>>>>> b38b1795c75f86879e9c4bc67aef5bd8b186857b

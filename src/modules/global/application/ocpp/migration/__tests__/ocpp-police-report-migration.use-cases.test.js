@@ -94,6 +94,26 @@ describe('migração dos B.O.s do legado', () => {
         expect(migrations.row(2).status).toBe('review');
     });
 
+    it('palavra-chave de loja vale para vítima e local; o local cobre vítima sem loja', async () => {
+        const { useCases, migrations } = setup([
+            legacy(1, { raw_victim: 'Peg Pese Ltda', raw_location: 'Av. das Nações, 500' }),
+            legacy(2, { raw_victim: 'Peg Pese Ltda', raw_location: 'Morumbi' }),
+        ]);
+        await useCases.validate({});
+        expect(migrations.row(1).branch_code).toBeNull();
+        expect(migrations.row(2).branch_code).toBe('0102');
+        await useCases.setMap({ kind: 'victim_keyword', source_key: 'Av das Nações', target: '0101' }, OWNER);
+        expect(migrations.row(1).branch_code).toBe('0101');
+    });
+
+    it('prévia da palavra-chave conta linhas, as ainda sem destino e mostra exemplos', async () => {
+        const { useCases } = setup([legacy(1, { raw_nature: 'Furto consumado' }), legacy(2, { raw_nature: 'FURTO' }), legacy(3, { raw_nature: 'Roubo' })]);
+        await useCases.validate({});
+        const preview = await useCases.previewKeyword({ kind: 'nature_keyword', keyword: 'FURTO' });
+        expect(preview).toMatchObject({ matches: 2, unresolved: 2 });
+        expect(preview.samples[0]).toEqual({ legacy_code: 1, text: 'Furto consumado' });
+    });
+
     it('só migra validadas, em lote', async () => {
         const { useCases, migrations } = setup([legacy(1), legacy(2, { raw_victim: 'Cliente' })]);
         await useCases.setMap({ kind: 'nature_keyword', source_key: 'furto', target: '1' }, OWNER);

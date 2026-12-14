@@ -30,6 +30,40 @@ describe('migração de B.O.s — regras', () => {
         expect(R.matchBranchInText('Cliente José', BRANCHES)).toEqual({ issue: 'BRANCH_UNMAPPED' });
     });
 
+    it('palavra-chave de loja resolve; entre lojas diferentes vence a mais longa, empate é ambígua', () => {
+        const keys = [{ keyword: 'av interlagos', code: '0101' }, { keyword: 'estrada do campo limpo', code: '0102' }, { keyword: 'rua alfa', code: '0103' }, { keyword: 'rua beta', code: '0104' }];
+        expect(R.matchBranchInText('Supermercado - Av. Interlagos, 1000', [], keys)).toEqual({ code: '0101' });
+        expect(R.matchBranchInText('Av Interlagos x Estrada do Campo Limpo', [], keys)).toEqual({ code: '0102' });
+        expect(R.matchBranchInText('Rua Alfa esquina com Rua Beta', [], keys)).toEqual({ issue: 'BRANCH_AMBIGUOUS' });
+    });
+
+    it('palavra-chave vence a busca automática pelo nome (filiais com a razão social da empresa)', () => {
+        const company = [
+            { code: '0201', description: 'FRUGAL IMPORTADORA E EXPORTADORA LTDA', cnpj: '' },
+            { code: '0202', description: 'FRUGAL IMPORTADORA E EXPORTADORA LTDA', cnpj: '' },
+            { code: '0203', description: 'PEG PESE SAO PAULO', cnpj: '' },
+        ];
+        const keys = [{ keyword: 'frugal importadora', code: '0202' }, { keyword: 'AV EXEMPLO 456', code: '0201' }];
+        expect(R.matchBranchInText('FRUGAL IMPORTADORA E EXPORTADORA LTDA CNPJ: 00.000./000-00', company, keys)).toEqual({ code: '0202' });
+        expect(R.matchBranchInText('Av. Exemplo, 456 - São Paulo/SP', company, keys)).toEqual({ code: '0201' });
+        expect(R.matchBranchInText(['Peg Pese Ltda', 'AV EXEMPLO 456'], company, [keys[1]])).toEqual({ code: '0201' });
+        expect(R.matchBranchInText('FRUGAL IMPORTADORA E EXPORTADORA LTDA', company, [])).toEqual({ issue: 'BRANCH_AMBIGUOUS' });
+    });
+
+    it('natureza: palavra mais específica vence; contida em outra sai da disputa', () => {
+        const kw = [{ keyword: 'furto', natureId: 1 }, { keyword: 'roubo', natureId: 2 }, { keyword: 'tentativa de furto', natureId: 3 }];
+        expect(R.matchNatureInText('TENTATIVA DE FURTO - SUSPEITO FUGIU', NATURES, kw)).toEqual({ id: 3 });
+        expect(R.matchNatureInText('Furto, furtaram mercadoria', NATURES, kw)).toEqual({ id: 1 });
+        expect(R.matchNatureInText('roubo e furto', NATURES, kw)).toEqual({ issue: 'NATURE_AMBIGUOUS' });
+    });
+
+    it('vítima sem loja: o local (endereço) resolve', () => {
+        const row = { raw_number: '1', raw_date: '2023-05-04', raw_victim: 'Peg Pese Ltda', raw_location: 'Rua X, 10 - Santo André', raw_nature: 'furto' };
+        expect(R.resolveReport(row, ctx()).resolved.branch_code).toBe('0103');
+        const both = { ...row, raw_victim: 'Peg Pese Interlagos', raw_location: 'Campo Limpo' };
+        expect(R.resolveReport(both, ctx()).resolved.branch_code).toBe('0101');
+    });
+
     it('natureza: título igual, senão palavra-chave; palavras para naturezas diferentes é ambígua', () => {
         expect(R.matchNatureInText('COLISÃO', NATURES, KEYWORDS)).toEqual({ id: 3 });
         expect(R.matchNatureInText('FURTO CONSUMADO EM LOJA', NATURES, KEYWORDS)).toEqual({ id: 1 });

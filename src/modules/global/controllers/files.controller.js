@@ -38,9 +38,7 @@ const { AppError } = require('../../../errors/app.error');
  * enviados por outro módulo, o registro é o antigo e não fica restrito — mas
  * aí o conteúdo já estava exposto antes.
  */
-const RESTRICTED_MODULES = new Set(['CPPP', 'OCPP']);
-
-const RESTRICTED_MODULES = new Set(['CPPP', 'ACPP', 'MAIL']);
+const RESTRICTED_MODULES = new Set(['CPPP', 'ACPP', 'MAIL', 'OCPP']);
 
 
 function assertServableHere(record) {

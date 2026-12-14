@@ -59,6 +59,7 @@ bo.get('/maps', asyncHandler(reports.listMaps));
 bo.put('/maps', validate(schema.setReportMapSchema), asyncHandler(reports.setMap));
 bo.delete('/maps', validate(schema.deleteReportMapSchema, 'query'), asyncHandler(reports.deleteMap));
 bo.get('/unmapped/:kind', asyncHandler(reports.unmapped));
+bo.get('/keyword-preview', validate(schema.keywordPreviewSchema, 'query'), asyncHandler(reports.previewKeyword));
 bo.post('/load', asyncHandler(reports.loadLegacy));
 bo.post('/files', fileUpload.array('files', MAX_PDFS), asyncHandler(reports.uploadFiles));
 bo.post('/validate', asyncHandler(reports.validate));

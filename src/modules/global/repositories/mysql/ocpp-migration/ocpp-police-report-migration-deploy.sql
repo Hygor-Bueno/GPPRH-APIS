@@ -14,6 +14,7 @@ CREATE TABLE ocpp_police_report_migration (
     raw_number                  VARCHAR(100)  NULL COMMENT 'n_boletim',
     raw_date                    VARCHAR(30)   NULL COMMENT 'iniciado_em como texto',
     raw_victim                  VARCHAR(500)  NULL COMMENT 'vitima',
+    raw_location                VARCHAR(500)  NULL COMMENT 'local — 2º critério da loja',
     raw_representative          VARCHAR(500)  NULL COMMENT 'representante',
     raw_nature                  VARCHAR(500)  NULL COMMENT 'natureza',
     override_number             VARCHAR(50)   NULL COMMENT 'correções só desta linha',
@@ -45,7 +46,7 @@ CREATE TABLE ocpp_police_report_migration (
 
 -- Palavras-chave de natureza (FURTO, ROUBO...) entram na mesma tabela de equivalência.
 ALTER TABLE ocpp_migration_map
-    MODIFY kind ENUM('branch','nature','victim','nature_keyword') NOT NULL;
+    MODIFY kind ENUM('branch','nature','victim','nature_keyword','victim_keyword') NOT NULL;
 
 -- =============================================================================
 -- ROLLBACK (depois de terminar a migração e remover o código)

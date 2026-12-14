@@ -37,7 +37,7 @@ const deleteMapSchema = {
 
 // ─── B.O.s do legado ─────────────────────────────────────────────────────────
 
-const REPORT_KIND = { type: 'string', required: true, enum: ['victim', 'nature', 'nature_keyword'] };
+const REPORT_KIND = { type: 'string', required: true, enum: ['victim', 'nature', 'nature_keyword', 'victim_keyword'] };
 
 const reportPatchSchema = {
     number:      { type: 'string', required: false, maxLength: 50 },
@@ -51,10 +51,15 @@ const representativeSchema = {
     registration: { type: 'string', required: true, maxLength: 10 },
 };
 
+const keywordPreviewSchema = {
+    kind:    { type: 'string', required: true, enum: ['nature_keyword', 'victim_keyword'] },
+    keyword: { type: 'string', required: true, minLength: 3, maxLength: 255 },
+};
+
 const setReportMapSchema = { ...setMapSchema, kind: REPORT_KIND, source_key: { type: 'string', required: true, maxLength: 255 } };
 const deleteReportMapSchema = { ...deleteMapSchema, kind: REPORT_KIND };
 
 module.exports = {
     listSchema, patchSchema, setMapSchema, deleteMapSchema,
-    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema,
+    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema,
 };

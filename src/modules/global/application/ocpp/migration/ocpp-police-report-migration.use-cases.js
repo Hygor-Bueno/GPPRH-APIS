@@ -3,7 +3,8 @@
  * (`GIPP.gbo`) para o OCPP. Acesso: só `SYSTEM_OWNER`.
  *
  * Fluxo: carregar do legado → enviar PDFs (código no nome do arquivo) →
- * validar (número, data, loja pela vítima, natureza por texto/palavra-chave,
+ * validar (número, data, loja pela vítima e depois pelo local — CNPJ, nome ou
+ * palavra-chave de loja —, natureza por texto/palavra-chave,
  * representante por CPF/nome) → revisar (equivalências, palavras-chave,
  * correção da linha, representante pelo `Employees`) → migrar em lotes.
  *
@@ -18,7 +19,8 @@ const { pagination } = require('../../../domain/ocpp/ocpp.rules');
 const { MigrationStatus, normalize } = require('../../../domain/ocpp/migration/occurrence-migration.rules');
 const R = require('../../../domain/ocpp/migration/police-report-migration.rules');
 
-const MAP_KINDS = ['victim', 'nature', 'nature_keyword'];
+const MAP_KINDS = ['victim', 'nature', 'nature_keyword', 'victim_keyword'];
+const KEYWORD_KINDS = ['nature_keyword', 'victim_keyword'];
 const DEFAULT_BATCH = 5;
 const MAX_BATCH = 100;
 const NAME_SEARCH_LIMIT = 10;
@@ -124,6 +126,7 @@ class OcppPoliceReportMigrationUseCases {
             branches,
             natures: natures.items ?? natures,
             keywords: maps.filter((m) => m.kind === 'nature_keyword').map((m) => ({ keyword: m.source_key, natureId: Number(m.target) })),
+            branchKeywords: maps.filter((m) => m.kind === 'victim_keyword').map((m) => ({ keyword: m.source_key, code: m.target })),
             maps: { victim: byKind('victim'), nature: byKind('nature') },
             now: this.now(),
         };
@@ -231,15 +234,33 @@ class OcppPoliceReportMigrationUseCases {
         return [...groups.values()].sort((a, b) => b.total - a.total);
     }
 
+    /**
+     * Prévia de uma palavra-chave antes de salvar: quantas linhas (fora as
+     * migradas/ignoradas) a contêm, quantas delas ainda estão sem destino e
+     * alguns exemplos. Natureza olha a natureza; loja, a vítima e o local.
+     */
+    async previewKeyword({ kind, keyword }) {
+        if (!KEYWORD_KINDS.includes(kind)) throw this._kindError();
+        const rows = await this.migrations.rowsToValidate([]);
+        const texts = (r) => (kind === 'nature_keyword' ? [r.raw_nature] : [r.raw_victim, r.raw_location]);
+        const hits = rows.filter((r) => texts(r).some((t) => R.matchKeywords(t, [{ keyword, target: 1 }])));
+        const open = hits.filter((r) => (kind === 'nature_keyword' ? !r.nature_id_fk : !r.branch_code));
+        return {
+            matches: hits.length,
+            unresolved: open.length,
+            samples: [...new Set(open.concat(hits))].slice(0, 5).map((r) => ({ legacy_code: r.legacy_code, text: texts(r).filter(Boolean).join(' · ') })),
+        };
+    }
+
     async listMaps() {
         return (await this.migrations.listMaps()).filter((m) => MAP_KINDS.includes(m.kind));
     }
 
-    /** Equivalência (`victim`/`nature`) ou palavra-chave (`nature_keyword`); revalida tudo. */
+    /** Equivalência (`victim`/`nature`) ou palavra-chave (`nature_keyword`/`victim_keyword`); revalida tudo. */
     async setMap({ kind, source_key, target }, actor) {
         if (!MAP_KINDS.includes(kind)) throw this._kindError();
         const key = kind === 'victim' ? R.victimKey(source_key) : normalize(source_key);
-        if (!target || (kind === 'nature_keyword' && key.length < 3)) {
+        if (!target || (KEYWORD_KINDS.includes(kind) && key.length < 3)) {
             throw new AppError('Informe o texto (palavra-chave com 3 letras ou mais) e o destino.', 400, { code: 'OCPP_MIGRATION_MAP_TARGET' });
         }
         await this.migrations.upsertMap(kind, key, String(target), actor.id);
