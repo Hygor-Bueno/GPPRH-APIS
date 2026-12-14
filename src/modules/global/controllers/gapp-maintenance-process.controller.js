@@ -38,7 +38,14 @@ async function updateMaitenanceProcessLogs(req, res) {
     return respond.ok(res, result);
 }
 
+// PATCH /gapp/maintenance-process/:id/cancel — exclusão lógica: em andamento → cancelado (2)
+async function cancelMaintenanceProcess(req, res) {
+    const result = await useCases.cancelMaintenanceProcess(req.params.id);
+    return respond.ok(res, result);
+}
+
 module.exports = {
+    cancelMaintenanceProcess,
     listMaintenanceProcess,
     listMaintenanceProcessById,
     createMaitenanceProcess,

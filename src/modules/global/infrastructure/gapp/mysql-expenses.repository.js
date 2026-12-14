@@ -31,6 +31,7 @@ const {
     sqlListVehicleExpenses, sqlCountVehicleExpenses,
     sqlGetExpenseById,
     sqlGetKmOnLastExpense,
+    sqlGetKmOnNextExpense,
     sqlGetTankCapacity,
 } = require('../../repositories/mysql/gapp-expenses.queries');
 const {
@@ -56,8 +57,9 @@ class MysqlExpensesRepository extends ExpensesRepositoryPort {
         return rows[0] ?? null;
     }
 
-    async findExpenseType(id) {
-        const [rows] = await this._query(sqlGetExpenseType(), [id]);
+    /** Tipo da despesa, só se for do grupo de trabalho. */
+    async findExpenseType(id, workGroupFk) {
+        const [rows] = await this._query(sqlGetExpenseType(), [id, workGroupFk]);
         return rows[0] ?? null;
     }
 
@@ -82,14 +84,22 @@ class MysqlExpensesRepository extends ExpensesRepositoryPort {
         return rows[0] ?? null;
     }
 
-    async findLastKm(id) {
-        const [rows] = await this._query(sqlGetKmOnLastExpense(), id);
-        return rows[0] ?? 0
+    /** Km do abastecimento anterior (antes de `beforeExpenId`, no update) ou `null`. */
+    async findLastKm(activeId, beforeExpenId = null) {
+        const [rows] = await this._query(sqlGetKmOnLastExpense(), [activeId, beforeExpenId, beforeExpenId]);
+        return rows[0] ?? null;
     }
-    
-    async findTankCapacity(id) {
-        const [rows] = await this._query(sqlGetTankCapacity(), id);
-        return rows[0] ?? 0
+
+    /** Km do abastecimento seguinte a `afterExpenId`, ou `null`. */
+    async findNextKm(activeId, afterExpenId) {
+        const [rows] = await this._query(sqlGetKmOnNextExpense(), [activeId, afterExpenId]);
+        return rows[0] ?? null;
+    }
+
+    /** `{ tank_capacity }` do veículo, ou `null` (ativo sem cadastro de veículo). */
+    async findTankCapacity(activeId) {
+        const [rows] = await this._query(sqlGetTankCapacity(), [activeId]);
+        return rows[0] ?? null;
     }
 
     async createExpenseWithDetail(expensePayload, expTypeId, detail, activeId) {

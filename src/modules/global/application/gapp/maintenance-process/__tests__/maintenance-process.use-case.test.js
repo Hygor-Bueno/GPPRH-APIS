@@ -19,7 +19,28 @@ describe('normalizeFilters', () => {
     });
     test('data ou status inválidos → 400', () => {
         expect(() => normalizeFilters({ date_start: '01/12/2026' })).toThrow(expect.objectContaining({ statusCode: 400 }));
-        expect(() => normalizeFilters({ status_process: '2' })).toThrow(expect.objectContaining({ statusCode: 400 }));
+        expect(() => normalizeFilters({ status_process: '3' })).toThrow(expect.objectContaining({ statusCode: 400 }));
+    });
+});
+
+describe('cancelamento', () => {
+    test('em andamento → 2 (cancelado)', async () => {
+        const useCases = makeUseCases({ cancelMaintenanceProcess: jest.fn().mockResolvedValue({ updated: 1 }) });
+        expect(await useCases.cancelMaintenanceProcess('7')).toEqual({ maint_process_id: 7, status_process: 2 });
+        expect(useCases.repository.cancelMaintenanceProcess).toHaveBeenCalledWith(7);
+    });
+    test('finalizado ou já cancelado → 409; inexistente → 404', async () => {
+        const closed = makeUseCases({ cancelMaintenanceProcess: jest.fn().mockResolvedValue({ updated: 0 }) });
+        await expect(closed.cancelMaintenanceProcess(7)).rejects.toMatchObject({ statusCode: 409 });
+        const missing = makeUseCases({
+            cancelMaintenanceProcess: jest.fn().mockResolvedValue({ updated: 0 }),
+            listMaintenanceProcessById: jest.fn().mockResolvedValue(null),
+        });
+        await expect(missing.cancelMaintenanceProcess(7)).rejects.toMatchObject({ statusCode: 404 });
+    });
+    test('filtro aceita 0, 1 e 2; -1 deixou de existir', () => {
+        expect(normalizeFilters({ status_process: '2' })).toEqual({ status_process: 2 });
+        expect(() => normalizeFilters({ status_process: '-1' })).toThrow(expect.objectContaining({ statusCode: 400 }));
     });
 });
 

@@ -3,6 +3,7 @@ const { AppError } = require("../../../../errors/app.error");
 const { MaintenanceProcessRepositoryPorts } = require("../../application/gapp/maintenance-process/ports/maitenance-process.repository-ports");
 const {
     SQL_CREATE_MAITENANCE, SQL_CREATE_MAITENANCE_LOGS, SQL_UPDATE_MAITENANCE, SQL_UPDATE_MAITENANCE_LOGS, SQL_VIEW_MAITENANCE_LOGS_BY_ID,
+    SQL_CANCEL_MAITENANCE,
     sqlListMaintenanceProcess, sqlGetMaintenanceProcessById, sqlListActiveHolders,
 } = require("../../repositories/mysql/gapp-maitenance-process.queries");
 
@@ -51,6 +52,12 @@ class MysqlMaintenanceProcessReposiroty extends MaintenanceProcessRepositoryPort
     async updateMaitenanceProcess(payload, id) {
         const [result] = await this._query(SQL_UPDATE_MAITENANCE, [payload.status_process, id]);
         return { maint_process_id: id };
+    }
+
+    /** Em andamento → cancelado (2). @returns {Promise<{ updated: number }>} 0 = não estava em andamento */
+    async cancelMaintenanceProcess(id) {
+        const [result] = await this._query(SQL_CANCEL_MAITENANCE, [id]);
+        return { updated: result.affectedRows };
     }
 
     async updateMaitenanceProcessLogs(payload, id) {

@@ -355,25 +355,26 @@ const maintenanceSchema = {
     maint_process_id_fk:    { type: 'number' },
 }
 
+// `required` (antes `require`, que o validador não conhece: nada era obrigatório)
 const fuelSchema = {
     fuel_id:        { type: 'number' },
     liter_value:    { type: 'number' },
-    coupon_number:  { type: 'number', require: true },
-    km_day:         { type: 'number', require: true },
-    liter_qtd:      { type: 'number', require: true },
+    coupon_number:  { type: 'number' }, // o cupom vem na despesa, não no detalhe
+    km_day:         { type: 'number', required: true },
+    liter_qtd:      { type: 'number', required: true },
     expen_id_fk:    { type: 'number' },
-    fuel_type_id_fk:{ type: 'number', require: true },
+    fuel_type_id_fk:{ type: 'number', required: true },
     item_number:    { type: 'number' },
     detail:         { type: 'string' },
 }
 
 const finesSchema = {
     fine_id:                { type: 'number' },
-    infraction:             { type: 'string', require: true },
-    ait:                    { type: 'string', require: true },
-    gravity:                { type: 'string', require: true },
-    points:                 { type: 'number', require: true },
-    article_ctb:            { type: 'string', require: true },
+    infraction:             { type: 'string', required: true },
+    ait:                    { type: 'string', required: true },
+    gravity:                { type: 'string', required: true },
+    points:                 { type: 'number', required: true },
+    article_ctb:            { type: 'string', required: true },
     offending_driver:       { type: 'number' },
     offending_driver_date:  { type: 'string' },
     expen_id_fk:            { type: 'number' },

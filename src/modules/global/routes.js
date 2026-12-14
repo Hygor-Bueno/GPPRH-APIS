@@ -2733,7 +2733,8 @@ router.put('/gapp/operator/:id',
  * @description Retorna processos de manutenção com os dados que identificam o ativo
  * (asset_type, license_plates, imei_1/imei_2, sim_number, identifier_value).
  * Filtros: license_plates, imei, serial_number (parte do valor), date_start/date_end
- * (AAAA-MM-DD, sobre a abertura) e status_process (0/1).
+ * (AAAA-MM-DD, sobre a abertura) e status_process (0 em andamento, 1 finalizado, 2 cancelado).
+ * Ordem: em andamento, finalizados e cancelados; dentro de cada status, os mais recentes primeiro.
  * @access Requer `GAPP_VIEW_MAINTENANCE_PROCESS`
  */
 router.get('/gapp/maintenance-process',
@@ -2777,6 +2778,19 @@ router.put('/gapp/maintenance-process/:id',
     asyncHandler(gappMaintenanceProcessController.updateMaitenanceProcess)
 )
 
+
+/**
+ * @route PATCH /gapp/maintenance-process/:id/cancel
+ * @description Cancela o processo: status 0 (em andamento) → 2 (cancelado).
+ * O histórico é mantido. 404 inexistente; 409 `GAPP_MAINTENANCE_PROCESS_NOT_IN_PROGRESS`
+ * se já estiver finalizado ou cancelado.
+ * @access Requer `GAPP_UPDATE_MAINTENANCE_PROCESS`
+ */
+router.patch('/gapp/maintenance-process/:id/cancel',
+    authMiddleware,
+    canAll(['GAPP_UPDATE_MAINTENANCE_PROCESS']),
+    asyncHandler(gappMaintenanceProcessController.cancelMaintenanceProcess)
+)
 
 /**
  * @route POST /gapp/maintenance-process-logs

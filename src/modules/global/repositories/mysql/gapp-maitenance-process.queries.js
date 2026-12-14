@@ -71,7 +71,7 @@ function buildProcessFilters(filters = {}) {
     return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params };
 }
 
-/** Listagem: em andamento primeiro, os mais recentes no topo. */
+/** Listagem: em andamento (0), depois finalizados (1) e cancelados (2); dentro de cada um, os mais recentes no topo. */
 function sqlListMaintenanceProcess(filters = {}) {
     const { where, params } = buildProcessFilters(filters);
     const sql = `
@@ -119,6 +119,13 @@ const SQL_CREATE_MAITENANCE = `INSERT INTO global.gapp_maintenance_process (acti
 
 const SQL_UPDATE_MAITENANCE = `UPDATE global.gapp_maintenance_process SET status_process = ? WHERE maint_process_id = ?`;
 
+/**
+ * Status: 0 em andamento · 1 finalizado · 2 cancelado. Só cancela o que está
+ * em andamento (a condição no WHERE vale também com duas instâncias da API).
+ * Params: [maint_process_id]
+ */
+const SQL_CANCEL_MAITENANCE = `UPDATE global.gapp_maintenance_process SET status_process = 2 WHERE maint_process_id = ? AND status_process = 0`;
+
 const SQL_CREATE_MAITENANCE_LOGS = `INSERT INTO global.gapp_maintenance_process_logs (	maint_process_id_fk, date, description) VALUES (?, ?, ?)`;
 
 const SQL_UPDATE_MAITENANCE_LOGS = `UPDATE global.gapp_maintenance_process_logs SET date = ?, description = ? WHERE process_log_id = ?`;
@@ -127,6 +134,7 @@ module.exports = {
     SQL_CREATE_MAITENANCE,
     SQL_CREATE_MAITENANCE_LOGS,
     SQL_UPDATE_MAITENANCE,
+    SQL_CANCEL_MAITENANCE,
     SQL_UPDATE_MAITENANCE_LOGS,
     SQL_VIEW_MAITENANCE_LOGS_BY_ID,
     sqlListMaintenanceProcess,

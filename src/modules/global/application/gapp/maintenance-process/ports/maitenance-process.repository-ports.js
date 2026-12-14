@@ -18,6 +18,9 @@ class MaintenanceProcessRepositoryPorts {
     /** @param {object} payload */
     /** @param {number} id */
     updateMaitenanceProcessLogs(payload, id) { throw new Error('Not implemented'); }
+
+    /** Em andamento → cancelado (2). @returns {Promise<{ updated: number }>} */
+    cancelMaintenanceProcess(id) { throw new Error('Not implemented'); }
 }
 
 module.exports = { MaintenanceProcessRepositoryPorts }
