@@ -31,6 +31,7 @@ CREATE TABLE ocpp_police_report_migration (
     report_date                 DATE          NULL,
     branch_code                 VARCHAR(10)   NULL,
     nature_id_fk                INT UNSIGNED  NULL,
+    branch_candidates           VARCHAR(255)  NULL COMMENT 'filiais possíveis (loja ambígua) — sugestões',
     nature_candidates           VARCHAR(100)  NULL COMMENT 'ids das naturezas possíveis (vários crimes)',
     status                      ENUM('pending','validated','review','processing','migrated','error','ignored') NOT NULL DEFAULT 'pending',
     issue_code                  VARCHAR(50)   NULL,

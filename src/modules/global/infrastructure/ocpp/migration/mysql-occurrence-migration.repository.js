@@ -60,9 +60,9 @@ class MysqlOccurrenceMigrationRepository {
         return (await query(Q.sqlRowsToValidate(withIds), withIds ? [ids] : [])).map(shapeRow);
     }
 
-    async saveResolution(id, { occurred_at, branch_code, nature_id_fk }, status, issues) {
+    async saveResolution(id, { occurred_at, branch_code, nature_id_fk, branch_candidates, nature_candidates }, status, issues) {
         await execute(Q.SQL_SET_RESOLVED, [
-            occurred_at, branch_code, nature_id_fk, status, issues[0] ?? null, issues.length ? issues.join(',') : null, id,
+            occurred_at, branch_code, nature_id_fk, branch_candidates ?? null, nature_candidates ?? null, status, issues[0] ?? null, issues.length ? issues.join(',') : null, id,
         ]);
     }
 

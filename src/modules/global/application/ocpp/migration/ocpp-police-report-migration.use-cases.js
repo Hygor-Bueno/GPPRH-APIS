@@ -25,6 +25,8 @@ const LOCKED_FOR_FILE = ['migrated', 'processing', 'ignored'];
 /** Lista de gestores: `source_key` = nome (chave), `target` = `filial|matrícula`. */
 const MANAGER_KIND = 'manager';
 const MAX_MANAGERS = 500;
+const EMPLOYEE_SITUATIONS = ['all', 'active', 'dismissed'];
+const EMPLOYEE_PAGE_MAX = 50;
 
 /** Chave gravada: equivalência = texto inteiro (com hash se for longo); palavra-chave = normalizada. */
 const keyOf = (kind, text) => {
@@ -46,7 +48,8 @@ class OcppPoliceReportMigrationUseCases {
     /**
      * @param {{ migrations, natures, lookup, employees, attachments, now?: () => Date }} deps
      *   `lookup`: OcppLookupUseCases (filiais com CNPJ, colaborador por filial+matrícula, busca por nome);
-     *   `employees.findByCpfs(cpfs)` → `Map<cpf, {branch_code, registration, name}>`.
+     *   `employees.findByCpfs(cpfs)` → `Map<cpf, {branch_code, registration, name}>`;
+     *   `employees.search(filters)` → ativos e demitidos, paginado (escolha do representante).
      */
     constructor({ migrations, natures, lookup, employees, attachments, now = () => new Date() }) {
         Object.assign(this, { migrations, natures, lookup, employees, attachments, now });
@@ -214,6 +217,26 @@ class OcppPoliceReportMigrationUseCases {
         return this.nameCache.get(name);
     }
 
+    // ─── Colaboradores (escolha do representante) ────────────────────────────
+
+    /**
+     * Colaboradores ativos E demitidos — B.O. antigo tem representante que já
+     * saiu, e o `Employees` padrão só lista ativos.
+     * @param {{ search?: string, branch_code?: string, situation?: string, page?: number, limit?: number }} query
+     * @returns {Promise<{ items: object[], total: number, page: number, limit: number }>}
+     */
+    async searchEmployees({ search, branch_code, situation, page, limit } = {}) {
+        const filters = {
+            search: String(search ?? '').trim().slice(0, 100) || null,
+            branch_code: String(branch_code ?? '').trim() || null,
+            situation: EMPLOYEE_SITUATIONS.includes(situation) ? situation : 'all',
+            page: Math.max(1, Number(page) || 1),
+            limit: Math.min(EMPLOYEE_PAGE_MAX, Math.max(1, Number(limit) || EMPLOYEE_PAGE_MAX)),
+        };
+        const { items, total } = await this.employees.search(filters);
+        return { items, total, page: filters.page, limit: filters.limit };
+    }
+
     // ─── Lista de gestores ───────────────────────────────────────────────────
 
     /** Nomes da lista, com o colaborador ligado a cada um. */
@@ -357,17 +380,41 @@ class OcppPoliceReportMigrationUseCases {
      * migradas/ignoradas) a contêm, quantas delas ainda estão sem destino e
      * alguns exemplos. Natureza olha a natureza; loja, a vítima e o local.
      */
-    async previewKeyword({ kind, keyword }) {
+    /**
+     * "Testar" de uma palavra-chave, sem salvar: quantas linhas ela acha,
+     * quantas ainda sem destino e exemplos. Natureza com `target`: também
+     * quantas ficariam com mais de uma natureza junto das palavras-chave já
+     * cadastradas (`conflicts`) e com quais naturezas.
+     */
+    async previewKeyword({ kind, keyword, target }) {
         if (!KEYWORD_KINDS.includes(kind)) throw this._kindError();
+        const nature = kind === 'nature_keyword';
         const rows = await this.migrations.rowsToValidate([]);
-        const texts = (r) => (kind === 'nature_keyword' ? [r.raw_nature] : [r.raw_victim, r.raw_location]);
+        const texts = (r) => (nature ? [R.natureText(r.raw_nature)] : [r.raw_victim, r.raw_location]);
         const hits = rows.filter((r) => texts(r).some((t) => R.matchKeywords(t, [{ keyword, target: 1 }])));
-        const open = hits.filter((r) => (kind === 'nature_keyword' ? !r.nature_id_fk : !r.branch_code));
+        const open = hits.filter((r) => (nature ? !r.nature_id_fk : !r.branch_code));
+        const conflicts = nature && target ? await this._natureConflicts(hits, keyword, target) : [];
         return {
             matches: hits.length,
             unresolved: open.length,
-            samples: [...new Set(open.concat(hits))].slice(0, 5).map((r) => ({ legacy_code: r.legacy_code, text: texts(r).filter(Boolean).join(' · ') })),
+            conflicts: conflicts.length,
+            conflict_natures: [...new Set(conflicts.flatMap((c) => c.candidates))].filter((id) => id !== Number(target)),
+            samples: [...new Set(conflicts.map((c) => c.row).concat(open, hits))].slice(0, 5)
+                .map((r) => ({ legacy_code: r.legacy_code, text: nature ? r.raw_nature ?? '' : [r.raw_victim, r.raw_location].filter(Boolean).join(' · ') })),
         };
+    }
+
+    /** Linhas que, com a palavra-chave nova, ficariam com mais de uma natureza (sem correção manual). */
+    async _natureConflicts(rows, keyword, target) {
+        const key = normalize(keyword);
+        const keywords = (await this.migrations.listMaps())
+            .filter((m) => m.kind === 'nature_keyword' && m.source_key !== key)
+            .map((m) => ({ keyword: m.source_key, natureId: Number(m.target) }))
+            .concat({ keyword: key, natureId: Number(target) });
+        return rows
+            .filter((r) => !r.override_nature_id)
+            .map((row) => ({ row, ...R.matchNatureInText(row.raw_nature, [], keywords) }))
+            .filter((r) => r.issue === R.ReportIssue.NatureAmbiguous);
     }
 
     async listMaps() {

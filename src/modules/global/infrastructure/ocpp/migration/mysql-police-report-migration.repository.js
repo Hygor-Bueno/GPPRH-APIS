@@ -63,7 +63,7 @@ class MysqlPoliceReportMigrationRepository {
 
     async saveResolution(id, r, status, issues) {
         await execute(Q.SQL_SET_RESOLVED, [
-            r.report_number, r.report_date, r.branch_code, r.nature_id_fk, r.nature_candidates ?? null,
+            r.report_number, r.report_date, r.branch_code, r.branch_candidates ?? null, r.nature_id_fk, r.nature_candidates ?? null,
             status, issues[0] ?? null, issues.length ? issues.join(',') : null, id,
         ]);
     }

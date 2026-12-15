@@ -106,6 +106,17 @@ describe('migração dos B.O.s do legado', () => {
         await expect(useCases.deleteManager({ name: 'Maria Souza' })).rejects.toMatchObject({ statusCode: 404 });
     });
 
+    it('busca de colaboradores da migração: ativos e demitidos, filtros saneados, página até 50', async () => {
+        const { useCases } = setup([]);
+        let seen = null;
+        useCases.employees.search = async (filters) => { seen = filters; return { items: [{ registration: '000001', active: false }], total: 1 }; };
+        const result = await useCases.searchEmployees({ search: '  Maria  ', situation: 'dismissed', page: '2', limit: '500' });
+        expect(seen).toEqual({ search: 'Maria', branch_code: null, situation: 'dismissed', page: 2, limit: 50 });
+        expect(result).toMatchObject({ total: 1, page: 2, limit: 50 });
+        await useCases.searchEmployees({ situation: 'x' });
+        expect(seen).toMatchObject({ search: null, situation: 'all', page: 1 });
+    });
+
     it('PDF anexado na própria linha (qualquer nome) revalida; linha ignorada não recebe; abre o anexado', async () => {
         const { useCases, migrations } = setup([legacy(1), legacy(2)]);
         useCases.attachments.resolve = async (fileId) => ({ absolutePath: `/x/${fileId}.pdf` });
@@ -158,6 +169,18 @@ describe('migração dos B.O.s do legado', () => {
         const preview = await useCases.previewKeyword({ kind: 'nature_keyword', keyword: 'FURTO' });
         expect(preview).toMatchObject({ matches: 2, unresolved: 2 });
         expect(preview.samples[0]).toEqual({ legacy_code: 1, text: 'Furto consumado' });
+    });
+
+    it('"Testar" com a natureza escolhida conta as linhas que ficariam com mais de uma natureza', async () => {
+        const { useCases } = setup([
+            legacy(1, { raw_nature: 'Espécie: Título II - Patrimônio (arts. 155 a 183) Natureza: Roubo (art.157)' }),
+            legacy(2, { raw_nature: 'Natureza: Furto (art. 155) e Roubo (art. 157)' }),
+        ]);
+        await useCases.setMap({ kind: 'nature_keyword', source_key: 'roubo', target: '2' }, OWNER);
+        const preview = await useCases.previewKeyword({ kind: 'nature_keyword', keyword: '155', target: '1' });
+        expect(preview).toMatchObject({ matches: 1, conflicts: 1, conflict_natures: [2] });
+        expect(preview.samples[0].legacy_code).toBe(2);
+        expect((await useCases.previewKeyword({ kind: 'nature_keyword', keyword: '155' })).conflicts).toBe(0);
     });
 
     it('só migra validadas, em lote', async () => {

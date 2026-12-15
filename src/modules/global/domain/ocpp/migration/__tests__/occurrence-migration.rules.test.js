@@ -22,7 +22,39 @@ describe('migração de ocorrências — regras', () => {
         const { columns, missing } = R.mapHeader(['Ações', 'TITULO', ' data ', 'Loja', 'natureza', 'Descricao', 'Obs']);
         expect(missing).toEqual([]);
         expect(columns).toMatchObject({ raw_actions: 0, raw_title: 1, raw_date: 2, raw_store: 3, raw_nature: 4, raw_description: 5 });
-        expect(R.mapHeader(['Data', 'Loja']).missing).toEqual(['raw_nature', 'raw_title']);
+        expect(R.mapHeader(['Data', 'Loja']).missing).toEqual(['raw_title']);
+    });
+
+    it('planilha antiga: "Caso" é o título e a natureza é opcional', () => {
+        const { columns, missing } = R.mapHeader(['Loja', 'Caso', 'Data', 'Descrição', 'Ações']);
+        expect(missing).toEqual([]);
+        expect(columns).toEqual({ raw_store: 0, raw_title: 1, raw_date: 2, raw_description: 3, raw_actions: 4 });
+        expect(R.mapHeader(['Data', 'Filial', 'Tipo', 'Assunto', 'Providências']).columns)
+            .toEqual({ raw_date: 0, raw_store: 1, raw_nature: 2, raw_title: 3, raw_actions: 4 });
+    });
+
+    it('sem natureza: palavra-chave no título, depois na descrição; sem achar fica NATURE_MISSING', () => {
+        const keywords = [{ keyword: 'furto', natureId: 8 }, { keyword: 'escorreg', natureId: 7 }];
+        const noNature = { ...ROW, raw_nature: null };
+        const c = { ...ctx(), keywords };
+        expect(R.resolveRow(noNature, c).resolved.nature_id_fk).toBe(7);
+        expect(R.resolveRow({ ...noNature, raw_title: 'Cliente no caixa', raw_description: 'Tentativa de furto de carne' }, c).resolved.nature_id_fk).toBe(8);
+        expect(R.resolveRow({ ...noNature, raw_title: 'Cliente', raw_description: 'nada' }, c).issues).toEqual(['NATURE_MISSING']);
+        const both = R.resolveRow({ ...noNature, raw_title: 'Furto e cliente escorregou' }, c);
+        expect(both.issues).toEqual(['NATURE_AMBIGUOUS']);
+        expect(both.resolved.nature_candidates).toBe('7,8');
+    });
+
+    it('natureza preenchida sem equivalência: palavra-chave na natureza, depois no título (não na descrição)', () => {
+        const c = { ...ctx(), keywords: [{ keyword: 'furto', natureId: 8 }] };
+        expect(R.resolveRow({ ...ROW, raw_nature: 'Furto simples' }, c).resolved.nature_id_fk).toBe(8);
+        expect(R.resolveRow({ ...ROW, raw_nature: 'Outros', raw_description: 'furto' }, c).issues).toEqual(['NATURE_UNMAPPED']);
+    });
+
+    it('título vazio é completado com o nome da natureza', () => {
+        const row = { ...ROW, raw_title: null };
+        expect(R.resolveRow(row, ctx()).resolved.title).toBe('Acidentes com clientes');
+        expect(R.resolveRow({ ...row, raw_nature: null }, ctx()).issues).toEqual(['NATURE_MISSING', 'TITLE_INVALID']);
     });
 
     it('lê data do Excel, serial e texto; recusa data impossível', () => {
@@ -52,13 +84,13 @@ describe('migração de ocorrências — regras', () => {
 
     it('filial só resolve quando é exatamente uma', () => {
         expect(R.matchBranch('interlagos', BRANCHES)).toEqual({ code: '0101' });
-        expect(R.matchBranch('santo andre', BRANCHES)).toEqual({ issue: 'BRANCH_AMBIGUOUS' });
+        expect(R.matchBranch('santo andre', BRANCHES)).toEqual({ issue: 'BRANCH_AMBIGUOUS', candidates: ['0103', '0104'] });
         expect(R.matchBranch('mooca', BRANCHES)).toEqual({ issue: 'BRANCH_UNMAPPED' });
     });
 
     it('resolve a linha inteira; equivalência manual e correção da linha vencem a busca', () => {
         expect(R.resolveRow(ROW, ctx())).toEqual({
-            resolved: { occurred_at: '2026-12-10', branch_code: '0101', nature_id_fk: 7, title: 'Cliente escorregou' },
+            resolved: { occurred_at: '2026-12-10', branch_code: '0101', nature_id_fk: 7, title: 'Cliente escorregou', branch_candidates: null, nature_candidates: null },
             issues: [],
         });
         const old = { ...ROW, raw_store: 'Sto André Vila', raw_nature: 'acidente cliente' };
@@ -69,9 +101,10 @@ describe('migração de ocorrências — regras', () => {
             .toMatchObject({ branch_code: '0103', nature_id_fk: 8 });
     });
 
-    it('data no futuro e título vazio ou longo vão para revisão', () => {
-        const issues = R.resolveRow({ ...ROW, raw_date: '11/12/2026', raw_title: ' ' }, ctx()).issues;
+    it('data no futuro e título curto ou longo vão para revisão (vazio é completado pela natureza)', () => {
+        const issues = R.resolveRow({ ...ROW, raw_date: '11/12/2026', raw_title: 'ab' }, ctx()).issues;
         expect(issues).toEqual(['DATE_INVALID', 'TITLE_INVALID']);
+        expect(R.resolveRow({ ...ROW, raw_title: ' ' }, ctx()).issues).toEqual([]);
         expect(R.resolveRow({ ...ROW, raw_title: 'x'.repeat(251) }, ctx()).issues).toEqual(['TITLE_INVALID']);
     });
 });

@@ -11,7 +11,7 @@ const ROW_COLUMNS = `
     m.override_number, DATE_FORMAT(m.override_date, '%Y-%m-%d') AS override_date, m.override_branch_code, m.override_nature_id,
     m.representative_branch_code, m.representative_mat, m.representative_name, m.representative_source,
     m.file_id_fk, m.file_name,
-    m.report_number, DATE_FORMAT(m.report_date, '%Y-%m-%d') AS report_date, m.branch_code, m.nature_id_fk, n.title AS nature_title, m.nature_candidates,
+    m.report_number, DATE_FORMAT(m.report_date, '%Y-%m-%d') AS report_date, m.branch_code, m.nature_id_fk, n.title AS nature_title, m.nature_candidates, m.branch_candidates,
     m.status, m.issue_code, m.issue_detail, m.police_report_id_fk`;
 
 const ROW_FROM = `
@@ -88,7 +88,7 @@ function sqlRowsToValidate(withIds) {
 
 const SQL_SET_RESOLVED = `
     UPDATE ocpp_police_report_migration
-       SET report_number = ?, report_date = ?, branch_code = ?, nature_id_fk = ?, nature_candidates = ?,
+       SET report_number = ?, report_date = ?, branch_code = ?, branch_candidates = ?, nature_id_fk = ?, nature_candidates = ?,
            status = ?, issue_code = ?, issue_detail = ?
      WHERE id = ? AND status IN ('pending', 'review', 'validated')`;
 

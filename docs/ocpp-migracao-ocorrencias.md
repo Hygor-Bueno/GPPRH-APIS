@@ -13,8 +13,37 @@ junto com o SHA-256 do arquivo. Reimportar o mesmo arquivo não duplica
 ## Planilha
 
 Cabeçalho `Data | Loja | Natureza | Título | Descrição | Ações`, achado pelo
-**nome** (sem acento/caixa) nas 10 primeiras linhas de cada aba; ordem e
+**nome** (sem acento/caixa) nas 10 primeiras linhas da aba; ordem e
 colunas extras não importam. Linha totalmente vazia é pulada.
+
+Planilhas antigas variam, e os nomes aceitos estão em `HEADER_FIELDS`
+(`occurrence-migration.rules.js`):
+
+| Campo | Nomes aceitos |
+|---|---|
+| Data | Data, Data da ocorrência, Data do fato, Dia |
+| Loja | Loja, Filial, Unidade |
+| Natureza (opcional) | Natureza, Natureza da ocorrência, Tipo, Tipo de ocorrência, Categoria |
+| Título | Título, **Caso**, Assunto, Ocorrência |
+| Descrição | Descrição, Descrição do caso, Detalhes, Relato, Histórico |
+| Ações | Ações, Ação, Ações tomadas, Providências, Providências tomadas |
+
+Obrigatórios: Data, Loja e Título. Ex.: `Loja | Caso | Data | Descrição | Ações`.
+
+**Validação em sequência** (tela, como a dos B.O.s): coluna "Validar" e botão
+"Validar em sequência". À esquerda a linha da planilha com as palavras-chave
+de natureza destacadas onde a busca olha; à direita pendências (com o porquê),
+sugestões (`branch_candidates` — filiais com o mesmo nome; `nature_candidates`
+— naturezas que as palavras-chave acharam) e a correção; "Confirmar e próximo"
+grava e avança. O "Testar" das palavras-chave na tela das ocorrências usa
+`GET /occurrences/keyword-preview` (mesmos textos da validação: natureza e
+título; sem natureza, título/caso e descrição) e mostra os conflitos. Quem já
+tinha o deploy roda `ocpp-occurrence-migration-candidates.sql`.
+
+**Só a primeira aba visível** de cada arquivo é lida (as outras costumam ser
+relatório mensal ou análise); o resultado da importação lista as abas não
+lidas. Marcar "Ler todas as abas" no envio (`all_sheets=true`) lê todas as
+visíveis — aba sem o cabeçalho volta com erro e não grava nada.
 
 ## Como cada coluna vira ocorrência
 
@@ -22,8 +51,8 @@ colunas extras não importam. Linha totalmente vazia é pulada.
 |---|---|---|
 | Data | `occurred_at` (00:00) | Data do Excel, serial ou `DD/MM/AAAA`. Vazia, inválida ou futura → `DATE_INVALID` |
 | Loja | `branch_code` | Chave = só o nome (sem "peg pese", número, endereço). Equivalência manual → senão nome de UMA filial do Protheus. Nenhuma → `BRANCH_UNMAPPED`; várias → `BRANCH_AMBIGUOUS` |
-| Natureza | `nature_id_fk` | Equivalência manual → senão título igual (normalizado). Senão `NATURE_UNMAPPED`. Natureza inativa vale (é histórico) |
-| Título | `title` | 3 a 250 caracteres, senão `TITLE_INVALID` |
+| Natureza | `nature_id_fk` | Correção da linha → equivalência manual → título igual (normalizado) → **palavras-chave de natureza** (as mesmas dos B.O.s, cadastradas em qualquer das duas telas). Com natureza preenchida, as palavras-chave olham a natureza e depois o título; **sem natureza** (coluna ausente ou vazia), o título e depois a descrição. Sem achar: `NATURE_UNMAPPED` (texto sem equivalência) ou `NATURE_MISSING` (planilha sem natureza); naturezas diferentes → `NATURE_AMBIGUOUS`. Natureza inativa vale (é histórico) |
+| Título | `title` | 3 a 250 caracteres, senão `TITLE_INVALID`. **Vazio** → nome da natureza resolvida |
 | Descrição | `description` | Como veio |
 | Ações | histórico | Um registro **tipo ação** com a data da ocorrência |
 
@@ -86,7 +115,7 @@ Quem já tinha rodado o deploy antes da lista roda `ocpp-police-report-migration
 | `n_boletim` | `report_number` | Texto sem letra/dígito ("." "-") = vazio → `NUMBER_EMPTY` |
 | `iniciado_em` | `report_date` | Inválida/futura → `DATE_INVALID` |
 | `vitima`, depois `local` | `branch_code` | Equivalência da vítima (texto inteiro) → na vítima: CNPJ de UMA filial (`M0_CGC`), nome de UMA filial contido no texto, **palavra-chave de loja** (ex.: "av interlagos" → 0101). Se a vítima não der UMA loja, o mesmo no `local` (endereço). Senão `BRANCH_UNMAPPED`/`_AMBIGUOUS` |
-| `natureza` | `nature_id_fk` | Equivalência → título igual → **palavras-chave** (cadastradas na tela). Uma palavra-chave pode juntar termos com `+` e só vale se TODOS aparecem (`furto + tenta + estabelecimento`); termo casa no começo de palavra (`tenta` pega "tentado" e "tentativa"). A mais específica tira a que ela cobre (`furto` sai quando `furto + tenta` também bateu). Sobrando naturezas diferentes (B.O. com vários crimes) → `NATURE_AMBIGUOUS`, com as naturezas achadas em `nature_candidates` — a tela só oferece essas |
+| `natureza` | `nature_id_fk` | Equivalência → título igual → **palavras-chave** (cadastradas na tela). Uma palavra-chave pode juntar termos com `+` e só vale se TODOS aparecem (`furto + tenta + estabelecimento`); termo casa no começo de palavra (`tenta` pega "tentado" e "tentativa"). A mais específica tira a que ela cobre (`furto` sai quando `furto + tenta` também bateu). Sobrando naturezas diferentes (B.O. com vários crimes) → `NATURE_AMBIGUOUS`, com as naturezas achadas em `nature_candidates` — a tela só oferece essas. O cabeçalho de categoria ("Espécie: Título II - Patrimônio (arts. 155 a 183)") e faixas de artigos são ignorados na busca — senão `155` casaria em todo roubo. O "Testar" com a natureza escolhida mostra quantas linhas ficariam com mais de uma natureza |
 | `representante` | filial + matrícula | CPF válido no texto → Protheus (um só); senão **lista de gestores** (nome da lista no texto do representante, depois no da vítima; dois nomes no mesmo texto não valem); senão nome completo igual a UM colaborador. Senão `REPRESENTATIVE_UNRESOLVED` (escolher pelo `Employees`) |
 | PDF | `file_id_fk` | Sem PDF → `PDF_MISSING` |
 
@@ -100,6 +129,21 @@ e clica em "Carregar do legado" de novo (só preenche o local das linhas já car
 Quem já tinha rodado antes dos textos inteiros roda
 `ocpp-police-report-migration-full-text.sql` (colunas `TEXT` + `nature_candidates`),
 depois "Carregar do legado" e "Validar".
+
+**Validação em sequência** (tela): coluna "Validar" em cada linha e botão
+"Validar em sequência". O modal segue as linhas da página da tabela: à esquerda
+o texto do legado com destaque (palavras-chave de loja e natureza, gestores,
+CNPJ/CPF) e o PDF embutido; à direita pendências, **sugestões** (lojas de
+`branch_candidates` e naturezas de `nature_candidates` — um clique preenche) e a
+correção; "Confirmar e próximo" grava (`PATCH /:id`, revalida) e avança.
+Quem já tinha o deploy roda `ocpp-police-report-migration-candidates.sql`.
+
+**Representante — ativos e demitidos.** A busca automática (CPF, lista de
+gestores, nome) já usa `view_employee_with_company_info`, que traz demitidos.
+Para escolher à mão, a validação usa `MigrationEmployees` (não o `Employees`
+de `@/entities/employee`, que chama `pcr_get_employees_paginated` e só lista
+ativos), pela rota `GET /police-reports/employees?search=&branch_code=&situation=all|active|dismissed&page=&limit=`
+(até 50 por página). Já abre buscando o nome lido de "Nome:" no texto do representante.
 
 Regras de furto usadas hoje (natureza ← palavra-chave):
 

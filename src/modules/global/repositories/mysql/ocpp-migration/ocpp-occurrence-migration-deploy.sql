@@ -26,6 +26,8 @@ CREATE TABLE ocpp_occurrence_migration (
     occurred_at           DATE              NULL COMMENT 'resolvidos na validação',
     branch_code           VARCHAR(10)       NULL,
     nature_id_fk          INT UNSIGNED      NULL,
+    branch_candidates     VARCHAR(255)      NULL COMMENT 'filiais possíveis (loja ambígua) — sugestões',
+    nature_candidates     VARCHAR(100)      NULL COMMENT 'naturezas possíveis (palavras-chave ambíguas) — sugestões',
     status                ENUM('pending','validated','review','processing','migrated','error','ignored') NOT NULL DEFAULT 'pending',
     issue_code            VARCHAR(50)       NULL COMMENT 'primeiro motivo',
     issue_detail          VARCHAR(255)      NULL COMMENT 'todos os motivos',

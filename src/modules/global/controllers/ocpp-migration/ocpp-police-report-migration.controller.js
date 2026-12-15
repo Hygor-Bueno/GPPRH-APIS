@@ -24,6 +24,9 @@ async function attachFile(req, res) { return respond.ok(res, await useCases.atta
 /** @route GET /ocpp/migration/police-reports/:id/file  PDF anexado (sem cache) */
 async function file(req, res) { return sendAttachment(res, await useCases.file(req.params.id)); }
 
+/** @route GET /ocpp/migration/police-reports/employees?search=&branch_code=&situation=all|active|dismissed&page=&limit= */
+async function searchEmployees(req, res) { return respond.ok(res, await useCases.searchEmployees(req.query)); }
+
 /** @route GET /ocpp/migration/police-reports/managers */
 async function listManagers(req, res) { return respond.ok(res, await useCases.listManagers()); }
 
@@ -79,5 +82,5 @@ async function setMap(req, res) { return respond.ok(res, await useCases.setMap(r
 async function deleteMap(req, res) { return respond.ok(res, await useCases.deleteMap(req.query)); }
 
 module.exports = {
-    loadLegacy, uploadFiles, attachFile, file, listManagers, addManagers, deleteManager, summary, previewKeyword, list, get, validate, migrate, retry, patch, setRepresentative, ignore, restore, unmapped, listMaps, setMap, deleteMap,
+    loadLegacy, uploadFiles, attachFile, file, searchEmployees, listManagers, addManagers, deleteManager, summary, previewKeyword, list, get, validate, migrate, retry, patch, setRepresentative, ignore, restore, unmapped, listMaps, setMap, deleteMap,
 };

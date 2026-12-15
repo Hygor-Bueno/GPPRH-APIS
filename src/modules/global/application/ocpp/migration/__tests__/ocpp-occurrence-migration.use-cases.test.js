@@ -123,4 +123,17 @@ describe('migração das planilhas de ocorrências', () => {
         expect(result.migrated).toHaveLength(1);
         expect(migrations.row(1).status).toBe('error');
     });
+
+    it('"Testar" palavra-chave: natureza e título; sem natureza, título/caso e descrição; conta conflitos', async () => {
+        const { useCases, migrations } = setup();
+        migrations.rows.push(
+            { id: 91, status: 'review', raw_nature: null, raw_title: 'Furto de carne', raw_description: 'x', nature_id_fk: null },
+            { id: 92, status: 'review', raw_nature: null, raw_title: 'Cliente', raw_description: 'tentou furto e fez ameaça', nature_id_fk: null },
+            { id: 93, status: 'review', raw_nature: 'Outros', raw_title: 'Cliente', raw_description: 'furto', nature_id_fk: null },
+        );
+        migrations.maps.push({ kind: 'nature_keyword', source_key: 'ameaca', target: '9' });
+        const preview = await useCases.previewKeyword({ keyword: 'furto', target: '8' });
+        expect(preview).toMatchObject({ matches: 2, unresolved: 2, conflicts: 1, conflict_natures: [9] });
+        expect(preview.samples[0]).toEqual({ legacy_code: 92, text: 'Cliente' });
+    });
 });

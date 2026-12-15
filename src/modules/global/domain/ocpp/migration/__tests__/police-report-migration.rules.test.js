@@ -26,7 +26,7 @@ describe('migração de B.O.s — regras', () => {
     it('loja pela vítima: CNPJ de uma filial, senão o nome contido no texto', () => {
         expect(R.matchBranchInText('Peg Pese Ltda CNPJ 12.345.678/0002-70', BRANCHES)).toEqual({ code: '0102' });
         expect(R.matchBranchInText('SUPERMERCADO PEG PESE - LOJA SANTO ANDRÉ', BRANCHES)).toEqual({ code: '0103' });
-        expect(R.matchBranchInText('Interlagos e Campo Limpo', BRANCHES)).toEqual({ issue: 'BRANCH_AMBIGUOUS' });
+        expect(R.matchBranchInText('Interlagos e Campo Limpo', BRANCHES)).toEqual({ issue: 'BRANCH_AMBIGUOUS', candidates: ['0101', '0102'] });
         expect(R.matchBranchInText('Cliente José', BRANCHES)).toEqual({ issue: 'BRANCH_UNMAPPED' });
     });
 
@@ -34,7 +34,7 @@ describe('migração de B.O.s — regras', () => {
         const keys = [{ keyword: 'av interlagos', code: '0101' }, { keyword: 'estrada do campo limpo', code: '0102' }, { keyword: 'rua alfa', code: '0103' }, { keyword: 'rua beta', code: '0104' }];
         expect(R.matchBranchInText('Supermercado - Av. Interlagos, 1000', [], keys)).toEqual({ code: '0101' });
         expect(R.matchBranchInText('Av Interlagos x Estrada do Campo Limpo', [], keys)).toEqual({ code: '0102' });
-        expect(R.matchBranchInText('Rua Alfa esquina com Rua Beta', [], keys)).toEqual({ issue: 'BRANCH_AMBIGUOUS' });
+        expect(R.matchBranchInText('Rua Alfa esquina com Rua Beta', [], keys)).toEqual({ issue: 'BRANCH_AMBIGUOUS', candidates: ['0103', '0104'] });
     });
 
     it('palavra-chave vence a busca automática pelo nome (filiais com a razão social da empresa)', () => {
@@ -47,7 +47,7 @@ describe('migração de B.O.s — regras', () => {
         expect(R.matchBranchInText('FRUGAL IMPORTADORA E EXPORTADORA LTDA CNPJ: 00.000./000-00', company, keys)).toEqual({ code: '0202' });
         expect(R.matchBranchInText('Av. Exemplo, 456 - São Paulo/SP', company, keys)).toEqual({ code: '0201' });
         expect(R.matchBranchInText(['Peg Pese Ltda', 'AV EXEMPLO 456'], company, [keys[1]])).toEqual({ code: '0201' });
-        expect(R.matchBranchInText('FRUGAL IMPORTADORA E EXPORTADORA LTDA', company, [])).toEqual({ issue: 'BRANCH_AMBIGUOUS' });
+        expect(R.matchBranchInText('FRUGAL IMPORTADORA E EXPORTADORA LTDA', company, [])).toEqual({ issue: 'BRANCH_AMBIGUOUS', candidates: ['0201', '0202'] });
     });
 
     it('natureza: palavra mais específica vence; contida em outra sai da disputa', () => {
@@ -99,6 +99,18 @@ describe('migração de B.O.s — regras', () => {
         });
     });
 
+    it('"arts. 155 a 183" do cabeçalho de categoria não conta: 155 não pega roubo', () => {
+        // 2 Roubo · 4 Furto – Outros — as palavras-chave do print
+        const kw = ['155', 'art. 155', 'arts. 155', 'furto'].map((keyword) => ({ keyword, natureId: 4 }))
+            .concat([{ keyword: 'roubo', natureId: 2 }, { keyword: 'natureza: roubo (art. 157)', natureId: 2 }]);
+        const roubo = 'Espécie: Título II - Patrimônio (arts. 155 a 183) Natureza: Roubo (art.157) Objeto Material da Conduta Criminosa: ESTABELECIMENTO COMERCIAL';
+        const furto = 'Espécie: Título 11 - Patrimônio (arts. 155 a 183)\nNatureza: Furto qualificado (art. 155, §4º.) Objeto Material da Conduta Criminosa: ESTABELECIMENTO';
+        expect(R.matchNatureInText(roubo, [], kw)).toEqual({ id: 2 });
+        expect(R.matchNatureInText(furto, [], kw)).toEqual({ id: 4 });
+        expect(R.matchNatureInText('Natureza: Furto (art. 155)\nEspécie: Título I - Pessoa (arts. 121 a 154)\nNatureza: Ameaça (art. 147)', [], kw)).toEqual({ id: 4 });
+        expect(R.natureText('Espécie: Captura procurado')).toBe('especie: captura procurado');
+    });
+
     it('equivalência de texto longo: começo + hash, e a chave é estável', () => {
         const long = `Natureza: Furto ${'x '.repeat(200)}fim A`;
         const key = R.natureKey(long);
@@ -135,7 +147,7 @@ describe('migração de B.O.s — regras', () => {
     it('resolve a linha e lista o que falta (representante e PDF inclusive)', () => {
         const row = { raw_number: '1234/2023', raw_date: '2023-05-04 10:00:00', raw_victim: 'Peg Pese Interlagos', raw_nature: 'furto' };
         expect(R.resolveReport(row, ctx())).toEqual({
-            resolved: { report_number: '1234/2023', report_date: '2023-05-04', branch_code: '0101', nature_id_fk: 1, nature_candidates: null },
+            resolved: { report_number: '1234/2023', report_date: '2023-05-04', branch_code: '0101', nature_id_fk: 1, nature_candidates: null, branch_candidates: null },
             issues: ['REPRESENTATIVE_UNRESOLVED', 'PDF_MISSING'],
         });
         const done = { ...row, representative_mat: '000123', file_id_fk: 9, raw_number: '-' };

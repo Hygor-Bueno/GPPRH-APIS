@@ -14,6 +14,7 @@ const ROW_COLUMNS = `
     m.raw_date, m.raw_store, m.raw_nature, m.raw_title, m.raw_description, m.raw_actions,
     m.override_branch_code, m.override_nature_id, m.allow_duplicate,
     DATE_FORMAT(m.occurred_at, '%Y-%m-%d') AS occurred_at, m.branch_code, m.nature_id_fk, n.title AS nature_title,
+    m.branch_candidates, m.nature_candidates,
     m.status, m.issue_code, m.issue_detail, m.occurrence_id_fk,
     DATE_FORMAT(m.created_at, '%Y-%m-%dT%H:%i:%s') AS created_at,
     DATE_FORMAT(m.updated_at, '%Y-%m-%dT%H:%i:%s') AS updated_at`;
@@ -76,7 +77,8 @@ function sqlRowsToValidate(withIds) {
 
 const SQL_SET_RESOLVED = `
     UPDATE ocpp_occurrence_migration
-       SET occurred_at = ?, branch_code = ?, nature_id_fk = ?, status = ?, issue_code = ?, issue_detail = ?
+       SET occurred_at = ?, branch_code = ?, nature_id_fk = ?, branch_candidates = ?, nature_candidates = ?,
+           status = ?, issue_code = ?, issue_detail = ?
      WHERE id = ? AND status IN ('pending', 'review', 'validated')`;
 
 /**
@@ -144,7 +146,8 @@ const SQL_UNMAPPED = {
          GROUP BY raw_store`,
     nature: `
         SELECT raw_nature AS raw, COUNT(*) AS total FROM ocpp_occurrence_migration
-         WHERE status = 'review' AND FIND_IN_SET('NATURE_UNMAPPED', issue_detail)
+         WHERE status = 'review' AND raw_nature IS NOT NULL AND raw_nature <> ''
+           AND (FIND_IN_SET('NATURE_UNMAPPED', issue_detail) OR FIND_IN_SET('NATURE_AMBIGUOUS', issue_detail))
          GROUP BY raw_nature`,
 };
 

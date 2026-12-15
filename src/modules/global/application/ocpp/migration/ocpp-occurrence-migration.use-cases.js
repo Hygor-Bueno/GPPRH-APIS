@@ -16,8 +16,9 @@
 const { AppError } = require('../../../../../errors/app.error');
 const { pagination } = require('../../../domain/ocpp/ocpp.rules');
 const {
-    MigrationStatus, MigrationIssue, MapKind, normalize, resolveRow, duplicateKey, mapKeyOf, originNote,
+    MigrationStatus, MigrationIssue, MapKind, normalize, resolveRow, duplicateKey, mapKeyOf, originNote, resolveNature,
 } = require('../../../domain/ocpp/migration/occurrence-migration.rules');
+const { matchKeywords, natureText } = require('../../../domain/ocpp/migration/keyword-match.rules');
 
 const MAX_FILES = 20;
 const DEFAULT_BATCH = 5;
@@ -40,24 +41,25 @@ class OcppOccurrenceMigrationUseCases {
 
     /**
      * Lê os .xlsx e grava as linhas (reimportar o mesmo arquivo não duplica)
-     * e já valida o que entrou.
-     * @returns {Promise<{ files: Array<{name, sheets: Array<{name, rows, imported, error}>, error?}> }>}
+     * e já valida o que entrou. Por padrão só a primeira aba de cada arquivo.
+     * @param {{ allSheets?: boolean }} [options]
+     * @returns {Promise<{ files: Array<{name, sheets: Array<{name, rows, imported, error}>, skipped: string[], error?}> }>}
      */
-    async import(files, actor) {
+    async import(files, actor, { allSheets = false } = {}) {
         if (!files?.length) throw new AppError('Envie ao menos uma planilha .xlsx.', 400, { code: 'OCPP_MIGRATION_NO_FILE' });
         if (files.length > MAX_FILES) throw new AppError(`Envie até ${MAX_FILES} planilhas por vez.`, 400, { code: 'OCPP_MIGRATION_TOO_MANY_FILES' });
         const report = [];
-        for (const file of files) report.push(await this._importFile(file, actor));
+        for (const file of files) report.push(await this._importFile(file, actor, allSheets));
         await this.validate({});
         return { files: report };
     }
 
-    async _importFile(file, actor) {
+    async _importFile(file, actor, allSheets) {
         let book;
         try {
-            book = await this.reader.read(file);
+            book = await this.reader.read(file, { allSheets });
         } catch {
-            return { name: file.originalname, sheets: [], error: 'Não é uma planilha .xlsx válida.' };
+            return { name: file.originalname, sheets: [], skipped: [], error: 'Não é uma planilha .xlsx válida.' };
         }
         const sheets = [];
         for (const sheet of book.sheets) {
@@ -65,7 +67,7 @@ class OcppOccurrenceMigrationUseCases {
             const imported = await this.migrations.insertRows(rows, actor.id);
             sheets.push({ name: sheet.name, rows: rows.length, imported, error: sheet.error });
         }
-        return { name: book.name, sheets };
+        return { name: book.name, sheets, skipped: book.skipped ?? [] };
     }
 
     async summary() {
@@ -117,6 +119,8 @@ class OcppOccurrenceMigrationUseCases {
         return {
             branches: [...branchMap].map(([code, description]) => ({ code, description })),
             natures: natures.items ?? natures,
+            // As mesmas palavras-chave de natureza dos B.O.s (cadastradas na tela da migração dos B.O.s).
+            keywords: maps.filter((m) => m.kind === 'nature_keyword').map((m) => ({ keyword: m.source_key, natureId: Number(m.target) })),
             maps: { branch: byKind(MapKind.Branch), nature: byKind(MapKind.Nature) },
             now: this.now(),
         };
@@ -230,6 +234,39 @@ class OcppOccurrenceMigrationUseCases {
             groups.set(key, group);
         }
         return [...groups.values()].sort((a, b) => b.total - a.total);
+    }
+
+    /**
+     * "Testar" de uma palavra-chave de natureza nas ocorrências, sem salvar.
+     * Mesmos textos da validação: com natureza na planilha, a natureza e o
+     * título; sem natureza (planilha antiga), o título/caso e a descrição.
+     * Com `target`, conta as linhas que ficariam com mais de uma natureza.
+     */
+    async previewKeyword({ keyword, target }) {
+        const rows = await this.migrations.rowsToValidate([]);
+        const textsOf = (r) => (normalize(r.raw_nature) ? [r.raw_nature, r.raw_title] : [r.raw_title, r.raw_description]);
+        const hits = rows.filter((r) => textsOf(r).some((t) => matchKeywords(natureText(t), [{ keyword, target: 1 }])));
+        const open = hits.filter((r) => !r.nature_id_fk);
+        const conflicts = target ? await this._natureConflicts(hits, keyword, target) : [];
+        return {
+            matches: hits.length,
+            unresolved: open.length,
+            conflicts: conflicts.length,
+            conflict_natures: [...new Set(conflicts.flatMap((c) => c.candidates ?? []))].filter((id) => id !== Number(target)),
+            samples: [...new Set(conflicts.map((c) => c.row).concat(open, hits))].slice(0, 5)
+                .map((r) => ({ legacy_code: r.id, text: [r.raw_title, r.raw_nature].filter(Boolean).join(' · ') })),
+        };
+    }
+
+    /** Linhas que, com a palavra-chave nova, ficariam com mais de uma natureza (sem correção manual). */
+    async _natureConflicts(rows, keyword, target) {
+        const key = normalize(keyword);
+        const maps = await this.migrations.listMaps();
+        const keywords = maps.filter((m) => m.kind === 'nature_keyword' && m.source_key !== key)
+            .map((m) => ({ keyword: m.source_key, natureId: Number(m.target) }))
+            .concat({ keyword: key, natureId: Number(target) });
+        const ctx = { natures: [], keywords, maps: { nature: new Map(maps.filter((m) => m.kind === MapKind.Nature).map((m) => [m.source_key, m.target])) } };
+        return rows.map((row) => ({ row, ...resolveNature(row, ctx) })).filter((r) => r.issue === MigrationIssue.NatureAmbiguous);
     }
 
     async listMaps() {

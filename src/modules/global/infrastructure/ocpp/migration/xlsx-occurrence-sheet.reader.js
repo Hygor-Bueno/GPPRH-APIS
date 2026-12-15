@@ -3,8 +3,12 @@
  * O arquivo NÃO é gravado em lugar nenhum: só as linhas seguem para a tabela
  * intermediária, junto com o SHA-256 do arquivo (chave contra reimportação).
  *
+ * Por padrão lê SÓ a primeira aba visível: nas planilhas as outras costumam
+ * ser relatório mensal ou análise. `allSheets` lê todas as visíveis.
+ *
  * Cada aba: o cabeçalho é a primeira linha (entre as 10 primeiras) que tem
- * Data, Loja, Natureza e Título; linha totalmente vazia é pulada.
+ * Data, Loja e Título/Caso (nomes aceitos em `HEADER_FIELDS`); linha
+ * totalmente vazia é pulada.
  *
  * @module modules/global/infrastructure/ocpp/migration/xlsx-occurrence-sheet.reader
  */
@@ -52,7 +56,7 @@ function findHeader(sheet) {
 
 function readSheet(sheet) {
     const header = findHeader(sheet);
-    if (!header) return { name: sheet.name, rows: [], error: 'Cabeçalho não encontrado (Data, Loja, Natureza, Título).' };
+    if (!header) return { name: sheet.name, rows: [], error: 'Cabeçalho não encontrado (Data, Loja e Título ou Caso).' };
     const rows = [];
     for (let r = header.row + 1; r <= sheet.rowCount; r++) {
         const values = rowValues(sheet.getRow(r));
@@ -65,16 +69,21 @@ function readSheet(sheet) {
 class XlsxOccurrenceSheetReader {
     /**
      * @param {{ buffer: Buffer, originalname: string }} file - item de `req.files` (memória)
-     * @returns {Promise<{ hash: string, name: string, sheets: Array<{name, rows, error}> }>}
+     * @param {{ allSheets?: boolean }} [options] - padrão: só a primeira aba visível
+     * @returns {Promise<{ hash: string, name: string, sheets: Array<{name, rows, error}>, skipped: string[] }>}
+     *          `skipped` = abas visíveis não lidas
      * @throws {Error} arquivo que não é .xlsx válido
      */
-    async read(file) {
+    async read(file, { allSheets = false } = {}) {
         const workbook = new ExcelJS.Workbook();
         await workbook.xlsx.load(file.buffer);
+        const visible = workbook.worksheets.filter((sheet) => !sheet.state || sheet.state === 'visible');
+        const chosen = allSheets ? visible : visible.slice(0, 1);
         return {
             hash: crypto.createHash('sha256').update(file.buffer).digest('hex'),
             name: file.originalname,
-            sheets: workbook.worksheets.map(readSheet),
+            sheets: chosen.map(readSheet),
+            skipped: visible.slice(chosen.length).map((sheet) => sheet.name),
         };
     }
 }

@@ -6,10 +6,15 @@
  * uma vez quando ela terminar (roteiro em `docs/ocpp-migracao-ocorrencias.md`).
  *
  * Planilha: cabeçalho `Data | Loja | Natureza | Título | Descrição | Ações`,
- * achado pelo NOME (sem acento/caixa), não pela posição.
+ * achado pelo NOME (sem acento/caixa), não pela posição. As antigas variam:
+ * "Caso" no lugar de "Título", sem coluna de natureza — ver `HEADER_FIELDS`
+ * e `resolveRow` (natureza por palavra-chave, título pela natureza).
  *
  * @module modules/global/domain/ocpp/migration/occurrence-migration.rules
  */
+
+const { normalize } = require('./text.rules');
+const { matchKeywords, natureText } = require('./keyword-match.rules');
 
 const MigrationStatus = Object.freeze({
     Pending: 'pending',       // importada, aguardando validação
@@ -27,6 +32,8 @@ const MigrationIssue = Object.freeze({
     BranchUnmapped: 'BRANCH_UNMAPPED',
     BranchAmbiguous: 'BRANCH_AMBIGUOUS',
     NatureUnmapped: 'NATURE_UNMAPPED',
+    NatureAmbiguous: 'NATURE_AMBIGUOUS',
+    NatureMissing: 'NATURE_MISSING',
     DuplicateSuspect: 'DUPLICATE_SUSPECT',
     MigrationFailed: 'MIGRATION_FAILED',
 });
@@ -36,35 +43,23 @@ const MapKind = Object.freeze({ Branch: 'branch', Nature: 'nature' });
 const TITLE_MIN = 3;
 const TITLE_MAX = 250;
 
-/** Coluna da planilha → campo bruto da tabela intermediária. */
+/** Nome da coluna (normalizado) → campo bruto. Vários nomes por campo: as planilhas antigas variam. */
 const HEADER_FIELDS = Object.freeze({
-    data: 'raw_date',
-    loja: 'raw_store',
-    natureza: 'raw_nature',
-    titulo: 'raw_title',
-    descricao: 'raw_description',
-    acoes: 'raw_actions',
+    'data': 'raw_date', 'data da ocorrencia': 'raw_date', 'data do fato': 'raw_date', 'dia': 'raw_date',
+    'loja': 'raw_store', 'filial': 'raw_store', 'unidade': 'raw_store',
+    'natureza': 'raw_nature', 'natureza da ocorrencia': 'raw_nature', 'tipo': 'raw_nature', 'tipo de ocorrencia': 'raw_nature', 'categoria': 'raw_nature',
+    'titulo': 'raw_title', 'caso': 'raw_title', 'assunto': 'raw_title', 'ocorrencia': 'raw_title',
+    'descricao': 'raw_description', 'descricao do caso': 'raw_description', 'detalhes': 'raw_description', 'relato': 'raw_description', 'historico': 'raw_description',
+    'acoes': 'raw_actions', 'acao': 'raw_actions', 'acoes tomadas': 'raw_actions', 'providencias': 'raw_actions', 'providencias tomadas': 'raw_actions',
 });
 
-/**
- * Sem acento, minúsculo, espaços simples, sem pontuação nas pontas. Traço
- * longo/meia-risca (– — −, que o Word e o Excel trocam sozinhos) vira hífen, e
- * hífen e barra ficam sempre com um espaço de cada lado: "Furto-Outros",
- * "Furto - Outros" e "Furto – Outros" dão a mesma chave.
- */
-function normalize(value) {
-    return String(value ?? '')
-        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .replace(/[\u2010-\u2015\u2212]/g, '-')
-        .replace(/\s*([-/])\s*/g, ' $1 ')
-        .replace(/\s+/g, ' ')
-        .replace(/^[\s\-.,;:]+|[\s\-.,;:]+$/g, '');
-}
+/** Sem estas a aba não é de ocorrências. Natureza é opcional (sai por palavra-chave). */
+const REQUIRED_FIELDS = ['raw_date', 'raw_store', 'raw_title'];
 
 /**
  * Mapa coluna → campo a partir da linha de cabeçalho. Coluna desconhecida é
- * ignorada; faltar Data, Loja, Natureza ou Título invalida a aba.
+ * ignorada; havendo dois nomes do mesmo campo, vale o mais à esquerda. Faltar
+ * Data, Loja ou Título ("Caso") invalida a aba.
  * @param {Array<*>} cells - valores da linha (índice 0 = coluna A)
  * @returns {{ columns: Record<string, number>, missing: string[] }}
  */
@@ -74,7 +69,7 @@ function mapHeader(cells) {
         const field = HEADER_FIELDS[normalize(cell)];
         if (field && columns[field] === undefined) columns[field] = index;
     });
-    const missing = ['raw_date', 'raw_store', 'raw_nature', 'raw_title'].filter((f) => columns[f] === undefined);
+    const missing = REQUIRED_FIELDS.filter((f) => columns[f] === undefined);
     return { columns, missing };
 }
 
@@ -138,7 +133,9 @@ function matchBranch(key, branches) {
     const word = new RegExp(`(^|\\s)${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`);
     const partial = exact.length ? exact : branches.filter((b) => word.test(storeKey(b.description)));
     if (partial.length === 1) return { code: partial[0].code };
-    return { issue: partial.length ? MigrationIssue.BranchAmbiguous : MigrationIssue.BranchUnmapped };
+    if (!partial.length) return { issue: MigrationIssue.BranchUnmapped };
+    // Várias filiais com o nome: viram sugestão na validação.
+    return { issue: MigrationIssue.BranchAmbiguous, candidates: [...new Set(partial.map((b) => String(b.code)))] };
 }
 
 /** Natureza pelo título normalizado (as planilhas recentes usam o nome certo). */
@@ -154,9 +151,11 @@ function duplicateKey(date, branchCode, title) {
 
 /**
  * Resolve uma linha. A equivalência manual (`maps`) e a correção da linha
- * (`override_*`) vencem a busca automática.
+ * (`override_*`) vencem a busca automática. Título vazio é completado com o
+ * nome da natureza resolvida (a descrição segue inteira na ocorrência).
  * @param {object} row - linha da tabela intermediária
- * @param {{ branches: Array, natures: Array, maps: {branch: Map, nature: Map}, now: Date }} ctx
+ * @param {{ branches: Array, natures: Array, keywords?: Array<{keyword: string, natureId: number}>,
+ *           maps: {branch: Map, nature: Map}, now: Date }} ctx
  * @returns {{ resolved: {occurred_at: ?string, branch_code: ?string, nature_id_fk: ?number, title: string}, issues: string[] }}
  */
 function resolveRow(row, ctx) {
@@ -164,16 +163,20 @@ function resolveRow(row, ctx) {
     const date = parseSheetDate(row.raw_date);
     if (!date || date > localToday(ctx.now)) issues.push(MigrationIssue.DateInvalid);
 
-    const title = String(row.raw_title ?? '').trim();
-    if (title.length < TITLE_MIN || title.length > TITLE_MAX) issues.push(MigrationIssue.TitleInvalid);
-
     const branch = resolveBranch(row, ctx);
     if (branch.issue) issues.push(branch.issue);
     const nature = resolveNature(row, ctx);
     if (nature.issue) issues.push(nature.issue);
 
+    const title = String(row.raw_title ?? '').trim() || natureTitle(nature.id, ctx);
+    if (title.length < TITLE_MIN || title.length > TITLE_MAX) issues.push(MigrationIssue.TitleInvalid);
+
     return {
-        resolved: { occurred_at: date, branch_code: branch.code ?? null, nature_id_fk: nature.id ?? null, title },
+        resolved: {
+            occurred_at: date, branch_code: branch.code ?? null, nature_id_fk: nature.id ?? null, title,
+            branch_candidates: branch.candidates?.length ? branch.candidates.join(',').slice(0, 255) : null,
+            nature_candidates: nature.candidates?.length ? nature.candidates.join(',').slice(0, 100) : null,
+        },
         issues,
     };
 }
@@ -185,11 +188,40 @@ function resolveBranch(row, ctx) {
     return mapped ? { code: mapped } : matchBranch(key, ctx.branches);
 }
 
+/**
+ * Natureza: correção da linha → equivalência do texto → título igual →
+ * palavras-chave de natureza (as mesmas dos B.O.s). Com a coluna preenchida,
+ * as palavras-chave olham a natureza e depois o título; sem natureza na
+ * planilha, o título e depois a descrição. Vale o primeiro texto que resolve.
+ */
 function resolveNature(row, ctx) {
     if (row.override_nature_id) return { id: Number(row.override_nature_id) };
     const key = normalize(row.raw_nature);
-    const mapped = ctx.maps.nature.get(key);
-    return mapped ? { id: Number(mapped) } : matchNature(key, ctx.natures);
+    const mapped = key && ctx.maps.nature.get(key);
+    if (mapped) return { id: Number(mapped) };
+    const exact = key ? matchNature(key, ctx.natures) : {};
+    if (exact.id) return exact;
+    const texts = key ? [row.raw_nature, row.raw_title] : [row.raw_title, row.raw_description];
+    const hit = natureByKeywords(texts, ctx.keywords ?? []);
+    if (hit.id) return hit;
+    if (hit.ambiguous) return { issue: MigrationIssue.NatureAmbiguous, candidates: hit.candidates };
+    return { issue: key ? MigrationIssue.NatureUnmapped : MigrationIssue.NatureMissing };
+}
+
+function natureByKeywords(texts, keywords) {
+    const rules = keywords.map((k) => ({ keyword: k.keyword, target: k.natureId }));
+    const candidates = new Set();
+    for (const text of texts) {
+        if (!String(text ?? '').trim()) continue;
+        const hit = matchKeywords(natureText(text), rules);
+        if (hit?.target) return { id: Number(hit.target) };
+        (hit?.candidates ?? []).forEach((c) => candidates.add(Number(c)));
+    }
+    return { ambiguous: candidates.size > 0, candidates: [...candidates].sort((a, b) => a - b) };
+}
+
+function natureTitle(id, ctx) {
+    return id ? String(ctx.natures.find((n) => Number(n.id) === Number(id))?.title ?? '').trim() : '';
 }
 
 function localToday(now) {
@@ -207,6 +239,7 @@ function originNote(row) {
 }
 
 module.exports = {
+    resolveNature,
     MigrationStatus,
     MigrationIssue,
     MapKind,

@@ -54,6 +54,17 @@ const representativeSchema = {
 const keywordPreviewSchema = {
     kind:    { type: 'string', required: true, enum: ['nature_keyword', 'victim_keyword'] },
     keyword: { type: 'string', required: true, minLength: 3, maxLength: 255 },
+    /** Natureza que a palavra-chave teria: com ela a prévia conta os conflitos. */
+    target:  { type: 'string', required: false, maxLength: 20 },
+};
+
+/** Busca de colaboradores da migração (ativos e demitidos). */
+const migrationEmployeesSchema = {
+    search:      { type: 'string', required: false, maxLength: 100 },
+    branch_code: { type: 'string', required: false, maxLength: 10 },
+    situation:   { type: 'string', required: false, enum: ['all', 'active', 'dismissed'] },
+    page:        { type: 'string', required: false, maxLength: 6 },
+    limit:       { type: 'string', required: false, maxLength: 3 },
 };
 
 /** Tirar um nome da lista de gestores (os nomes entram pelo body de `POST /managers`, conferidos no caso de uso). */
@@ -66,5 +77,5 @@ const deleteReportMapSchema = { ...deleteMapSchema, kind: REPORT_KIND };
 
 module.exports = {
     listSchema, patchSchema, setMapSchema, deleteMapSchema,
-    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema, managerDeleteSchema,
+    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema, managerDeleteSchema, migrationEmployeesSchema,
 };

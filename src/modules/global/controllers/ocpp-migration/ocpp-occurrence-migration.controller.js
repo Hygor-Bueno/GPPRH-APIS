@@ -11,9 +11,10 @@ const { respond } = require('../../../../utils/respond');
 /** O multer entrega o nome em latin1; nome com acento viraria "OcorrÃªncias". */
 const fixName = (file) => ({ ...file, originalname: Buffer.from(file.originalname, 'latin1').toString('utf8') });
 
-/** @route POST /ocpp/migration/occurrences/import  multipart: `files` (até 20 .xlsx) */
+/** @route POST /ocpp/migration/occurrences/import  multipart: `files` (até 20 .xlsx), `all_sheets=true` para ler todas as abas */
 async function importFiles(req, res) {
-    return respond.ok(res, await occurrenceMigrationUseCases.import((req.files ?? []).map(fixName), req.user));
+    const allSheets = req.body?.all_sheets === 'true';
+    return respond.ok(res, await occurrenceMigrationUseCases.import((req.files ?? []).map(fixName), req.user, { allSheets }));
 }
 
 /** @route GET /ocpp/migration/occurrences/summary */
@@ -71,6 +72,11 @@ async function listMaps(req, res) {
     return respond.ok(res, await occurrenceMigrationUseCases.listMaps());
 }
 
+/** @route GET /ocpp/migration/occurrences/keyword-preview?kind=nature_keyword&keyword=&target= */
+async function previewKeyword(req, res) {
+    return respond.ok(res, await occurrenceMigrationUseCases.previewKeyword(req.query));
+}
+
 /** @route PUT /ocpp/migration/occurrences/maps  body: `{ kind, source_key, target }` */
 async function setMap(req, res) {
     return respond.ok(res, await occurrenceMigrationUseCases.setMap(req.body ?? {}, req.user));
@@ -81,4 +87,4 @@ async function deleteMap(req, res) {
     return respond.ok(res, await occurrenceMigrationUseCases.deleteMap(req.query));
 }
 
-module.exports = { importFiles, summary, list, get, validate, migrate, retry, patch, ignore, restore, unmapped, listMaps, setMap, deleteMap };
+module.exports = { importFiles, summary, list, get, validate, migrate, retry, patch, ignore, restore, unmapped, listMaps, setMap, deleteMap, previewKeyword };
