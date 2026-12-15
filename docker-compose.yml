@@ -13,6 +13,7 @@
 #   api-gipp-enterprises   127.0.0.1:4002   HTTP interno
 #   ws-gipp-enterprises    127.0.0.1:4011   WebSocket (4001 dentro do container)
 #   api-gpprh              127.0.0.1:4010   HTTP público (site de vagas)
+#   api-bipp               127.0.0.1:4012   BIPP — BI sobre o mart Parquet
 #
 # Diagnóstico: `docker compose ps` / `docker compose logs`, não `pm2 list`.
 # (Há um PM2 vivo DENTRO do api-gipp-enterprises — o pm2-runtime do cluster
@@ -183,6 +184,63 @@ services:
     logging: *logging
 
     command: ["node", "src/websocket/websocketServer.js"]
+
+  # ===========================================================================
+  # BIPP — BI Peg Pese (substituto do Qlik). Mesma imagem, só o comando muda.
+  # ===========================================================================
+  #
+  # Lê o mart Parquet do ETL `gipp-bipp-etl` (timer systemd das 3h no host,
+  # grava em /srv/gipp-analytics/data) por um DuckDB em memória e trancado — ver
+  # src/modules/bipp/infrastructure/duckdb-mart.client.js.
+  #
+  # Container PRÓPRIO, e não uma rota a mais no api-gipp-enterprises: o DuckDB
+  # ocupa memória e CPU do processo, e um problema nele não pode derrubar o
+  # backend interno. Processo único (sem o cluster do PM2): cada processo teria
+  # o seu DuckDB, com a memória em dobro.
+  #
+  # Usa o par JWT do lado INTERNO (via internal-env): é o mesmo login do GIPP.
+  api-bipp:
+    # Mesma regra do ws: NÃO declare `build` aqui (corrida pela mesma tag).
+    image: api-gipp-enterprises:local
+    pull_policy: never
+    depends_on: [api-gipp-enterprises]
+    container_name: api-bipp
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:4012:4012"
+
+    env_file: [.env]
+    environment:
+      <<: *internal-env
+      PORT_BIPP: 4012
+      BIPP_MART_DIR: /data/mart
+      # Teto do DuckDB. O mem_limit do container fica acima disto para caber o
+      # Node e o Express; se o DuckDB passar do teto ele recusa a consulta em
+      # vez de levar o container ao OOM.
+      BIPP_DUCKDB_MEMORY_LIMIT: 1GB
+      BIPP_DUCKDB_THREADS: "2"
+
+    volumes:
+      # SOMENTE LEITURA: quem escreve o mart é o ETL, no host. O DuckDB ainda é
+      # configurado para não enxergar nenhum outro diretório.
+      - /srv/gipp-analytics/data/mart:/data/mart:ro
+
+    mem_limit: 1536m
+    # Metade dos 4 núcleos: um relatório pesado não tira CPU da API interna.
+    cpus: 2
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4012/bipp/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+    extra_hosts: *extra-hosts
+    logging: *logging
+
+    command: ["node", "src/server.bipp.js"]
 
   # ===========================================================================
   # Transcodificação de vídeo — converte anexos para H.264/MP4

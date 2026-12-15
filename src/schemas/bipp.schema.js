@@ -1,0 +1,73 @@
+/**
+ * @fileoverview Schemas de validação das rotas do BIPP (BI Peg Pese).
+ *
+ * Formato do `validate.middleware` da casa. Aqui fica só a forma de cada
+ * campo; regra de negócio (espaço existe, código já usado...) é dos casos de
+ * uso do catálogo.
+ *
+ * @module schemas/bipp.schema
+ */
+
+const { SPACE_CODE_PATTERN } = require('../modules/bipp/domain/bipp-access.rules');
+
+const STATUS = ['active', 'inactive'];
+const ID_PATTERN = /^\d{1,9}$/;
+const APP_CODE_PATTERN = /^[a-z][a-z0-9_]{1,39}$/;
+
+const spaceCreateSchema = {
+    code:        { type: 'string', required: true, pattern: SPACE_CODE_PATTERN },
+    name:        { type: 'string', required: true, minLength: 2, maxLength: 100 },
+    description: { type: 'string', required: false, maxLength: 500 },
+};
+
+const spaceUpdateSchema = {
+    name:        { type: 'string', required: false, minLength: 2, maxLength: 100 },
+    description: { type: 'string', required: false, maxLength: 500 },
+    status:      { type: 'string', required: false, enum: STATUS },
+};
+
+const spaceParamsSchema = {
+    id: { type: 'string', required: true, pattern: ID_PATTERN },
+};
+
+const appUpdateSchema = {
+    name:        { type: 'string', required: false, minLength: 2, maxLength: 100 },
+    description: { type: 'string', required: false, maxLength: 500 },
+    status:      { type: 'string', required: false, enum: STATUS },
+    /** 0 tira o app do espaço. */
+    space_id:    { type: 'number', required: false, min: 0 },
+};
+
+const appParamsSchema = {
+    code: { type: 'string', required: true, pattern: APP_CODE_PATTERN },
+};
+
+module.exports = {
+    spaceCreateSchema, spaceUpdateSchema, spaceParamsSchema, appUpdateSchema, appParamsSchema,
+};
+
+// ─── Filtros das pastas do GAPP (query string) ──────────────────────────────
+// Listas separadas por vírgula; tudo string aqui — quem converte é o
+// `parseFilters`. O formato fechado é o que impede SQL estranho: o valor ainda
+// entra no SQL só como parâmetro.
+
+const idList = /^\d{1,9}(,\d{1,9}){0,99}$/;
+
+const gappSheetQuerySchema = {
+    company:   { type: 'string', required: false, pattern: idList },
+    store:     { type: 'string', required: false, pattern: idList },
+    class:     { type: 'string', required: false, pattern: idList },
+    asset:     { type: 'string', required: false, pattern: idList },
+    type:      { type: 'string', required: false, pattern: idList },
+    driver:    { type: 'string', required: false, pattern: idList },
+    year:      { type: 'string', required: false, pattern: /^(19|20)\d{2}(,(19|20)\d{2}){0,49}$/ },
+    month:     { type: 'string', required: false, pattern: /^([1-9]|1[0-2])(,([1-9]|1[0-2])){0,11}$/ },
+    date_from: { type: 'string', required: false, pattern: /^\d{4}-\d{2}-\d{2}$/ },
+    date_to:   { type: 'string', required: false, pattern: /^\d{4}-\d{2}-\d{2}$/ },
+    plate:     { type: 'string', required: false, pattern: /^[A-Za-z0-9-]{1,10}(,[A-Za-z0-9-]{1,10}){0,99}$/ },
+    status:    { type: 'string', required: false, enum: ['ATIVO', 'INATIVO', 'ativo', 'inativo'] },
+    page:      { type: 'string', required: false, pattern: /^[1-9]\d{0,5}$/ },
+    page_size: { type: 'string', required: false, pattern: /^[1-9]\d{0,2}$/ },
+};
+
+module.exports.gappSheetQuerySchema = gappSheetQuerySchema;

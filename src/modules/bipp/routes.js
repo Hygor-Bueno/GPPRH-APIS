@@ -1,0 +1,169 @@
+/**
+ * @fileoverview Roteador do BIPP — BI Peg Pese, substituto do Qlik Sense.
+ *
+ * Lê o mart Parquet gerado pelo ETL `gipp-bipp-etl` (servidor 192.168.0.99,
+ * timer das 3h) por um DuckDB em memória e trancado
+ * (`infrastructure/duckdb-mart.client.js`).
+ *
+ * Roda em PROCESSO PRÓPRIO (`server.bipp.js`, serviço `api-bipp` do compose),
+ * não dentro do `api-gipp-enterprises`: um problema no DuckDB não derruba o
+ * backend interno. Montado sob `/bipp` por `app.bipp.js`.
+ *
+ * | Rota                               | Acesso            | O que faz                              |
+ * |------------------------------------|-------------------|----------------------------------------|
+ * | `GET   /bipp/health`               | público           | DuckDB de pé + versão de cada dataset   |
+ * | `GET   /bipp/apps`                 | sessão            | apps que a pessoa pode abrir (menu)    |
+ * | `GET   /bipp/gapp/summary`         | espaço do GAPP    | KPIs gerais do GAPP, sem filtro        |
+ * | `GET   /bipp/gapp/filters`         | espaço do GAPP    | opções dos filtros da tela             |
+ * | `GET   /bipp/gapp/assets`          | espaço do GAPP    | pasta Ativo Fixo                       |
+ * | `GET   /bipp/gapp/expenses`        | espaço do GAPP    | pasta Despesas                         |
+ * | `GET   /bipp/gapp/fuel`            | espaço do GAPP    | pasta Despesas Combustível             |
+ * | `GET   /bipp/gapp/maintenance`     | espaço do GAPP    | pasta Manutenção Detalhada             |
+ * | `GET   /bipp/gapp/fines`           | espaço do GAPP    | pasta Multa Detalhada                  |
+ * | `GET   /bipp/admin/spaces`         | BIPP_MANAGE       | espaços, apps e papéis de cada espaço  |
+ * | `POST  /bipp/admin/spaces`         | BIPP_MANAGE       | cria espaço (e a permissão dele)       |
+ * | `PATCH /bipp/admin/spaces/:id`     | BIPP_MANAGE       | renomeia / ativa / desativa espaço     |
+ * | `PATCH /bipp/admin/apps/:code`     | BIPP_MANAGE       | move app de espaço, ativa / desativa   |
+ *
+ * ─── Regras que não podem se perder ──────────────────────────────────────────
+ * - Somente leitura no mart. Ele chega como bind mount `:ro` e o DuckDB não
+ *   enxerga nenhum outro arquivo.
+ * - Nada de SQL vindo do cliente: cada rota tem a sua consulta fixa, e valores
+ *   do usuário entram só como parâmetro (`$1`).
+ * - Acesso a app = espaço (`BIPP_SPACE_<CODE>`) pela gestão de acessos de
+ *   sempre — não existe tabela de membros (ver `domain/bipp-access.rules.js`).
+ * - Diferença deliberada do Qlik: seguro fora da fato de ativo (ver
+ *   `application/gapp/gapp.use-cases.js`).
+ *
+ * @module modules/bipp/routes
+ */
+
+const express = require('express');
+
+const router = express.Router();
+
+const healthController = require('./controllers/bipp-health.controller');
+const catalogController = require('./controllers/bipp-catalog.controller');
+const gappController = require('./controllers/gapp.controller');
+
+const authMiddleware = require('../../middlewares/auth.middleware');
+const { asyncHandler } = require('../../middlewares/async-handler.middleware');
+const { validate } = require('../../middlewares/validate.middleware');
+const { canAny } = require('../../middlewares/permission.middleware');
+const { requireApp } = require('./middlewares/require-app.middleware');
+const { CAN_ADMINISTER } = require('./domain/bipp-access.rules');
+const { catalog } = require('./infrastructure/bipp-services');
+const {
+    spaceCreateSchema, spaceUpdateSchema, spaceParamsSchema, appUpdateSchema, appParamsSchema,
+    gappSheetQuerySchema,
+} = require('../../schemas/bipp.schema');
+
+// ─── Serviço ─────────────────────────────────────────────────────────────────
+
+/**
+ * @route GET /bipp/health
+ * @description Saúde do serviço e versão (`generated_at`) de cada dataset.
+ * @access público
+ */
+router.get('/health', asyncHandler(healthController.getHealth));
+
+// ─── Menu ────────────────────────────────────────────────────────────────────
+
+/**
+ * @route GET /bipp/apps
+ * @description Apps que a pessoa logada pode abrir, com o espaço e a data da
+ * última carga. Lista vazia = sem acesso a nenhum espaço.
+ * @access sessão
+ */
+router.get('/apps',
+    authMiddleware,
+    asyncHandler(catalogController.listApps));
+
+// ─── App GAPP ────────────────────────────────────────────────────────────────
+
+/**
+ * @route GET /bipp/gapp/summary
+ * @description KPIs gerais do GAPP: ativos (quantidade, valor de compra, idade
+ * média) e despesas (total, desconto, por tipo).
+ * @access espaço do app GAPP (BIPP_SPACE_*), BIPP_USE ou BIPP_MANAGE
+ */
+router.get('/gapp/summary',
+    authMiddleware, requireApp('gapp', catalog),
+    asyncHandler(gappController.getSummary));
+
+/**
+ * @route GET /bipp/gapp/filters
+ * @description Listas para os filtros: empresas, lojas, classes, tipos de
+ * despesa, motoristas, placas, anos de compra e de despesa.
+ * @access espaço do app GAPP
+ */
+router.get('/gapp/filters',
+    authMiddleware, requireApp('gapp', catalog),
+    asyncHandler(gappController.getFilters));
+
+/*
+ * Pastas. Mesmos filtros em todas (query string, listas por vírgula):
+ *   company, store, class, asset, status, plate, type, driver,
+ *   year, month, date_from, date_to (AAAA-MM-DD), page, page_size (máx. 200)
+ * Em Ativo Fixo, ano/mês/data são da COMPRA; nas de despesa, da DESPESA.
+ * Resposta em cache pela versão da carga (campo `version`).
+ */
+const SHEETS = {
+    assets: 'getAssets',
+    expenses: 'getExpenses',
+    fuel: 'getFuel',
+    maintenance: 'getMaintenance',
+    fines: 'getFines',
+};
+
+for (const [path, handler] of Object.entries(SHEETS)) {
+    router.get(`/gapp/${path}`,
+        authMiddleware, requireApp('gapp', catalog), validate(gappSheetQuerySchema, 'query'),
+        asyncHandler(gappController[handler]));
+}
+
+// ─── Administração (BIPP_MANAGE) ─────────────────────────────────────────────
+
+/**
+ * @route GET /bipp/admin/spaces
+ * @description Espaços com seus apps e os papéis que têm a permissão de cada
+ * um; apps sem espaço em `unassigned_apps`.
+ * @access BIPP_MANAGE
+ */
+router.get('/admin/spaces',
+    authMiddleware, canAny(CAN_ADMINISTER),
+    asyncHandler(catalogController.listSpaces));
+
+/**
+ * @route POST /bipp/admin/spaces
+ * @description Cria o espaço e a permissão `BIPP_SPACE_<CODE>` dele (mesma
+ * transação). Quem entra no espaço é decidido na gestão de acessos.
+ * @access BIPP_MANAGE
+ */
+router.post('/admin/spaces',
+    authMiddleware, canAny(CAN_ADMINISTER), validate(spaceCreateSchema),
+    asyncHandler(catalogController.createSpace));
+
+/**
+ * @route PATCH /bipp/admin/spaces/:id
+ * @description Renomeia, descreve, ativa ou desativa um espaço. Espaço inativo
+ * some do menu de quem entra só por ele.
+ * @access BIPP_MANAGE
+ */
+router.patch('/admin/spaces/:id',
+    authMiddleware, canAny(CAN_ADMINISTER),
+    validate(spaceParamsSchema, 'params'), validate(spaceUpdateSchema),
+    asyncHandler(catalogController.updateSpace));
+
+/**
+ * @route PATCH /bipp/admin/apps/:code
+ * @description Move o app de espaço (`space_id`; 0 = sem espaço), renomeia,
+ * ativa ou desativa.
+ * @access BIPP_MANAGE
+ */
+router.patch('/admin/apps/:code',
+    authMiddleware, canAny(CAN_ADMINISTER),
+    validate(appParamsSchema, 'params'), validate(appUpdateSchema),
+    asyncHandler(catalogController.updateApp));
+
+module.exports = router;

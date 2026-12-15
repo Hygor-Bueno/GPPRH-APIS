@@ -29,6 +29,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@duckdb/node-api": "2.0.1-r.1",
     "activedirectory2": "^2.2.0",
     "axios": "^1.15.0",
     "bcrypt": "^5.1.1",
