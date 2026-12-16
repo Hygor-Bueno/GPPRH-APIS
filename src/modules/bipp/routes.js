@@ -21,6 +21,9 @@
  * | `GET   /bipp/gapp/maintenance`     | espaço do GAPP    | pasta Manutenção Detalhada             |
  * | `GET   /bipp/gapp/fines`           | espaço do GAPP    | pasta Multa Detalhada                  |
  * | `GET   /bipp/gapp/pivot`           | espaço do GAPP    | tabela dinâmica (níveis à escolha)     |
+ * | `GET   /bipp/acpp/filters`         | espaço do ACPP    | opções dos filtros da lucratividade    |
+ * | `GET   /bipp/acpp/summary`         | espaço do ACPP    | KPIs (e variação contra período base)  |
+ * | `GET   /bipp/acpp/pivot`           | espaço do ACPP    | tabela dinâmica da lucratividade       |
  * | `GET   /bipp/admin/spaces`         | BIPP_MANAGE       | espaços, apps e papéis de cada espaço  |
  * | `POST  /bipp/admin/spaces`         | BIPP_MANAGE       | cria espaço (e a permissão dele)       |
  * | `PATCH /bipp/admin/spaces/:id`     | BIPP_MANAGE       | renomeia / ativa / desativa espaço     |
@@ -46,6 +49,7 @@ const router = express.Router();
 const healthController = require('./controllers/bipp-health.controller');
 const catalogController = require('./controllers/bipp-catalog.controller');
 const gappController = require('./controllers/gapp.controller');
+const acppController = require('./controllers/acpp.controller');
 
 const authMiddleware = require('../../middlewares/auth.middleware');
 const { asyncHandler } = require('../../middlewares/async-handler.middleware');
@@ -57,6 +61,7 @@ const { catalog } = require('./infrastructure/bipp-services');
 const {
     spaceCreateSchema, spaceUpdateSchema, spaceParamsSchema, appUpdateSchema, appParamsSchema,
     gappSheetQuerySchema, gappPivotQuerySchema, gappExpenseItemsQuerySchema,
+    acppSummaryQuerySchema, acppPivotQuerySchema,
 } = require('../../schemas/bipp.schema');
 
 // ─── Serviço ─────────────────────────────────────────────────────────────────
@@ -143,6 +148,44 @@ router.get('/gapp/pivot',
 router.get('/gapp/expense-items',
     authMiddleware, requireApp('gapp', catalog), validate(gappExpenseItemsQuerySchema, 'query'),
     asyncHandler(gappController.getExpenseItems));
+
+// ─── App ACPP (lucratividade do Consinco) ────────────────────────────────────
+
+/*
+ * Filtros (query string, listas por vírgula): store, channel, cat1, cat2,
+ * cat3, buyer, supplier, product, promo (S|N), year, month, date_from,
+ * date_to (AAAA-MM-DD). Sem `store`, valem as lojas da análise do ACPP.
+ */
+
+/**
+ * @route GET /bipp/acpp/filters
+ * @description Lojas, departamentos, categorias, compradores, canais e o
+ * intervalo de datas do mart.
+ * @access espaço do app ACPP (BIPP_SPACE_*), BIPP_USE ou BIPP_MANAGE
+ */
+router.get('/acpp/filters',
+    authMiddleware, requireApp('acpp', catalog),
+    asyncHandler(acppController.getFilters));
+
+/**
+ * @route GET /bipp/acpp/summary
+ * @description Venda, custo, impostos, lucratividade, margem e quantidade do
+ * recorte; com `base_from`/`base_to`, também o período base e a variação.
+ * @access espaço do app ACPP
+ */
+router.get('/acpp/summary',
+    authMiddleware, requireApp('acpp', catalog), validate(acppSummaryQuerySchema, 'query'),
+    asyncHandler(acppController.getSummary));
+
+/**
+ * @route GET /bipp/acpp/pivot
+ * @description Tabela dinâmica: linhas agrupadas pelos níveis de `dims` (ex.:
+ * `cat1,cat2,product`), da lista branca de `acpp-pivot.js`.
+ * @access espaço do app ACPP
+ */
+router.get('/acpp/pivot',
+    authMiddleware, requireApp('acpp', catalog), validate(acppPivotQuerySchema, 'query'),
+    asyncHandler(acppController.getPivot));
 
 // ─── Administração (BIPP_MANAGE) ─────────────────────────────────────────────
 

@@ -82,3 +82,38 @@ module.exports.gappPivotQuerySchema = {
     scope: { type: 'string', required: false, enum: ['expense', 'asset'] },
     dims:  { type: 'string', required: true, pattern: /^[a-z_]{1,20}(,[a-z_]{1,20}){0,5}$/ },
 };
+
+// ─── App ACPP (lucratividade) ────────────────────────────────────────────────
+
+const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+
+const acppQuerySchema = {
+    store:     { type: 'string', required: false, pattern: idList },
+    channel:   { type: 'string', required: false, pattern: /^(pdv|b2b|ifood|ecommerce|other)(,(pdv|b2b|ifood|ecommerce|other)){0,4}$/ },
+    cat1:      { type: 'string', required: false, pattern: idList },
+    cat2:      { type: 'string', required: false, pattern: idList },
+    cat3:      { type: 'string', required: false, pattern: idList },
+    buyer:     { type: 'string', required: false, pattern: idList },
+    supplier:  { type: 'string', required: false, pattern: idList },
+    product:   { type: 'string', required: false, pattern: idList },
+    promo:     { type: 'string', required: false, enum: ['S', 'N', 's', 'n'] },
+    year:      { type: 'string', required: false, pattern: /^(19|20)\d{2}(,(19|20)\d{2}){0,49}$/ },
+    month:     { type: 'string', required: false, pattern: /^([1-9]|1[0-2])(,([1-9]|1[0-2])){0,11}$/ },
+    date_from: { type: 'string', required: false, pattern: isoDate },
+    date_to:   { type: 'string', required: false, pattern: isoDate },
+};
+
+/** KPIs: os filtros + o período base (os dois juntos ou nenhum). */
+module.exports.acppSummaryQuerySchema = {
+    ...acppQuerySchema,
+    base_from: { type: 'string', required: false, pattern: isoDate },
+    base_to:   { type: 'string', required: false, pattern: isoDate },
+};
+
+/** Tabela dinâmica: os filtros + os níveis (lista branca no caso de uso). */
+module.exports.acppPivotQuerySchema = {
+    ...acppQuerySchema,
+    dims: { type: 'string', required: true, pattern: /^[a-z0-9_]{1,20}(,[a-z0-9_]{1,20}){0,5}$/ },
+};
+
+module.exports.acppQuerySchema = acppQuerySchema;

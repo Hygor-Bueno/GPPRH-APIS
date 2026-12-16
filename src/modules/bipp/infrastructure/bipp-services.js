@@ -15,11 +15,13 @@ const { query, readManifest } = require('./duckdb-mart.client');
 const { createSheetCache } = require('./sheet-cache');
 const { BippCatalogUseCases } = require('../application/catalog/bipp-catalog.use-cases');
 const { GappUseCases } = require('../application/gapp/gapp.use-cases');
+const { AcppUseCases } = require('../application/acpp/acpp.use-cases');
 
 const catalog = new MysqlBippCatalogRepository();
 const catalogUseCases = new BippCatalogUseCases({ catalog, readManifest });
 
 const sheetCache = createSheetCache();
 const gappUseCases = new GappUseCases({ query, readManifest, cache: sheetCache });
+const acppUseCases = new AcppUseCases({ query, readManifest, cache: sheetCache });
 
-module.exports = { catalog, catalogUseCases, sheetCache, gappUseCases };
+module.exports = { catalog, catalogUseCases, sheetCache, gappUseCases, acppUseCases };
