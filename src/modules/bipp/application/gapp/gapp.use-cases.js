@@ -35,8 +35,9 @@
  * @module modules/bipp/application/gapp/gapp.use-cases
  */
 
-const { buildWhere, cacheKey } = require('./gapp-filters');
-const { filtered, EXPENSE_TYPE } = require('./gapp-sql');
+const { buildWhere, cacheKey, parseFilters } = require('./gapp-filters');
+const { filtered, EXPENSE_TYPE, ITEM_TOTAL, ITEM_UNIT } = require('./gapp-sql');
+const { resolveLevels, pivotSelect, describeDimensions, MAX_ROWS } = require('./gapp-pivot');
 
 /** Data até o dia/mês de hoje (comparação "mesmo período" entre anos). */
 const UP_TO_TODAY = col => `(month(${col}) < month(current_date)
@@ -374,8 +375,8 @@ class GappUseCases {
                       FROM f GROUP BY ALL ORDER BY value DESC, label LIMIT 15`, { fixed }),
                 this.q('expense', f, `
                     SELECT f.expen_id, f.exp_date AS date, f.asset_label, f.technician,
-                           dm.description_part, dm.quantity::DOUBLE AS quantity, dm."value"::DOUBLE AS value,
-                           (dm."value" * dm.quantity)::DOUBLE AS total, dm.is_service::INTEGER AS is_service
+                           dm.description_part, dm.quantity::DOUBLE AS quantity, ${ITEM_UNIT}::DOUBLE AS value,
+                           ${ITEM_TOTAL}::DOUBLE AS total, dm.is_service::INTEGER AS is_service
                       FROM f ${DETAIL}
                      ORDER BY f.exp_date DESC, f.expen_id DESC, dm.is_service, dm.description_part
                      LIMIT ? OFFSET ?`, { fixed, extra: [f.pageSize, (f.page - 1) * f.pageSize] }),
@@ -442,6 +443,66 @@ class GappUseCases {
                 table,
             };
         });
+    }
+
+    // ─── Tabela dinâmica ─────────────────────────────────────────────────────
+
+    /**
+     * Linhas agrupadas pelos níveis escolhidos, no nível mais fundo (a tela
+     * monta a árvore). `scope`: 'expense' (despesas) ou 'asset' (ativos).
+     * Mesmos filtros das pastas; na visão de ativo, ano/mês são da compra.
+     *
+     * @param {Object} f - `parseFilters`
+     * @param {{ scope: string, dims: string }} pivot
+     */
+    async getPivot(f, { scope, dims }) {
+        const levels = resolveLevels(scope, dims);
+        const name = `pivot:${scope}:${levels.map(l => l.id).join('>')}`;
+        return this.sheet(name, { ...f, page: 1, pageSize: 1 }, async () => {
+            const rows = await this.q(scope, f, pivotSelect(scope, levels));
+            const truncated = rows.length > MAX_ROWS;
+            return {
+                scope,
+                levels: levels.map(l => ({ id: l.id, name: l.name, filter: l.filter ?? null })),
+                /** Todos os níveis desta visão — o seletor da tela. */
+                available: describeDimensions()[scope],
+                truncated,
+                rows: truncated ? rows.slice(0, MAX_ROWS) : rows,
+            };
+        });
+    }
+
+    /**
+     * Peças e serviços de UM lançamento de manutenção (`detalhe_manutencao`)
+     * — o nível abaixo de "Lançamento" na tabela dinâmica. Total da linha =
+     * a regra do Qlik (`ITEM_TOTAL`). Volta também o valor do lançamento: o
+     * detalhe nem sempre fecha com ele na origem, e a tela mostra a diferença.
+     * Lançamento que não é manutenção (ou sem detalhe) volta sem linhas.
+     *
+     * @param {number} expenseId - `expen_id`, inteiro positivo (validado na rota)
+     */
+    async getExpenseItems(expenseId) {
+        const f = parseFilters({});
+        return this.sheet(`items:${expenseId}`, f, async () => {
+            const rows = await this.q('expense', f, `
+                SELECT dm.description_part, dm.quantity::DOUBLE AS quantity, ${ITEM_UNIT}::DOUBLE AS value,
+                       ${ITEM_TOTAL}::DOUBLE AS total, dm.is_service::INTEGER AS is_service
+                  FROM f JOIN gapp.detalhe_manutencao dm ON dm.maint_id = f.maint_id
+                 WHERE f.expen_id = ?
+                 ORDER BY dm.is_service, total DESC, dm.description_part`, {
+                fixed: [`exp_type_id_fk = ${EXPENSE_TYPE.MAINTENANCE}`],
+                extra: [expenseId],
+            });
+            const [head] = await this.q('expense', f,
+                'SELECT total_value::DOUBLE AS value, coalesce(discount, 0)::DOUBLE AS discount FROM f WHERE expen_id = ?',
+                { extra: [expenseId] });
+            return { expense_id: expenseId, expense_value: head?.value ?? null, discount: head?.discount ?? 0, rows };
+        });
+    }
+
+    /** Níveis que cada visão oferece (para a tela montar o seletor). */
+    pivotDimensions() {
+        return describeDimensions();
     }
 }
 

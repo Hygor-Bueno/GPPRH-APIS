@@ -84,4 +84,13 @@ function filtered(scope, where) {
 /** Tipos de despesa (gapp_expenses_type) usados nas pastas. */
 const EXPENSE_TYPE = Object.freeze({ FUEL: 1, MAINTENANCE: 2, FINE: 4, INSURANCE: 5 });
 
-module.exports = { filtered, EXPENSE_TYPE };
+/**
+ * Linha do detalhe da manutenção (alias `dm`), pela regra do Qlik
+ * (mValueParts / mValueLaborForce): na PEÇA, `value` já é o total da linha;
+ * no SERVIÇO, é o unitário (total = valor × quantidade). Conferido no mart:
+ * é a conta que fecha com o valor do lançamento.
+ */
+const ITEM_TOTAL = `(CASE WHEN dm.is_service = 1 THEN dm."value" * dm.quantity ELSE dm."value" END)`;
+const ITEM_UNIT = `(CASE WHEN dm.is_service = 1 THEN dm."value" ELSE dm."value" / nullif(dm.quantity, 0) END)`;
+
+module.exports = { filtered, EXPENSE_TYPE, ITEM_TOTAL, ITEM_UNIT };

@@ -24,7 +24,23 @@ async function getFilters(req, res) {
 
 const sheet = method => async (req, res) => respond.ok(res, await gappUseCases[method](parseFilters(req.query)));
 
+/**
+ * GET /bipp/gapp/pivot — tabela dinâmica. `scope` (expense|asset) e `dims`
+ * (níveis por vírgula, na ordem) + os filtros das pastas.
+ */
+async function getPivot(req, res) {
+    const { scope = 'expense', dims } = req.query;
+    return respond.ok(res, await gappUseCases.getPivot(parseFilters(req.query), { scope, dims }));
+}
+
+/** GET /bipp/gapp/expense-items?expense=ID — peças e serviços de um lançamento. */
+async function getExpenseItems(req, res) {
+    return respond.ok(res, await gappUseCases.getExpenseItems(Number(req.query.expense)));
+}
+
 module.exports = {
+    getPivot,
+    getExpenseItems,
     getSummary,
     getFilters,
     getAssets: sheet('getAssets'),

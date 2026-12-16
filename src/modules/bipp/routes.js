@@ -20,6 +20,7 @@
  * | `GET   /bipp/gapp/fuel`            | espaço do GAPP    | pasta Despesas Combustível             |
  * | `GET   /bipp/gapp/maintenance`     | espaço do GAPP    | pasta Manutenção Detalhada             |
  * | `GET   /bipp/gapp/fines`           | espaço do GAPP    | pasta Multa Detalhada                  |
+ * | `GET   /bipp/gapp/pivot`           | espaço do GAPP    | tabela dinâmica (níveis à escolha)     |
  * | `GET   /bipp/admin/spaces`         | BIPP_MANAGE       | espaços, apps e papéis de cada espaço  |
  * | `POST  /bipp/admin/spaces`         | BIPP_MANAGE       | cria espaço (e a permissão dele)       |
  * | `PATCH /bipp/admin/spaces/:id`     | BIPP_MANAGE       | renomeia / ativa / desativa espaço     |
@@ -55,7 +56,7 @@ const { CAN_ADMINISTER } = require('./domain/bipp-access.rules');
 const { catalog } = require('./infrastructure/bipp-services');
 const {
     spaceCreateSchema, spaceUpdateSchema, spaceParamsSchema, appUpdateSchema, appParamsSchema,
-    gappSheetQuerySchema,
+    gappSheetQuerySchema, gappPivotQuerySchema, gappExpenseItemsQuerySchema,
 } = require('../../schemas/bipp.schema');
 
 // ─── Serviço ─────────────────────────────────────────────────────────────────
@@ -121,6 +122,27 @@ for (const [path, handler] of Object.entries(SHEETS)) {
         authMiddleware, requireApp('gapp', catalog), validate(gappSheetQuerySchema, 'query'),
         asyncHandler(gappController[handler]));
 }
+
+/**
+ * @route GET /bipp/gapp/pivot
+ * @description Tabela dinâmica: linhas agrupadas pelos níveis de `dims` (ex.:
+ * `type,company,asset_type,asset`), na visão `scope` (expense | asset), com
+ * os mesmos filtros das pastas. Níveis só da lista branca de `gapp-pivot.js`.
+ * @access espaço do app GAPP
+ */
+router.get('/gapp/pivot',
+    authMiddleware, requireApp('gapp', catalog), validate(gappPivotQuerySchema, 'query'),
+    asyncHandler(gappController.getPivot));
+
+/**
+ * @route GET /bipp/gapp/expense-items?expense=ID
+ * @description Peças e serviços de um lançamento de manutenção — o nível
+ * abaixo de "Lançamento" na tabela dinâmica.
+ * @access espaço do app GAPP
+ */
+router.get('/gapp/expense-items',
+    authMiddleware, requireApp('gapp', catalog), validate(gappExpenseItemsQuerySchema, 'query'),
+    asyncHandler(gappController.getExpenseItems));
 
 // ─── Administração (BIPP_MANAGE) ─────────────────────────────────────────────
 

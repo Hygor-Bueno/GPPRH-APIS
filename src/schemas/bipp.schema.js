@@ -71,3 +71,14 @@ const gappSheetQuerySchema = {
 };
 
 module.exports.gappSheetQuerySchema = gappSheetQuerySchema;
+
+/** Tabela dinâmica: os filtros das pastas + visão e níveis (lista branca no caso de uso). */
+module.exports.gappExpenseItemsQuerySchema = {
+    expense: { type: 'string', required: true, pattern: /^[1-9]\d{0,9}$/ },
+};
+
+module.exports.gappPivotQuerySchema = {
+    ...gappSheetQuerySchema,
+    scope: { type: 'string', required: false, enum: ['expense', 'asset'] },
+    dims:  { type: 'string', required: true, pattern: /^[a-z_]{1,20}(,[a-z_]{1,20}){0,5}$/ },
+};

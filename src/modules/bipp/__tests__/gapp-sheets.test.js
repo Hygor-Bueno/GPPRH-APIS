@@ -136,3 +136,74 @@ describe('GappUseCases — pastas', () => {
         for (const [sql] of query.mock.calls) expect(sql).toContain('exp_type_id_fk = 1');
     });
 });
+
+describe('peças e serviços do lançamento', () => {
+    const { gappExpenseItemsQuerySchema } = require('../../../schemas/bipp.schema');
+
+    test('id do lançamento: só inteiro positivo', () => {
+        expect(validateSchema({ expense: '694' }, gappExpenseItemsQuerySchema)).toHaveLength(0);
+        for (const bad of ['0', '-1', '1.5', '1;drop', '', '12345678901']) {
+            expect(validateSchema({ expense: bad }, gappExpenseItemsQuerySchema).length).toBeGreaterThan(0);
+        }
+    });
+
+    test('id vai em parâmetro, só manutenção, e serviço soma valor × quantidade', async () => {
+        const query = jest.fn(async sql => (/description_part/.test(sql) ? [] : [{ value: 100, discount: 5 }]));
+        const uc = new GappUseCases({ query, readManifest: async () => ({ generated_at: 'v1' }), cache: createSheetCache() });
+        const r = await uc.getExpenseItems(694);
+        expect(r).toMatchObject({ expense_id: 694, expense_value: 100, discount: 5, rows: [] });
+        for (const [sql, params] of query.mock.calls) {
+            expect(sql).not.toContain('694');
+            expect(params).toContain(694);
+            expect((sql.match(/\?/g) || []).length).toBe(params.length);
+        }
+        const [itemsSql] = query.mock.calls[0];
+        expect(itemsSql).toContain('exp_type_id_fk = 2');
+        expect(itemsSql).toMatch(/CASE WHEN dm\.is_service = 1 THEN dm\."value" \* dm\.quantity ELSE dm\."value" END/);
+    });
+});
+
+describe('tabela dinâmica', () => {
+    const { resolveLevels, pivotSelect, MAX_ROWS } = require('../application/gapp/gapp-pivot');
+
+    test('níveis na ordem pedida, só da lista branca', () => {
+        expect(resolveLevels('expense', 'type,company,asset_type,asset').map(l => l.id))
+            .toEqual(['type', 'company', 'asset_type', 'asset']);
+    });
+
+    test.each([
+        ['expense', 'type,type'],
+        ['expense', 'senha'],
+        ['expense', ''],
+        ['expense', 'a,b,c,d,e,f,g'],
+        ['asset', 'driver'],
+        ['qualquer', 'type'],
+    ])('%s / %s → 400', (scope, dims) => {
+        expect(() => resolveLevels(scope, dims)).toThrow(expect.objectContaining({ statusCode: 400 }));
+    });
+
+    test('SQL só com expressões da lista branca e limite de linhas', () => {
+        const sql = pivotSelect('expense', resolveLevels('expense', 'type,asset'));
+        expect(sql).toContain('CAST(exp_type_id_fk AS VARCHAR) AS k0');
+        expect(sql).toContain('CAST(asset_label AS VARCHAR) AS l1');
+        expect(sql).toContain(`LIMIT ${MAX_ROWS + 1}`);
+    });
+
+    test('lançamento vira nível com chave "id:tipo"', () => {
+        const sql = pivotSelect('expense', resolveLevels('expense', 'department,expense'));
+        expect(sql).toContain('AS k0');
+        expect(sql).toMatch(/concat\(expen_id, ':', exp_type_id_fk\)/);
+    });
+
+    test('corta acima do limite e avisa', async () => {
+        const rows = Array.from({ length: MAX_ROWS + 1 }, () => ({ value: 1 }));
+        const uc = new GappUseCases({
+            query: jest.fn(async () => rows),
+            readManifest: async () => ({ generated_at: 'v1' }),
+        });
+        const r = await uc.getPivot(parseFilters({}), { scope: 'expense', dims: 'type' });
+        expect(r.truncated).toBe(true);
+        expect(r.rows).toHaveLength(MAX_ROWS);
+        expect(r.available.map(d => d.id)).toContain('asset_type');
+    });
+});
