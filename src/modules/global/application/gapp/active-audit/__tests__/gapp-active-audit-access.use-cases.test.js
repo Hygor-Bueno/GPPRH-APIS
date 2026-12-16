@@ -38,7 +38,8 @@ function makeDeps(repository = {}, tx = makeTx()) {
     };
     const userRepository = { findAuthByAccessCode: jest.fn().mockResolvedValue(GAPP_USER) };
     const scopeNameResolver = { resolve: jest.fn(async rows => rows.map(row => ({ ...row, company_name: 'E', branch_name: 'L' }))) };
-    const auditUseCases = new GappActiveAuditUseCases({ repository: repo, userRepository, scopeNameResolver });
+    const typeRepository = { findByCode: jest.fn(async code => ({ type_code: code, status_type: 1 })) };
+    const auditUseCases = new GappActiveAuditUseCases({ repository: repo, userRepository, scopeNameResolver, typeRepository });
     const assignment = new GappActiveAuditAssignmentUseCases({ auditUseCases, repository: repo, userRepository });
     return { repo, tx, auditUseCases, assignment };
 }

@@ -16,7 +16,7 @@
  */
 
 const { AppError } = require('../../../../../errors/app.error');
-const { normalizeIdentifier } = require('../active-identifier/gapp-active-identifier.use-cases');
+const { normalizeIdentifier, checkType } = require('../active-identifier/gapp-active-identifier.use-cases');
 const {
     lockedStatusMessage, toSnapshotAsset, toUnexpectedAsset, appendUnexpectedAsset, MAX_ACTIVES_PER_AUDIT,
 } = require('../../../domain/gapp/active-audit/active-audit.rules');
@@ -32,11 +32,13 @@ class GappActiveAuditIdentifyUseCases {
      * @param {import('./ports/active-audit-repository.port').ActiveAuditRepositoryPort} deps.repository
      * @param {import('../active-identifier/ports/active-identifier-repository.port').ActiveIdentifierRepositoryPort} deps.identifierRepository
      * @param {import('../ports/gapp-user-repository.port').GappUserRepositoryPort} deps.userRepository
+     * @param {import('../identifier-type/ports/identifier-type-repository.port').IdentifierTypeRepositoryPort} deps.typeRepository
      */
-    constructor({ repository, identifierRepository, userRepository }) {
+    constructor({ repository, identifierRepository, userRepository, typeRepository }) {
         this.repository = repository;
         this.identifierRepository = identifierRepository;
         this.userRepository = userRepository;
+        this.typeRepository = typeRepository;
     }
 
     /** @private Usuário do GAPP e auditoria do grupo dele, ou 404. */
@@ -63,6 +65,7 @@ class GappActiveAuditIdentifyUseCases {
         const { gappUser, audit } = await this._scope(auditId, currentUser);
         const { value, error } = normalizeIdentifier(data);
         if (error) throw new AppError(error, 400);
+        await checkType(this.typeRepository, value, { requireActive: false }); // tipo desativado ainda identifica o que já existe
 
         const owner = await this.identifierRepository.findByValue(value.type, value.value);
         if (!owner) {

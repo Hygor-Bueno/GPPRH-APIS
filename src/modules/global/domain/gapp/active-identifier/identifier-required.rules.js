@@ -3,7 +3,7 @@
  * auditoria.
  *
  * - Todo ativo, exceto veículo (`is_vehicle = 1`), precisa de pelo menos um
- *   identificador (patrimônio ou número de série).
+ *   identificador, de qualquer tipo cadastrado (patrimônio, número de série...).
  * - Cadastro em lote: um identificador por ativo — a lista tem de ter
  *   exatamente `quantity` itens; o ativo i recebe o identificador i.
  * - Edição completa de ativo antigo sem identificador é recusada até cadastrar
@@ -20,7 +20,7 @@ const { AppError } = require('../../../../../errors/app.error');
 const { batchQuantity } = require('../active-batch.rules');
 
 const REQUIRED_CODE = 'GAPP_ACTIVE_IDENTIFIER_REQUIRED';
-const REQUIRED_MESSAGE = 'Todo ativo, exceto veículo, precisa de pelo menos um identificador (patrimônio ou número de série).';
+const REQUIRED_MESSAGE = 'Todo ativo, exceto veículo, precisa de pelo menos um identificador (patrimônio, número de série ou outro tipo cadastrado).';
 
 const isVehicle = asset => Number(asset?.is_vehicle) === 1;
 

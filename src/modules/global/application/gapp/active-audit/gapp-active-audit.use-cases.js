@@ -27,8 +27,9 @@
 
 const { AppError } = require('../../../../../errors/app.error');
 const { assertNoVehicleChosen } = require('../../../domain/gapp/active-identifier/identifier-required.rules');
+const { assertUsableType } = require('../../../domain/gapp/active-identifier/identifier-type.rules');
 const {
-    AUDIT_STATUS, AUDIT_STATUS_LABEL, MAX_ACTIVES_PER_AUDIT,
+    AUDIT_STATUS, AUDIT_STATUS_LABEL, MAX_ACTIVES_PER_AUDIT, IDENTIFIER_TYPE,
     lockedStatusMessage, validateAuditScope, validateTransferDestination,
     isSameDepartment, toSnapshotAsset,
     normalizeRegistration, findDuplicateIdentifiers,
@@ -133,13 +134,15 @@ class GappActiveAuditUseCases {
      * @param {import('./ports/active-audit-repository.port').ActiveAuditRepositoryPort} deps.repository
      * @param {import('../ports/gapp-user-repository.port').GappUserRepositoryPort} deps.userRepository
      * @param {import('../../gtpp/ports/gtpp-scope-name-resolver.port').GtppScopeNameResolverPort} deps.scopeNameResolver
+     * @param {import('../identifier-type/ports/identifier-type-repository.port').IdentifierTypeRepositoryPort} deps.typeRepository
      *        códigos do Protheus → nomes (o mesmo do escopo de tarefas do GTPP)
      * @param {() => Date} [deps.now]
      */
-    constructor({ repository, userRepository, scopeNameResolver, now = () => new Date() }) {
+    constructor({ repository, userRepository, scopeNameResolver, typeRepository, now = () => new Date() }) {
         this.repository = repository;
         this.userRepository = userRepository;
         this.scopeNameResolver = scopeNameResolver;
+        this.typeRepository = typeRepository; // tipos de identificador (gapp_identifier_type)
         this.now = now;
     }
 
@@ -359,6 +362,10 @@ class GappActiveAuditUseCases {
 
             const { value, error } = normalizeRegistration(merged);
             if (error) throw new AppError(error, 400);
+            if (value.identifier_type !== IDENTIFIER_TYPE.SEM_IDENTIFICACAO) {
+                // Basta estar cadastrado: a edição de uma conferência antiga mantém o tipo mesmo desativado.
+                assertUsableType(await this.typeRepository.findByCode(value.identifier_type), value.identifier_type, { requireActive: false });
+            }
 
             if (value.is_transfer) await this._resolveTransfer(tx, activeId, current, value);
 

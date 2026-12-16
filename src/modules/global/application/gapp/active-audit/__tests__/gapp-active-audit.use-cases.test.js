@@ -71,7 +71,8 @@ function makeDeps({ repository = {}, tx = makeTx(), gappUser = GAPP_USER, resolv
         ...repository,
     };
     const userRepository = { findAuthByAccessCode: jest.fn().mockResolvedValue(gappUser) };
-    const useCases = new GappActiveAuditUseCases({ repository: repo, userRepository, scopeNameResolver: resolver, now: NOW });
+    const typeRepository = { findByCode: jest.fn(async code => (['PATRIMONIO', 'SERIAL'].includes(code) ? { type_code: code, status_type: 1 } : null)) };
+    const useCases = new GappActiveAuditUseCases({ repository: repo, userRepository, scopeNameResolver: resolver, typeRepository, now: NOW });
     return { repo, tx, resolver, useCases };
 }
 
@@ -201,6 +202,15 @@ describe('GappActiveAuditUseCases', () => {
                 active_id_fk: 120, user_register_id_fk: 10, identifier_value: 'SN1',
             }));
             expect(tx.updateStatus).toHaveBeenCalledWith(AUDIT_STATUS.OPEN, AUDIT_STATUS.IN_PROGRESS);
+        });
+
+        test('tipo de identificador não cadastrado → 400 e não grava; SEM_IDENTIFICACAO não consulta o tipo', async () => {
+            const { useCases, tx } = makeDeps();
+            await expect(useCases.registerItem(15, { ...ITEM, identifier_type: 'XPTO' }, CURRENT_USER))
+                .rejects.toMatchObject({ statusCode: 400, code: 'GAPP_IDENTIFIER_TYPE_UNKNOWN' });
+            expect(tx.insertItem).not.toHaveBeenCalled();
+            await useCases.registerItem(15, { ...ITEM, identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null }, CURRENT_USER);
+            expect(tx.insertItem).toHaveBeenCalledWith(expect.objectContaining({ identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null }));
         });
 
         test('não muda o status se já estiver EM ANDAMENTO', async () => {

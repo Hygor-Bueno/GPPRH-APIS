@@ -3,6 +3,7 @@ const { MysqlActiveAuditRepository } = require('../infrastructure/gapp/mysql-act
 const { MysqlGappUserRepository } = require('../infrastructure/gapp/mysql-gapp-user.repository');
 const { GappActiveAuditIdentifyUseCases } = require('../application/gapp/active-audit/gapp-active-audit-identify.use-cases');
 const { MysqlActiveIdentifierRepository } = require('../infrastructure/gapp/mysql-active-identifier.repository');
+const { MysqlIdentifierTypeRepository } = require('../infrastructure/gapp/mysql-identifier-type.repository');
 const { GappActiveAuditAssignmentUseCases } = require('../application/gapp/active-audit/gapp-active-audit-assignment.use-cases');
 const { GappActiveAuditReportUseCases } = require('../application/gapp/active-audit/gapp-active-audit-report.use-cases');
 const { PuppeteerTaskDossierRenderer } = require('../infrastructure/gtpp/puppeteer-task-dossier.renderer');
@@ -14,6 +15,7 @@ const { respond } = require('../../../utils/respond');
 const useCases = new GappActiveAuditUseCases({
     repository: new MysqlActiveAuditRepository(),
     userRepository: new MysqlGappUserRepository(),
+    typeRepository: new MysqlIdentifierTypeRepository(),
     // Mesmo tradutor de códigos do escopo de tarefas do GTPP: confere as lojas na abertura e dá os nomes na leitura
     scopeNameResolver: new ProtheusGtppScopeNameResolver({
         protheusUseCases: new ProtheusUseCases({ repository: new SqlServerProtheusRepository() }),
@@ -24,6 +26,7 @@ const identifyUseCases = new GappActiveAuditIdentifyUseCases({
     repository: new MysqlActiveAuditRepository(),
     identifierRepository: new MysqlActiveIdentifierRepository(),
     userRepository: new MysqlGappUserRepository(),
+    typeRepository: new MysqlIdentifierTypeRepository(),
 });
 
 const assignmentUseCases = new GappActiveAuditAssignmentUseCases({
