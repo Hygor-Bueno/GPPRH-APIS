@@ -14,6 +14,9 @@ const { OcppPoliceReportMigrationUseCases } = require('../../../application/ocpp
 const { MysqlPoliceReportMigrationRepository } = require('./mysql-police-report-migration.repository');
 const { SqlServerMigrationEmployeeDirectory } = require('./sqlserver-migration-employee.directory');
 const { SqlServerCpppEmployeeDirectory } = require('../../cppp/sqlserver-cppp-employee.directory');
+const { OcppLinkMigrationUseCases } = require('../../../application/ocpp/migration/ocpp-link-migration.use-cases');
+const { MysqlLinkMigrationRepository } = require('./mysql-link-migration.repository');
+const { LINK_SHEET_LAYOUT } = require('../../../domain/ocpp/migration/link-migration.rules');
 const { OcppAttachmentStorage } = require('../ocpp-attachment.storage');
 const { natureUseCases, lookupUseCases } = require('../ocpp-services');
 
@@ -35,4 +38,11 @@ const policeReportMigrationUseCases = new OcppPoliceReportMigrationUseCases({
     attachments: new OcppAttachmentStorage(),
 });
 
-module.exports = { occurrenceMigrationUseCases, policeReportMigrationUseCases };
+/** Planilha de vínculos ocorrência × B.O.: mesmo leitor, com as colunas dela. */
+const linkMigrationUseCases = new OcppLinkMigrationUseCases({
+    migrations: new MysqlLinkMigrationRepository(),
+    reader: new XlsxOccurrenceSheetReader(LINK_SHEET_LAYOUT),
+    lookup: lookupUseCases,
+});
+
+module.exports = { occurrenceMigrationUseCases, policeReportMigrationUseCases, linkMigrationUseCases };

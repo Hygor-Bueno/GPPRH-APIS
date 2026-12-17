@@ -178,3 +178,25 @@ e `ocpp-police-report-migration` no catálogo (`entities/service/model/catalog.t
 as linhas em `SERVICE_PAGES` e as páginas em `pages/Services/OcppPages.tsx`.
 
 O `cnpj` acrescentado à lista de filiais (`ocpp-protheus.queries`) pode ficar.
+
+## Planilha de vínculos ocorrência × B.O.
+
+Terceira importação da tela das planilhas (aba "Vínculos com B.O."). Planilha
+`Ocorrência | Loja | Data | Mês | Semana | Natureza | Descrição | BO | Nº do
+Boletim de Ocorrência` (Mês e Semana ignoradas; obrigatórias: Loja, Data e Nº
+do Boletim). **Nada é criado**: a ocorrência e o B.O. já estão no OCPP; migrar
+= preencher `ocpp_police_reports.occurrence_id_fk`.
+
+| Busca | Regra |
+|---|---|
+| Ocorrência | Mesma loja (equivalência/nome, como nas planilhas) e mesma data; desempata pelo título ("Ocorrência"). Uma só no dia/loja vale com título diferente. Várias → `OCCURRENCE_AMBIGUOUS`; nenhuma → `OCCURRENCE_NOT_FOUND` com sugestões da loja até 3 dias antes/depois. Finalizada → `OCCURRENCE_CLOSED` (reabrir antes) |
+| B.O. | Pelo número entre os B.O.s do OCPP (sem pontuação, espaço nem zero à esquerda). Repetido → desempata pela loja, senão `REPORT_AMBIGUOUS`. Não achado → `REPORT_NOT_FOUND`. Já ligado a outra ocorrência → `REPORT_LINKED_ELSEWHERE` |
+| Sem número | "BO" = sim → `REPORT_NUMBER_EMPTY`; vazio/não → linha ignorada (`NO_REPORT`) |
+
+Migrar trava o B.O. e a ocorrência (`FOR UPDATE`) e recusa se, desde a
+validação, o B.O. ganhou outra ocorrência ou a ocorrência foi finalizada.
+Rotas: `/ocpp/migration/links` (summary, import, validate, migrate, retry,
+lista, `GET /:id` com `occurrence_options`/`report_options`, `PATCH /:id`
+`{ occurrence_id?, police_report_id?, report_number?, date? }`, ignore, restore).
+DDL: `ocpp-link-migration-deploy.sql`; remover com `DROP TABLE ocpp_link_migration`.
+

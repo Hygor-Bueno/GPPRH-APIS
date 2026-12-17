@@ -6,9 +6,12 @@
  * Por padrão lê SÓ a primeira aba visível: nas planilhas as outras costumam
  * ser relatório mensal ou análise. `allSheets` lê todas as visíveis.
  *
- * Cada aba: o cabeçalho é a primeira linha (entre as 10 primeiras) que tem
- * Data, Loja e Título/Caso (nomes aceitos em `HEADER_FIELDS`); linha
- * totalmente vazia é pulada.
+ * Cada aba: o cabeçalho é a primeira linha (entre as 10 primeiras) com as
+ * colunas obrigatórias do layout; linha totalmente vazia é pulada.
+ *
+ * Layout padrão: planilhas de ocorrências (Data, Loja e Título/Caso — nomes
+ * em `HEADER_FIELDS`). A planilha de vínculos ocorrência × B.O. passa o seu
+ * (`LINK_SHEET_LAYOUT`, em `link-migration.rules`).
  *
  * @module modules/global/infrastructure/ocpp/migration/xlsx-occurrence-sheet.reader
  */
@@ -18,8 +21,14 @@ const ExcelJS = require('exceljs');
 const { mapHeader, parseSheetDate } = require('../../../domain/ocpp/migration/occurrence-migration.rules');
 
 const HEADER_SCAN_ROWS = 10;
-const FIELDS = ['raw_date', 'raw_store', 'raw_nature', 'raw_title', 'raw_description', 'raw_actions'];
-const LIMITS = { raw_date: 50, raw_store: 255, raw_nature: 255, raw_title: 500 };
+
+/** Planilhas de ocorrências: campos, limites e o erro de cabeçalho. */
+const OCCURRENCE_LAYOUT = Object.freeze({
+    mapHeader,
+    fields: ['raw_date', 'raw_store', 'raw_nature', 'raw_title', 'raw_description', 'raw_actions'],
+    limits: { raw_date: 50, raw_store: 255, raw_nature: 255, raw_title: 500 },
+    headerError: 'Cabeçalho não encontrado (Data, Loja e Título ou Caso).',
+});
 
 /** Valor da célula ExcelJS → `Date` (só data) ou texto. Fórmula usa o resultado. */
 function cellValue(value) {
@@ -32,12 +41,12 @@ function cellValue(value) {
     return null;
 }
 
-function toText(value, field) {
+function toText(value, field, limits) {
     if (value === null || value === undefined) return null;
-    if (field === 'raw_date') return parseSheetDate(value) ?? String(value).trim().slice(0, LIMITS.raw_date);
+    if (field === 'raw_date') return parseSheetDate(value) ?? String(value).trim().slice(0, limits.raw_date ?? 50);
     const text = String(value).replace(/\r\n/g, '\n').trim();
     if (!text) return null;
-    return LIMITS[field] ? text.slice(0, LIMITS[field]) : text;
+    return limits[field] ? text.slice(0, limits[field]) : text;
 }
 
 function rowValues(row) {
@@ -46,27 +55,32 @@ function rowValues(row) {
     return values;
 }
 
-function findHeader(sheet) {
+function findHeader(sheet, layout) {
     for (let r = 1; r <= Math.min(HEADER_SCAN_ROWS, sheet.rowCount); r++) {
-        const header = mapHeader(rowValues(sheet.getRow(r)));
+        const header = layout.mapHeader(rowValues(sheet.getRow(r)));
         if (header.missing.length === 0) return { row: r, columns: header.columns };
     }
     return null;
 }
 
-function readSheet(sheet) {
-    const header = findHeader(sheet);
-    if (!header) return { name: sheet.name, rows: [], error: 'Cabeçalho não encontrado (Data, Loja e Título ou Caso).' };
+function readSheet(sheet, layout) {
+    const header = findHeader(sheet, layout);
+    if (!header) return { name: sheet.name, rows: [], error: layout.headerError };
     const rows = [];
     for (let r = header.row + 1; r <= sheet.rowCount; r++) {
         const values = rowValues(sheet.getRow(r));
-        const raw = Object.fromEntries(FIELDS.map((f) => [f, toText(values[header.columns[f]], f)]));
-        if (FIELDS.some((f) => raw[f] !== null)) rows.push({ row_no: r, ...raw });
+        const raw = Object.fromEntries(layout.fields.map((f) => [f, toText(values[header.columns[f]], f, layout.limits)]));
+        if (layout.fields.some((f) => raw[f] !== null)) rows.push({ row_no: r, ...raw });
     }
     return { name: sheet.name, rows, error: null };
 }
 
 class XlsxOccurrenceSheetReader {
+    /** @param {{ mapHeader, fields: string[], limits: object, headerError: string }} [layout] - padrão: ocorrências */
+    constructor(layout = OCCURRENCE_LAYOUT) {
+        this.layout = layout;
+    }
+
     /**
      * @param {{ buffer: Buffer, originalname: string }} file - item de `req.files` (memória)
      * @param {{ allSheets?: boolean }} [options] - padrão: só a primeira aba visível
@@ -82,7 +96,7 @@ class XlsxOccurrenceSheetReader {
         return {
             hash: crypto.createHash('sha256').update(file.buffer).digest('hex'),
             name: file.originalname,
-            sheets: chosen.map(readSheet),
+            sheets: chosen.map((sheet) => readSheet(sheet, this.layout)),
             skipped: visible.slice(chosen.length).map((sheet) => sheet.name),
         };
     }

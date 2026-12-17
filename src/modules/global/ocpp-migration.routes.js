@@ -1,6 +1,7 @@
 /**
  * @fileoverview Rotas das migrações TEMPORÁRIAS do OCPP: planilhas de
- * ocorrências (`/occurrences`) e B.O.s do legado `GIPP.gbo` (`/police-reports`).
+ * ocorrências (`/occurrences`), B.O.s do legado `GIPP.gbo` (`/police-reports`) e a
+ * planilha de vínculos ocorrência × B.O. (`/links`).
  * Roteador próprio só para sair de uma vez (uma linha no `routes.js`) quando
  * a migração terminar — roteiro em `docs/ocpp-migracao-ocorrencias.md`.
  *
@@ -21,6 +22,7 @@ const { upload: fileUpload } = require('../../utils/file/file.service');
 const schema = require('../../schemas/ocpp-migration.schema');
 const occurrences = require('./controllers/ocpp-migration/ocpp-occurrence-migration.controller');
 const reports = require('./controllers/ocpp-migration/ocpp-police-report-migration.controller');
+const links = require('./controllers/ocpp-migration/ocpp-link-migration.controller');
 
 const router = express.Router();
 
@@ -52,6 +54,20 @@ occ.patch('/:id', validate(schema.patchSchema), asyncHandler(occurrences.patch))
 occ.patch('/:id/ignore', asyncHandler(occurrences.ignore));
 occ.patch('/:id/restore', asyncHandler(occurrences.restore));
 router.use('/occurrences', occ);
+
+// ─── Planilha de vínculos ocorrência × B.O. ──────────────────────────────────
+const lnk = express.Router();
+lnk.get('/summary', asyncHandler(links.summary));
+lnk.post('/import', sheets.array('files', 20), asyncHandler(links.importFiles));
+lnk.post('/validate', asyncHandler(links.validate));
+lnk.post('/migrate', asyncHandler(links.migrate));
+lnk.post('/retry', asyncHandler(links.retry));
+lnk.get('/', validate(schema.listSchema, 'query'), asyncHandler(links.list));
+lnk.get('/:id', asyncHandler(links.get));
+lnk.patch('/:id', validate(schema.linkPatchSchema), asyncHandler(links.patch));
+lnk.patch('/:id/ignore', asyncHandler(links.ignore));
+lnk.patch('/:id/restore', asyncHandler(links.restore));
+router.use('/links', lnk);
 
 // ─── B.O.s do legado (GIPP.gbo) ──────────────────────────────────────────────
 const bo = express.Router();

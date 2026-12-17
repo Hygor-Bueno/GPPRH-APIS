@@ -35,3 +35,18 @@ describe('leitor das planilhas de ocorrências', () => {
         expect(book.skipped).toEqual([]);
     });
 });
+
+describe('leitor com o layout da planilha de vínculos', () => {
+    it('lê Ocorrência/Loja/Data/BO/Nº do Boletim e ignora Mês e Semana', async () => {
+        const { LINK_SHEET_LAYOUT } = require('../../../../domain/ocpp/migration/link-migration.rules');
+        const book = new ExcelJS.Workbook();
+        const sheet = book.addWorksheet('Vínculos');
+        sheet.addRow(['Ocorrência', 'Loja', 'Data ', 'Mês', 'Semana', 'Natureza', 'Descrição', 'BO', 'Nº do Boletim de Ocorrência']);
+        sheet.addRow(['Furto de carne', 'Interlagos', new Date(Date.UTC(2024, 0, 5)), 'Janeiro', 1, 'Furto', 'Açougue', 'Sim', 'AB1234/2024']);
+        const read = await new XlsxOccurrenceSheetReader(LINK_SHEET_LAYOUT).read({ buffer: await book.xlsx.writeBuffer(), originalname: 'vinculos.xlsx' });
+        expect(read.sheets[0].rows).toEqual([{
+            row_no: 2, raw_date: '2024-01-05', raw_store: 'Interlagos', raw_title: 'Furto de carne', raw_nature: 'Furto',
+            raw_description: 'Açougue', raw_has_report: 'Sim', raw_report_number: 'AB1234/2024',
+        }]);
+    });
+});
