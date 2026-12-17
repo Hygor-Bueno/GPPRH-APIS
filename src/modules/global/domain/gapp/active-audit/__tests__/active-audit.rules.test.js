@@ -46,8 +46,9 @@ describe('active-audit.rules', () => {
     });
 
     describe('normalizeRegistration', () => {
-        test('SERIAL exige valor e tira espaços', () => {
-            expect(normalizeRegistration({ identifier_type: 'SERIAL', identifier_value: '  ', asset_condition: 'GOOD', lifecycle_status: 'IN_USE' }).error).toMatch(/série/);
+        test('tipo com valor exige valor e tira espaços', () => {
+            expect(normalizeRegistration({ identifier_type: 'SERIAL', identifier_value: '  ', asset_condition: 'GOOD', lifecycle_status: 'IN_USE' }).error).toMatch(/identificador/);
+            expect(normalizeRegistration({ identifier_type: 'IMEI', identifier_value: '35', asset_condition: 'GOOD', lifecycle_status: 'IN_USE' }).value.identifier_type).toBe('IMEI');
             expect(normalizeRegistration({ identifier_type: 'SERIAL', identifier_value: ' SN1 ', asset_condition: 'GOOD', lifecycle_status: 'IN_USE' }).value.identifier_value).toBe('SN1');
         });
         test('SEM_IDENTIFICACAO descarta o valor', () => {
@@ -55,7 +56,7 @@ describe('active-audit.rules', () => {
             expect(value.identifier_value).toBeNull();
         });
         test('recusa tipo e conservação fora da lista', () => {
-            expect(normalizeRegistration({ identifier_type: 'IMEI', identifier_value: '1', asset_condition: 'GOOD' }).error).toBeDefined();
+            expect(normalizeRegistration({ identifier_type: 'nº série', identifier_value: '1', asset_condition: 'GOOD', lifecycle_status: 'IN_USE' }).error).toMatch(/identifier_type/);
             expect(normalizeRegistration({ identifier_type: 'SERIAL', identifier_value: '1', asset_condition: 'OTIMO', lifecycle_status: 'IN_USE' }).error).toBeDefined();
         });
         test('ciclo de vida obrigatório e dentro da lista', () => {

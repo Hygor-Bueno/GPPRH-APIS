@@ -4,6 +4,7 @@ const { MysqlGappUserRepository } = require('../infrastructure/gapp/mysql-gapp-u
 const { MysqlGappInsuranceRepository } = require('../infrastructure/gapp/mysql-gapp-insurance.repository');
 const { GappActiveIdentifierUseCases } = require('../application/gapp/active-identifier/gapp-active-identifier.use-cases');
 const { MysqlActiveIdentifierRepository } = require('../infrastructure/gapp/mysql-active-identifier.repository');
+const { MysqlIdentifierTypeRepository } = require('../infrastructure/gapp/mysql-identifier-type.repository');
 const { GappAssetTermUseCases } = require('../application/gapp/asset-term/gapp-asset-term.use-cases');
 const { MysqlAssetTermRepository } = require('../infrastructure/gapp/mysql-asset-term.repository');
 const { GappAssetTermStorage } = require('../infrastructure/gapp/gapp-asset-term.storage');
@@ -16,6 +17,7 @@ const useCases = new GappActiveUseCases({
     identifierUseCases: new GappActiveIdentifierUseCases({
         repository: new MysqlActiveIdentifierRepository(),
         userRepository: new MysqlGappUserRepository(),
+        typeRepository: new MysqlIdentifierTypeRepository(),
     }),
     termUseCases: new GappAssetTermUseCases({
         repository: new MysqlAssetTermRepository(),

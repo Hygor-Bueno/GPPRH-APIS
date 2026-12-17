@@ -17,5 +17,6 @@ module.exports = [
   // desenvolvimento local
   'http://localhost:3000',
   'http://localhost:5173',
-  'https://localhost:5173'
+  'https://localhost:5173',
+  'http://10.20.20.14:5173'
 ];

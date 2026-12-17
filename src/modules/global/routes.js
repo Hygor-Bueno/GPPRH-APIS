@@ -57,6 +57,7 @@ const gappMovimentationController = require('./controllers/gapp-movimentation.co
 const gappActiveHistoryController = require('./controllers/gapp-active-history.controller');
 const gappStoreController = require('./controllers/gapp-store.controller');
 const gappSettingsController = require('./controllers/gapp-settings.controller');
+const gappIdentifierTypeController = require('./controllers/gapp-identifier-type.controller');
 const gappOperatorController = require('./controllers/gapp-operator.controller');
 const gappMaintenanceProcessController = require('./controllers/gapp-maintenance-process.controller');
 const gappAssetTermController = require('./controllers/gapp-asset-term.controller');
@@ -130,6 +131,7 @@ const {
     identifyActiveAuditQuerySchema,
     addActiveAuditAssetSchema,
     listActiveAuditQuerySchema,
+    createIdentifierTypeSchema, updateIdentifierTypeSchema, listIdentifierTypeQuerySchema,
     assetTermStatusSchema
 } = require('../../schemas/gapp.schema');
 const {
@@ -2155,7 +2157,7 @@ router.get('/gapp/active/:id/history',
     asyncHandler(gappActiveHistoryController.list));
 
 // ─── GAPP — Identificadores do ativo (gapp_active_identifiers) ─────────────────
-// Patrimônio (PATRIMONIO) e número de série (SERIAL). Um identificador pertence a
+// Tipos em gapp_identifier_type (ex.: PATRIMONIO, SERIAL). Um identificador pertence a
 // um único ativo; cada ativo tem no máximo um principal. Só ativos do grupo do usuário.
 
 /**
@@ -2690,6 +2692,35 @@ router.put('/gapp/settings/subdepartament/:id',
     asyncHandler(gappSettingsController.updateSubdepartament)
 );
 
+/**
+ * @route POST /gapp/settings/identifier-type
+ * @description Cria um tipo de identificador do ativo (gapp_identifier_type).
+ * Body: { type_code, description, status_type? }. Código em
+ * maiúsculas, números e _ (2 a 30). Nunca nasce como tipo do sistema
+ * (`is_system` só pelo banco; enviado no body, é ignorado).
+ * @access GAPP_MANAGE_IDENTIFIER_TYPE — própria, fora das permissões gerais de
+ * configuração (GAPP_CREATE/UPDATE_SETTIGNS). SYSTEM_OWNER passa por cima.
+ */
+router.post('/gapp/settings/identifier-type',
+    authMiddleware,
+    canAll(['GAPP_MANAGE_IDENTIFIER_TYPE']),
+    validate(createIdentifierTypeSchema),
+    asyncHandler(gappIdentifierTypeController.createIdentifierType)
+);
+
+/**
+ * @route PUT /gapp/settings/identifier-type/:code
+ * @description Atualiza descrição e status (o código não muda; não há
+ * exclusão). Tipo do sistema não desativa (409 `GAPP_IDENTIFIER_TYPE_SYSTEM`).
+ * @access GAPP_MANAGE_IDENTIFIER_TYPE
+ */
+router.put('/gapp/settings/identifier-type/:code',
+    authMiddleware,
+    canAll(['GAPP_MANAGE_IDENTIFIER_TYPE']),
+    validate(updateIdentifierTypeSchema),
+    asyncHandler(gappIdentifierTypeController.updateIdentifierType)
+);
+
 
 /**
  * @route GET /gapp/operator
@@ -3081,7 +3112,7 @@ router.post('/gapp/active-audit',
 
 /**
  * @route GET /gapp/active-audit/:id/identify
- * @description Conferência pelo identificador: ?identifier_type (PATRIMONIO|SERIAL)&identifier_value.
+ * @description Conferência pelo identificador: ?identifier_type (código de gapp_identifier_type)&identifier_value.
  * Devolve { in_audit, asset, identifier }. 404 se o identificador não estiver cadastrado em
  * gapp_active_identifiers ou se o ativo for de outro grupo.
  * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
@@ -3107,7 +3138,7 @@ router.post('/gapp/active-audit/:id/assets',
 /**
  * @route POST /gapp/active-audit/:id/items
  * @description Registra a conferência de um ativo previsto. Body: { active_id_fk,
- * identifier_type (SERIAL|PATRIMONIO|SEM_IDENTIFICACAO), identifier_value?,
+ * identifier_type (código de gapp_identifier_type | SEM_IDENTIFICACAO), identifier_value?,
  * asset_condition (GOOD|REGULAR|BAD|UNUSABLE),
  * lifecycle_status (IN_USE|IN_STOCK|IN_MAINTENANCE|DISCARDED), additional_items?, observations?,
  * is_transfer?, transfer_reason?, transfer_unit_id_fk?, transfer_dep_id_fk? }
@@ -3365,6 +3396,17 @@ router.get('/gapp/active-class', authMiddleware, asyncHandler(gappLookupControll
  * @access Autenticado
  */
 router.get('/gapp/active-type', authMiddleware, asyncHandler(gappLookupController.listActiveType));
+
+/**
+ * @route GET /gapp/identifier-type
+ * @description Lista tipos de identificador (gapp_identifier_type). ?status=0|1;
+ * sem filtro traz todos. O cadastro do ativo e a auditoria usam `status=1`.
+ * @access Autenticado
+ */
+router.get('/gapp/identifier-type',
+    authMiddleware,
+    validate(listIdentifierTypeQuerySchema, 'query'),
+    asyncHandler(gappIdentifierTypeController.listIdentifierTypes));
 
 /**
  * @route GET /gapp/work-group

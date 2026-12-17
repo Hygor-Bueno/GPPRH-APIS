@@ -29,12 +29,12 @@ const AUDIT_STATUS_LABEL = Object.freeze({
 /** Só ABERTA e EM ANDAMENTO aceitam conferência, finalização e cancelamento. */
 const EDITABLE_STATUSES = Object.freeze([AUDIT_STATUS.OPEN, AUDIT_STATUS.IN_PROGRESS]);
 
-const IDENTIFIER_TYPE = Object.freeze({
-    SERIAL: 'SERIAL',
-    PATRIMONIO: 'PATRIMONIO',
-    SEM_IDENTIFICACAO: 'SEM_IDENTIFICACAO',
-});
-const IDENTIFIER_TYPES = Object.freeze(Object.values(IDENTIFIER_TYPE));
+/**
+ * Tipos de identificador: os cadastrados em `gapp_identifier_type` (o
+ * use-case confere no banco) ou `SEM_IDENTIFICACAO`, que é só da auditoria.
+ */
+const IDENTIFIER_TYPE = Object.freeze({ SEM_IDENTIFICACAO: 'SEM_IDENTIFICACAO' });
+const IDENTIFIER_TYPE_PATTERN = /^[A-Z0-9_]{2,30}$/;
 
 const ASSET_CONDITIONS = Object.freeze(['GOOD', 'REGULAR', 'BAD', 'UNUSABLE']);
 
@@ -247,15 +247,15 @@ function normalizeTransfer(data) {
  */
 function normalizeRegistration(data) {
     const identifierType = data.identifier_type;
-    if (!IDENTIFIER_TYPES.includes(identifierType)) {
-        return { error: `O campo 'identifier_type' deve ser um destes valores: ${IDENTIFIER_TYPES.join(', ')}.` };
+    if (!IDENTIFIER_TYPE_PATTERN.test(String(identifierType ?? ''))) {
+        return { error: `O campo 'identifier_type' deve ser um tipo de identificador cadastrado ou ${IDENTIFIER_TYPE.SEM_IDENTIFICACAO}.` };
     }
 
     let identifierValue = data.identifier_value == null ? '' : String(data.identifier_value).trim();
     if (identifierType === IDENTIFIER_TYPE.SEM_IDENTIFICACAO) {
         identifierValue = null;
     } else if (!identifierValue) {
-        return { error: `Informe o número de ${identifierType === IDENTIFIER_TYPE.SERIAL ? 'série' : 'patrimônio'} do ativo.` };
+        return { error: 'Informe o identificador do ativo.' };
     } else if (identifierValue.length > MAX_IDENTIFIER_LENGTH) {
         return { error: `O identificador deve ter no máximo ${MAX_IDENTIFIER_LENGTH} caracteres.` };
     }
@@ -597,7 +597,6 @@ module.exports = {
     AUDIT_STATUS_LABEL,
     EDITABLE_STATUSES,
     IDENTIFIER_TYPE,
-    IDENTIFIER_TYPES,
     ASSET_CONDITIONS,
     LIFECYCLE_STATUSES,
     DIVERGENCE_TYPE,

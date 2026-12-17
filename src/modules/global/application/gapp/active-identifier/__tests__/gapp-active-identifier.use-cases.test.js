@@ -2,6 +2,13 @@ const { GappActiveIdentifierUseCases, normalizeIdentifier } = require('../gapp-a
 
 const CURRENT_USER = { id: 1 };
 const GAPP_USER = { user_id: 10, work_group_fk: 5 };
+/** Tipos cadastrados (gapp_identifier_type). */
+const TYPES = {
+    SERIAL: { type_code: 'SERIAL', description: 'Número de série', status_type: 1 },
+    PATRIMONIO: { type_code: 'PATRIMONIO', description: 'Patrimônio', status_type: 1 },
+    IMEI: { type_code: 'IMEI', description: 'IMEI', status_type: 1 },
+    ANTIGO: { type_code: 'ANTIGO', description: 'Código antigo', status_type: 0 },
+};
 const row = (id, overrides = {}) => ({ identifier_id: id, active_id_fk: 120, identifier_type: 'PATRIMONIO', identifier_value: `P${id}`, is_primary: 0, ...overrides });
 
 function makeDeps(repository = {}, gappUser = GAPP_USER) {
@@ -16,13 +23,16 @@ function makeDeps(repository = {}, gappUser = GAPP_USER) {
         ...repository,
     };
     const userRepository = { findAuthByAccessCode: jest.fn().mockResolvedValue(gappUser) };
-    return { repo, useCases: new GappActiveIdentifierUseCases({ repository: repo, userRepository }) };
+    const typeRepository = { findByCode: jest.fn(async code => TYPES[code] ?? null) };
+    return { repo, useCases: new GappActiveIdentifierUseCases({ repository: repo, userRepository, typeRepository }) };
 }
 
 describe('normalizeIdentifier', () => {
-    test('aceita só PATRIMONIO e SERIAL, com valor sem espaços', () => {
-        expect(normalizeIdentifier({ identifier_type: 'IMEI', identifier_value: '1' }).error).toBeDefined();
-        expect(normalizeIdentifier({ identifier_type: 'SERIAL', identifier_value: '  ' }).error).toMatch(/série/);
+    test('confere o formato do código do tipo (a existência fica no banco) e tira espaços do valor', () => {
+        expect(normalizeIdentifier({ identifier_type: 'imei', identifier_value: '1' }).value.type).toBe('IMEI');
+        expect(normalizeIdentifier({ identifier_type: 'SEM_IDENTIFICACAO', identifier_value: '1' }).error).toBeDefined();
+        expect(normalizeIdentifier({ identifier_type: 'Nº série', identifier_value: '1' }).error).toBeDefined();
+        expect(normalizeIdentifier({ identifier_type: 'SERIAL', identifier_value: '  ' }).error).toMatch(/valor/);
         expect(normalizeIdentifier({ identifier_type: 'PATRIMONIO', identifier_value: ' 00123 ', is_primary: 1 }).value)
             .toEqual({ type: 'PATRIMONIO', value: '00123', isPrimary: true });
     });
@@ -56,27 +66,17 @@ describe('GappActiveIdentifierUseCases', () => {
             expect(repo.setPrimary).not.toHaveBeenCalled();
         });
 
-        test('ativo sem número de série: patrimônio é recusado (409) até cadastrar um', async () => {
-            const findActiveKind = jest.fn().mockResolvedValue({ active_id: 120, is_vehicle: 0 });
-            for (const current of [[], [row(1, { is_primary: 1 })]]) {
-                const { useCases, repo } = makeDeps({ listByActive: jest.fn().mockResolvedValue(current), findActiveKind });
-                await expect(useCases.create(120, { identifier_type: 'PATRIMONIO', identifier_value: 'P2' }, CURRENT_USER))
-                    .rejects.toMatchObject({ statusCode: 409, code: 'GAPP_ACTIVE_IDENTIFIER_SERIAL_FIRST' });
-                expect(repo.insert).not.toHaveBeenCalled();
-            }
-        });
-
-        test('veículo sem número de série aceita patrimônio', async () => {
-            const { useCases, repo } = makeDeps({ findActiveKind: jest.fn().mockResolvedValue({ active_id: 120, is_vehicle: 1 }) });
-            await useCases.create(120, { identifier_type: 'PATRIMONIO', identifier_value: 'P1' }, CURRENT_USER);
-            expect(repo.insert).toHaveBeenCalledWith(120, 'PATRIMONIO', 'P1');
-        });
-
-        test('patrimônio pedido como principal → 409 e não grava', async () => {
+        test('principal de qualquer tipo: ativo sem principal recebe o primeiro, mesmo patrimônio', async () => {
             const { useCases, repo } = makeDeps();
-            await expect(useCases.create(120, { identifier_type: 'PATRIMONIO', identifier_value: 'P1', is_primary: 1 }, CURRENT_USER))
-                .rejects.toMatchObject({ statusCode: 409, code: 'GAPP_ACTIVE_IDENTIFIER_PRIMARY_SERIAL_ONLY' });
-            expect(repo.insert).not.toHaveBeenCalled();
+            await useCases.create(120, { identifier_type: 'PATRIMONIO', identifier_value: 'P2' }, CURRENT_USER);
+            expect(repo.insert).toHaveBeenCalledWith(120, 'PATRIMONIO', 'P2');
+            expect(repo.setPrimary).toHaveBeenCalledWith(7, 120);
+        });
+
+        test('patrimônio pedido como principal troca o principal', async () => {
+            const { useCases, repo } = makeDeps({ listByActive: jest.fn().mockResolvedValue([row(1, { identifier_type: 'SERIAL', is_primary: 1 })]) });
+            await useCases.create(120, { identifier_type: 'PATRIMONIO', identifier_value: 'P1', is_primary: 1 }, CURRENT_USER);
+            expect(repo.setPrimary).toHaveBeenCalledWith(7, 120);
         });
 
         test('com número de série principal, outro só vira principal se pedir', async () => {
@@ -87,10 +87,10 @@ describe('GappActiveIdentifierUseCases', () => {
             expect(repo.setPrimary).toHaveBeenCalledWith(7, 120);
         });
 
-        test('ativo antigo com patrimônio principal: o número de série novo assume', async () => {
+        test('ativo que já tem principal: o novo não assume sem pedir', async () => {
             const { useCases, repo } = makeDeps({ listByActive: jest.fn().mockResolvedValue([row(1, { is_primary: 1 })]) });
             await useCases.create(120, { identifier_type: 'SERIAL', identifier_value: 'SN1' }, CURRENT_USER);
-            expect(repo.setPrimary).toHaveBeenCalledWith(7, 120);
+            expect(repo.setPrimary).not.toHaveBeenCalled();
         });
 
         test('identificador de outro ativo → 409 e não grava', async () => {
@@ -100,6 +100,22 @@ describe('GappActiveIdentifierUseCases', () => {
             expect(repo.insert).not.toHaveBeenCalled();
         });
 
+        test('tipo não cadastrado ou desativado → 400 e não grava', async () => {
+            const { useCases, repo } = makeDeps();
+            await expect(useCases.create(120, { identifier_type: 'XPTO', identifier_value: '1' }, CURRENT_USER))
+                .rejects.toMatchObject({ statusCode: 400, code: 'GAPP_IDENTIFIER_TYPE_UNKNOWN' });
+            await expect(useCases.create(120, { identifier_type: 'ANTIGO', identifier_value: '1' }, CURRENT_USER))
+                .rejects.toMatchObject({ statusCode: 400, code: 'GAPP_IDENTIFIER_TYPE_INACTIVE' });
+            expect(repo.insert).not.toHaveBeenCalled();
+        });
+
+        test('tipo criado pela tela (IMEI) é aceito e vira principal do ativo sem principal', async () => {
+            const { useCases, repo } = makeDeps();
+            await useCases.create(120, { identifier_type: 'IMEI', identifier_value: '3567' }, CURRENT_USER);
+            expect(repo.insert).toHaveBeenCalledWith(120, 'IMEI', '3567');
+            expect(repo.setPrimary).toHaveBeenCalledWith(7, 120);
+        });
+
         test('dado inválido → 400', async () => {
             const { useCases } = makeDeps();
             await expect(useCases.create(120, { identifier_type: 'PATRIMONIO', identifier_value: '' }, CURRENT_USER))
@@ -107,11 +123,10 @@ describe('GappActiveIdentifierUseCases', () => {
         });
     });
 
-    test('setPrimary em patrimônio → 409', async () => {
+    test('setPrimary em patrimônio também troca o principal', async () => {
         const { useCases, repo } = makeDeps({ findById: jest.fn().mockResolvedValue(row(1)) });
-        await expect(useCases.setPrimary(120, 1, CURRENT_USER))
-            .rejects.toMatchObject({ statusCode: 409, code: 'GAPP_ACTIVE_IDENTIFIER_PRIMARY_SERIAL_ONLY' });
-        expect(repo.setPrimary).not.toHaveBeenCalled();
+        await useCases.setPrimary(120, 1, CURRENT_USER);
+        expect(repo.setPrimary).toHaveBeenCalledWith(1, 120);
     });
 
     test('setPrimary em número de série troca o principal', async () => {
@@ -142,9 +157,9 @@ describe('GappActiveIdentifierUseCases', () => {
                 { type: 'PATRIMONIO', value: 'P9', isPrimary: false },
                 { type: 'SERIAL', value: 'SN1', isPrimary: false },
             ]);
-            await expect(useCases.prepareForNewAsset([{ identifier_type: 'PATRIMONIO', identifier_value: 'P1', is_primary: 1 }]))
-                .rejects.toMatchObject({ statusCode: 400, code: 'GAPP_ACTIVE_IDENTIFIER_PRIMARY_SERIAL_ONLY' });
             expect(repo.findByValue).toHaveBeenCalledWith('PATRIMONIO', 'P9');
+            await expect(useCases.prepareForNewAsset([{ identifier_type: 'XPTO', identifier_value: '1' }]))
+                .rejects.toMatchObject({ statusCode: 400, code: 'GAPP_IDENTIFIER_TYPE_UNKNOWN' });
         });
 
         test('número já usado em outro ativo → 409 antes de qualquer gravação', async () => {
@@ -153,12 +168,12 @@ describe('GappActiveIdentifierUseCases', () => {
             expect(repo.insert).not.toHaveBeenCalled();
         });
 
-        test('grava todos e o número de série vira o principal (patrimônio não)', async () => {
+        test('grava todos e o primeiro vira o principal, qualquer que seja o tipo', async () => {
             const insert = jest.fn().mockResolvedValueOnce({ insertId: 11 }).mockResolvedValueOnce({ insertId: 12 });
             const { useCases, repo } = makeDeps({ insert });
             await useCases.addToNewAsset(120, await useCases.prepareForNewAsset(list));
             expect(insert).toHaveBeenNthCalledWith(1, 120, 'PATRIMONIO', 'P9');
-            expect(repo.setPrimary).toHaveBeenCalledWith(12, 120);
+            expect(repo.setPrimary).toHaveBeenCalledWith(11, 120);
         });
 
         test('número de série marcado tem preferência sobre o primeiro', async () => {
@@ -168,39 +183,33 @@ describe('GappActiveIdentifierUseCases', () => {
             expect(repo.setPrimary).toHaveBeenCalledWith(12, 120);
         });
 
-        test('só patrimônio (fora da tela): grava sem principal', async () => {
+        test('só patrimônio: grava e ele é o principal', async () => {
             const { useCases, repo } = makeDeps();
             await useCases.addToNewAsset(120, [{ type: 'PATRIMONIO', value: 'P1', isPrimary: false }]);
-            expect(repo.insert).toHaveBeenCalled();
-            expect(repo.setPrimary).not.toHaveBeenCalled();
+            expect(repo.setPrimary).toHaveBeenCalledWith(7, 120);
         });
     });
 
     describe('remove', () => {
         const serial = (id, overrides = {}) => row(id, { identifier_type: 'SERIAL', ...overrides });
 
-        test('removendo o principal, o número de série mais antigo que sobrou assume', async () => {
+        test('removendo o principal, o mais antigo que sobrou assume (qualquer tipo)', async () => {
             const listByActive = jest.fn()
-                .mockResolvedValueOnce([serial(1, { is_primary: 1 }), row(2, { created_at: '2026-01-01' }), serial(4, { created_at: '2026-03-01' }), serial(3, { created_at: '2026-02-01' })])
-                .mockResolvedValue([row(2, { created_at: '2026-01-01' }), serial(4, { created_at: '2026-03-01' }), serial(3, { created_at: '2026-02-01' })]);
+                .mockResolvedValueOnce([serial(1, { is_primary: 1 }), row(2, { created_at: '2026-01-01' }), serial(3, { created_at: '2026-02-01' })])
+                .mockResolvedValue([row(2, { created_at: '2026-01-01' }), serial(3, { created_at: '2026-02-01' })]);
             const { useCases, repo } = makeDeps({ listByActive });
             await useCases.remove(120, 1, CURRENT_USER);
             expect(repo.delete).toHaveBeenCalledWith(1, 120);
-            expect(repo.setPrimary).toHaveBeenCalledWith(3, 120);
+            expect(repo.setPrimary).toHaveBeenCalledWith(2, 120);
         });
 
-        test('sem número de série restante, patrimônio não assume o principal', async () => {
-            const listByActive = jest.fn().mockResolvedValueOnce([row(1, { is_primary: 1 }), row(2)]).mockResolvedValue([row(2)]);
-            const { useCases, repo } = makeDeps({ listByActive });
+        test('o último número de série sai se sobrar outro identificador', async () => {
+            const listByActive = jest.fn().mockResolvedValueOnce([serial(1, { is_primary: 1 }), row(2)]).mockResolvedValue([row(2)]);
+            const findActiveKind = jest.fn();
+            const { useCases, repo } = makeDeps({ listByActive, findActiveKind });
             await useCases.remove(120, 1, CURRENT_USER);
-            expect(repo.setPrimary).not.toHaveBeenCalled();
-        });
-
-        test('último número de série de ativo que não é veículo → 409, nada removido', async () => {
-            const findActiveKind = jest.fn().mockResolvedValue({ active_id: 120, is_vehicle: 0 });
-            const { useCases, repo } = makeDeps({ listByActive: jest.fn().mockResolvedValue([serial(1, { is_primary: 1 }), row(2)]), findActiveKind });
-            await expect(useCases.remove(120, 1, CURRENT_USER)).rejects.toMatchObject({ statusCode: 409, code: 'GAPP_ACTIVE_IDENTIFIER_LAST_SERIAL' });
-            expect(repo.delete).not.toHaveBeenCalled();
+            expect(findActiveKind).not.toHaveBeenCalled();
+            expect(repo.setPrimary).toHaveBeenCalledWith(2, 120);
         });
 
         test('com outro número de série, remove o principal e o outro assume', async () => {

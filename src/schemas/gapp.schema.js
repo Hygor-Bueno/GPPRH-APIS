@@ -34,10 +34,10 @@ const activeFieldsSchema = {
 // `quantity` (1 a 50): vários ativos iguais de uma vez — só ativo sem tipo (regras no use-case)
 const createActiveSchema = { ...activeFieldsSchema, quantity: { type: 'number', min: 1, max: 50 } };
 
-// Identificador do ativo (gapp_active_identifiers). Valores aceitos e espaços
-// nas pontas são conferidos no use-case.
+// Identificador do ativo (gapp_active_identifiers). O tipo é um código de
+// gapp_identifier_type: se existe e está ativo, quem confere é o use-case.
 const createActiveIdentifierSchema = {
-    identifier_type:  { type: 'string', required: true, enum: ['PATRIMONIO', 'SERIAL'] },
+    identifier_type:  { type: 'string', required: true, maxLength: 30 },
     identifier_value: { type: 'string', required: true, maxLength: 150 },
     is_primary:       { type: 'number', enum: [0, 1] },
 };
@@ -512,11 +512,24 @@ const registerActiveAuditItemSchema = {
 
 const updateActiveAuditItemSchema = { ...activeAuditItemFieldsSchema };
 
-// Conferência pelo identificador (valores e espaços conferidos no use-case)
+// Conferência pelo identificador (tipo cadastrado, valores e espaços conferidos no use-case)
 const identifyActiveAuditQuerySchema = {
-    identifier_type:  { type: 'string', required: true, enum: ['PATRIMONIO', 'SERIAL'] },
+    identifier_type:  { type: 'string', required: true, maxLength: 30 },
     identifier_value: { type: 'string', required: true, maxLength: 150 },
 };
+
+// Tipos de identificador (Configurações do GAPP). Formato do código e
+// tipo do sistema conferidos no use-case; o código não muda no PUT.
+const createIdentifierTypeSchema = {
+    type_code:      { type: 'string', required: true, maxLength: 30 },
+    description:    { type: 'string', required: true, maxLength: 80 },
+    status_type:    { type: 'number', enum: [0, 1] },
+};
+const updateIdentifierTypeSchema = {
+    description:    { type: 'string', maxLength: 80 },
+    status_type:    { type: 'number', enum: [0, 1] },
+};
+const listIdentifierTypeQuerySchema = { status: { type: 'number', enum: [0, 1] } };
 
 const addActiveAuditAssetSchema = {
     active_id: { type: 'number', required: true, min: 1 },
@@ -592,5 +605,8 @@ module.exports = {
     finishActiveAuditSchema,
     identifyActiveAuditQuerySchema,
     addActiveAuditAssetSchema,
-    listActiveAuditQuerySchema
+    listActiveAuditQuerySchema,
+    createIdentifierTypeSchema,
+    updateIdentifierTypeSchema,
+    listIdentifierTypeQuerySchema,
 };

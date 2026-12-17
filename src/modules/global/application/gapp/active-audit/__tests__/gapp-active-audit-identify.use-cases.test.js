@@ -17,7 +17,9 @@ function makeDeps({ repository = {}, owner = { identifier_id: 1, active_id_fk: 1
     };
     const identifierRepository = { findByValue: jest.fn().mockResolvedValue(owner) };
     const userRepository = { findAuthByAccessCode: jest.fn().mockResolvedValue({ user_id: 10, work_group_fk: 5 }) };
-    const useCases = new GappActiveAuditIdentifyUseCases({ repository: repo, identifierRepository, userRepository });
+    // Tipo desativado ainda identifica o que já está cadastrado
+    const typeRepository = { findByCode: jest.fn(async code => (['PATRIMONIO', 'SERIAL', 'ANTIGO'].includes(code) ? { type_code: code, description: code, status_type: code === 'ANTIGO' ? 0 : 1 } : null)) };
+    const useCases = new GappActiveAuditIdentifyUseCases({ repository: repo, identifierRepository, userRepository, typeRepository });
     return { useCases, repo, identifierRepository, tx: lockedTx };
 }
 
@@ -36,6 +38,15 @@ describe('identify', () => {
         expect(identifierRepository.findByValue).toHaveBeenCalledWith('PATRIMONIO', '000123');
         expect(result).toEqual({ in_audit: true, asset: INITIAL.assets[0], identifier: { identifier_type: 'PATRIMONIO', identifier_value: '000123' } });
         expect(repo.findActivesForAudit).not.toHaveBeenCalled();
+    });
+
+    test('tipo não cadastrado → 400; tipo desativado ainda identifica', async () => {
+        const { useCases, identifierRepository } = makeDeps();
+        await expect(useCases.identify(15, { ...QUERY, identifier_type: 'XPTO' }, CURRENT_USER))
+            .rejects.toMatchObject({ statusCode: 400, code: 'GAPP_IDENTIFIER_TYPE_UNKNOWN' });
+        expect(identifierRepository.findByValue).not.toHaveBeenCalled();
+        await useCases.identify(15, { ...QUERY, identifier_type: 'ANTIGO' }, CURRENT_USER);
+        expect(identifierRepository.findByValue).toHaveBeenCalledWith('ANTIGO', '000123');
     });
 
     test('ativo fora da auditoria → in_audit false com os dados do cadastro (só do grupo)', async () => {
