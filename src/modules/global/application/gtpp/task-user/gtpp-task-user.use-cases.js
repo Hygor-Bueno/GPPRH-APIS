@@ -50,6 +50,7 @@ class GtppTaskUserUseCases {
         } else {
             await this.repository.removeUser(taskId, userId);
             action = 'removed';
+            if(userId === info.creatorId) throw new AppError('Criador da tarefa não pode ser removido.', 400);
         }
 
         // Quando removido, o usuário já não está em gt_task_user — por isso é
