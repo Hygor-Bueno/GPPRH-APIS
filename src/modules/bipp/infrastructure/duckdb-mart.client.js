@@ -12,7 +12,10 @@
  * Configurada uma vez, na inicialização, e depois congelada
  * (`lock_configuration`). A ORDEM importa:
  *   1. limites de memória e threads — o processo divide a máquina com o
- *      backend interno;
+ *      backend interno — e a pasta de transbordo: consulta que passa do
+ *      limite (ex.: count DISTINCT em anos de venda) grava em disco em vez de
+ *      falhar. Sem ela o DuckDB tenta `.tmp` na pasta da app, que o container
+ *      não deixa criar ("Failed to create directory .tmp" → 500);
  *   2. sem instalar/carregar extensões sozinho (nada de rede em runtime);
  *   3. `allowed_directories` = só o mart, ANTES de desligar o acesso externo;
  *   4. `enable_external_access = false` — fora do mart, nenhum arquivo é lido
@@ -30,12 +33,16 @@
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { DuckDBInstance } = require('@duckdb/node-api');
 
 const MART_DIR = path.resolve(process.env.BIPP_MART_DIR || '/data/mart');
 const MEMORY_LIMIT = process.env.BIPP_DUCKDB_MEMORY_LIMIT || '1GB';
 const THREADS = process.env.BIPP_DUCKDB_THREADS || '2';
+/** Transbordo em disco: fora do mart (que é só leitura) e com teto. */
+const TEMP_DIR = path.resolve(process.env.BIPP_DUCKDB_TEMP_DIR || path.join(os.tmpdir(), 'bipp-duckdb'));
+const MAX_TEMP = process.env.BIPP_DUCKDB_MAX_TEMP || '4GB';
 
 /** Nome de schema/tabela: só o que o ETL gera (minúsculas, números, `_`). */
 const IDENTIFIER = /^[a-z][a-z0-9_]*$/;
@@ -50,6 +57,9 @@ function sqlPath(p) {
 function assertConfig() {
     if (!/^\d+(MB|GB)$/i.test(MEMORY_LIMIT)) {
         throw new Error(`BIPP_DUCKDB_MEMORY_LIMIT inválido: "${MEMORY_LIMIT}" (ex.: 1GB, 512MB)`);
+    }
+    if (!/^\d+(MB|GB)$/i.test(MAX_TEMP)) {
+        throw new Error(`BIPP_DUCKDB_MAX_TEMP inválido: "${MAX_TEMP}" (ex.: 4GB)`);
     }
     if (!/^\d+$/.test(THREADS) || Number(THREADS) < 1) {
         throw new Error(`BIPP_DUCKDB_THREADS inválido: "${THREADS}"`);
@@ -72,6 +82,9 @@ async function createInstance() {
     try {
         await con.run(`SET memory_limit = '${MEMORY_LIMIT}'`);
         await con.run(`SET threads = ${Number(THREADS)}`);
+        fs.mkdirSync(TEMP_DIR, { recursive: true });
+        await con.run(`SET temp_directory = '${sqlPath(TEMP_DIR)}'`);
+        await con.run(`SET max_temp_directory_size = '${MAX_TEMP}'`);
         await con.run('SET autoinstall_known_extensions = false');
         await con.run('SET autoload_known_extensions = false');
         await con.run(`SET allowed_directories = ['${sqlPath(MART_DIR)}']`);
