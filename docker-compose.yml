@@ -189,8 +189,9 @@ services:
   # BIPP — BI Peg Pese (substituto do Qlik). Mesma imagem, só o comando muda.
   # ===========================================================================
   #
-  # Lê o mart Parquet do ETL `gipp-bipp-etl` (timer systemd das 3h no host,
-  # grava em /srv/gipp-analytics/data) por um DuckDB em memória e trancado — ver
+  # Lê o mart Parquet do ETL `gipp-bipp-etl` (cargas disparadas no host pelo
+  # agendador `bipp-etl-agent`, configurado na tela "Cargas"; grava em
+  # /srv/gipp-analytics/data) por um DuckDB em memória e trancado — ver
   # src/modules/bipp/infrastructure/duckdb-mart.client.js.
   #
   # Container PRÓPRIO, e não uma rota a mais no api-gipp-enterprises: o DuckDB
@@ -220,6 +221,14 @@ services:
       # vez de levar o container ao OOM.
       BIPP_DUCKDB_MEMORY_LIMIT: 1GB
       BIPP_DUCKDB_THREADS: "2"
+      # Limite das consultas (D6, ver infrastructure/query-gate.js): até 2
+      # simultâneas (= threads), fila de 50 CONSULTAS (cheia → 503 BIPP_BUSY;
+      # uma pasta dispara até 11) e 15 s por consulta, contados do início da
+      # execução (estourou → interrupt no DuckDB e 504 BIPP_QUERY_TIMEOUT).
+      # Valor inválido impede o serviço de subir.
+      BIPP_MAX_CONCURRENT: "2"
+      BIPP_QUEUE_MAX: "50"
+      BIPP_QUERY_TIMEOUT_MS: "15000"
 
     volumes:
       # SOMENTE LEITURA: quem escreve o mart é o ETL, no host. O DuckDB ainda é

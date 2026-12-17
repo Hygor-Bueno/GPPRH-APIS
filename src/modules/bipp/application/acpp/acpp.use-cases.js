@@ -93,7 +93,9 @@ class AcppUseCases {
     async getSummary(f, base = null) {
         const key = cacheKey({ f, base });
         return this.cached('summary', key, async () => {
-            const totals = `SELECT ${MEASURES}, count(DISTINCT product_id)::INTEGER AS products FROM f`;
+            // approx_count_distinct (HyperLogLog): ~1-2% de erro, mas 6x mais rápido e sem
+            // memória proporcional ao período — o count DISTINCT em 9 anos levava ~9 s.
+            const totals = `SELECT ${MEASURES}, approx_count_distinct(product_id)::INTEGER AS products FROM f`;
             const [[current], baseRows] = await Promise.all([
                 this.q(f, totals),
                 base ? this.q(f, totals, { period: base }) : Promise.resolve([null]),

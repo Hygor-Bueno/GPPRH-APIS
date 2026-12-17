@@ -42,8 +42,31 @@ const appParamsSchema = {
     code: { type: 'string', required: true, pattern: APP_CODE_PATTERN },
 };
 
+// ─── Cargas do ETL (tela "Cargas") ────────────────────────────────────────────
+// Regras finas (horário, janela por carga) ficam no use case; aqui só o formato.
+
+const loadParamsSchema = {
+    code: { type: 'string', required: true, pattern: APP_CODE_PATTERN },
+};
+
+const loadUpdateSchema = {
+    enabled:      { type: 'boolean', required: false },
+    run_at:       { type: 'string', required: false, pattern: /^([01]\d|2[0-3]):[0-5]\d$/ },
+    refresh_days: { type: 'number', required: false, min: 1, max: 400 },
+};
+
+const loadRunsQuerySchema = {
+    date: { type: 'string', required: false, pattern: /^\d{4}-\d{2}-\d{2}$/ },
+    load: { type: 'string', required: false, pattern: APP_CODE_PATTERN },
+};
+
+const loadRunParamsSchema = {
+    id: { type: 'string', required: true, pattern: ID_PATTERN },
+};
+
 module.exports = {
     spaceCreateSchema, spaceUpdateSchema, spaceParamsSchema, appUpdateSchema, appParamsSchema,
+    loadParamsSchema, loadUpdateSchema, loadRunsQuerySchema, loadRunParamsSchema,
 };
 
 // ─── Filtros das pastas do GAPP (query string) ──────────────────────────────

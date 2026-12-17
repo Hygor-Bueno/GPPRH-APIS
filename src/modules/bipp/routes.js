@@ -2,7 +2,8 @@
  * @fileoverview Roteador do BIPP — BI Peg Pese, substituto do Qlik Sense.
  *
  * Lê o mart Parquet gerado pelo ETL `gipp-bipp-etl` (servidor 192.168.0.99,
- * timer das 3h) por um DuckDB em memória e trancado
+ * cargas disparadas pelo agendador `bipp-etl-agent`, configurado na tela
+ * "Cargas") por um DuckDB em memória e trancado
  * (`infrastructure/duckdb-mart.client.js`).
  *
  * Roda em PROCESSO PRÓPRIO (`server.bipp.js`, serviço `api-bipp` do compose),
@@ -28,6 +29,12 @@
  * | `POST  /bipp/admin/spaces`         | BIPP_MANAGE       | cria espaço (e a permissão dele)       |
  * | `PATCH /bipp/admin/spaces/:id`     | BIPP_MANAGE       | renomeia / ativa / desativa espaço     |
  * | `PATCH /bipp/admin/apps/:code`     | BIPP_MANAGE       | move app de espaço, ativa / desativa   |
+ * | `GET   /bipp/admin/loads`          | BIPP_MANAGE       | cargas do ETL: situação, última, próxima |
+ * | `GET   /bipp/admin/loads/runs`     | BIPP_MANAGE       | execuções de um dia (padrão hoje)      |
+ * | `GET   /bipp/admin/loads/runs/:id/log` | BIPP_MANAGE   | log de uma execução                    |
+ * | `POST  /bipp/admin/loads/runs/:id/cancel` | BIPP_MANAGE | cancela pedido que não começou       |
+ * | `PATCH /bipp/admin/loads/:code`     | BIPP_MANAGE       | liga/desliga, horário, janela          |
+ * | `POST  /bipp/admin/loads/:code/run` | BIPP_MANAGE       | rodar agora (fila do agendador)        |
  *
  * ─── Regras que não podem se perder ──────────────────────────────────────────
  * - Somente leitura no mart. Ele chega como bind mount `:ro` e o DuckDB não
@@ -50,6 +57,7 @@ const healthController = require('./controllers/bipp-health.controller');
 const catalogController = require('./controllers/bipp-catalog.controller');
 const gappController = require('./controllers/gapp.controller');
 const acppController = require('./controllers/acpp.controller');
+const loadsController = require('./controllers/bipp-loads.controller');
 
 const authMiddleware = require('../../middlewares/auth.middleware');
 const { asyncHandler } = require('../../middlewares/async-handler.middleware');
@@ -62,6 +70,7 @@ const {
     spaceCreateSchema, spaceUpdateSchema, spaceParamsSchema, appUpdateSchema, appParamsSchema,
     gappSheetQuerySchema, gappPivotQuerySchema, gappExpenseItemsQuerySchema,
     acppSummaryQuerySchema, acppPivotQuerySchema,
+    loadParamsSchema, loadUpdateSchema, loadRunsQuerySchema, loadRunParamsSchema,
 } = require('../../schemas/bipp.schema');
 
 // ─── Serviço ─────────────────────────────────────────────────────────────────
@@ -230,5 +239,72 @@ router.patch('/admin/apps/:code',
     authMiddleware, canAny(CAN_ADMINISTER),
     validate(appParamsSchema, 'params'), validate(appUpdateSchema),
     asyncHandler(catalogController.updateApp));
+
+// ─── Cargas do ETL (BIPP_MANAGE) ─────────────────────────────────────────────
+// A API só grava configuração e pedido no MySQL; quem roda é o agendador do
+// ETL no servidor (`bipp-etl-agent`). Esta API nunca fala com o Docker.
+
+/**
+ * @route GET /bipp/admin/loads
+ * @description Cargas com situação (rodando, na fila, erro, atrasada,
+ * desligada, ok), última execução, última boa, próxima e se o agendador está
+ * no ar.
+ * @access BIPP_MANAGE
+ */
+router.get('/admin/loads',
+    authMiddleware, canAny(CAN_ADMINISTER),
+    asyncHandler(loadsController.overview));
+
+/**
+ * @route GET /bipp/admin/loads/runs
+ * @description Execuções pedidas num dia (`date`, padrão hoje), de todas as
+ * cargas ou de uma (`load`). Sem o log — ele vem pela rota abaixo.
+ * @access BIPP_MANAGE
+ */
+router.get('/admin/loads/runs',
+    authMiddleware, canAny(CAN_ADMINISTER), validate(loadRunsQuerySchema, 'query'),
+    asyncHandler(loadsController.listRuns));
+
+/**
+ * @route GET /bipp/admin/loads/runs/:id/log
+ * @description Log de uma execução (o agendador grava a cada ~10 s enquanto
+ * ela roda; log grande guarda só o fim).
+ * @access BIPP_MANAGE
+ */
+router.get('/admin/loads/runs/:id/log',
+    authMiddleware, canAny(CAN_ADMINISTER), validate(loadRunParamsSchema, 'params'),
+    asyncHandler(loadsController.getRunLog));
+
+/**
+ * @route POST /bipp/admin/loads/runs/:id/cancel
+ * @description Cancela uma execução que ainda está na fila. Carga rodando não
+ * se interrompe pela tela.
+ * @access BIPP_MANAGE
+ */
+router.post('/admin/loads/runs/:id/cancel',
+    authMiddleware, canAny(CAN_ADMINISTER), validate(loadRunParamsSchema, 'params'),
+    asyncHandler(loadsController.cancelRun));
+
+/**
+ * @route PATCH /bipp/admin/loads/:code
+ * @description Liga/desliga, horário diário (`run_at` HH:MM) e janela de
+ * regravação (`refresh_days`, só nas cargas que têm). Vale na próxima volta
+ * do agendador.
+ * @access BIPP_MANAGE
+ */
+router.patch('/admin/loads/:code',
+    authMiddleware, canAny(CAN_ADMINISTER),
+    validate(loadParamsSchema, 'params'), validate(loadUpdateSchema),
+    asyncHandler(loadsController.updateLoad));
+
+/**
+ * @route POST /bipp/admin/loads/:code/run
+ * @description Rodar agora: põe a carga na fila do agendador (409 se ela já
+ * estiver na fila ou rodando).
+ * @access BIPP_MANAGE
+ */
+router.post('/admin/loads/:code/run',
+    authMiddleware, canAny(CAN_ADMINISTER), validate(loadParamsSchema, 'params'),
+    asyncHandler(loadsController.requestRun));
 
 module.exports = router;

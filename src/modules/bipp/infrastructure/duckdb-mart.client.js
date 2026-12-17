@@ -4,9 +4,16 @@
  * @fileoverview Cliente DuckDB do BIPP — lê o mart Parquet gerado pelo ETL
  * (`gipp-bipp-etl`), em memória e trancado.
  *
- * O ETL roda no host (timer systemd das 3h) e grava em
+ * O ETL roda no host, disparado pelo agendador `bipp-etl-agent` (horário e
+ * "rodar agora" na tela "Cargas"), e grava em
  * `/srv/gipp-analytics/data/mart/<dataset>/*.parquet`, que chega aqui como
  * bind mount SOMENTE LEITURA em `BIPP_MART_DIR` (padrão `/data/mart`).
+ *
+ * ─── Limite das consultas (D6) ────────────────────────────────────────────────
+ * Toda consulta passa por `query()`, que passa pela porta de `query-gate.js`:
+ * até `BIPP_MAX_CONCURRENT` simultâneas, fila de `BIPP_QUEUE_MAX` (cheia → 503
+ * `BIPP_BUSY`) e tempo máximo `BIPP_QUERY_TIMEOUT_MS` por consulta (estourou →
+ * `connection.interrupt()` e 504 `BIPP_QUERY_TIMEOUT`). Validadas na subida.
  *
  * ─── A trava ──────────────────────────────────────────────────────────────────
  * Configurada uma vez, na inicialização, e depois congelada
@@ -36,6 +43,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DuckDBInstance } = require('@duckdb/node-api');
+const { createQueryGate, parseGateConfig } = require('./query-gate');
 
 const MART_DIR = path.resolve(process.env.BIPP_MART_DIR || '/data/mart');
 const MEMORY_LIMIT = process.env.BIPP_DUCKDB_MEMORY_LIMIT || '1GB';
@@ -48,6 +56,8 @@ const MAX_TEMP = process.env.BIPP_DUCKDB_MAX_TEMP || '4GB';
 const IDENTIFIER = /^[a-z][a-z0-9_]*$/;
 
 let instancePromise = null;
+/** Porta das consultas (D6); criada na subida, com a configuração já validada. */
+let gate = null;
 
 /** Caminho no formato que o DuckDB aceita em qualquer SO, com aspas escapadas. */
 function sqlPath(p) {
@@ -64,6 +74,14 @@ function assertConfig() {
     if (!/^\d+$/.test(THREADS) || Number(THREADS) < 1) {
         throw new Error(`BIPP_DUCKDB_THREADS inválido: "${THREADS}"`);
     }
+    // BIPP_MAX_CONCURRENT, BIPP_QUEUE_MAX, BIPP_QUERY_TIMEOUT_MS: inválida → não sobe.
+    return parseGateConfig();
+}
+
+/** Porta das consultas; normalmente já criada por `createInstance`. */
+function getGate() {
+    if (!gate) gate = createQueryGate(parseGateConfig());
+    return gate;
 }
 
 /** Datasets publicados: pastas do mart que já têm manifesto. */
@@ -76,7 +94,7 @@ function listDatasets() {
 }
 
 async function createInstance() {
-    assertConfig();
+    const gateConfig = assertConfig();
     const instance = await DuckDBInstance.create(':memory:');
     const con = await instance.connect();
     try {
@@ -106,6 +124,9 @@ async function createInstance() {
     } finally {
         con.closeSync();
     }
+    gate = createQueryGate(gateConfig);
+    console.log(`[bipp] consultas: até ${gateConfig.maxConcurrent} simultâneas, fila de ${gateConfig.queueMax}, `
+        + `tempo máximo ${gateConfig.timeoutMs} ms`);
     return instance;
 }
 
@@ -135,19 +156,41 @@ function toPlain(row) {
  * não disputam a mesma conexão. Valores do usuário SEMPRE por `params`
  * (`$1`, `$2`...), nunca concatenados no SQL.
  *
+ * Passa pela porta de `query-gate.js` (D6). Tempo esgotado → `interrupt()` na
+ * conexão desta consulta; a conexão só é fechada depois que a consulta parou.
+ *
  * @param {string} sql
  * @param {Array|Object} [params]
  * @returns {Promise<Object[]>}
+ * @throws {AppError} 503 `BIPP_BUSY` (fila cheia) ou 504 `BIPP_QUERY_TIMEOUT`
  */
 async function query(sql, params) {
     const instance = await getInstance();
-    const con = await instance.connect();
-    try {
-        const reader = await con.runAndReadAll(sql, params);
-        return reader.getRowObjectsJS().map(toPlain);
-    } finally {
-        con.closeSync();
-    }
+    return getGate().run(async (signal) => {
+        const con = await instance.connect();
+        const onAbort = () => {
+            try {
+                con.interrupt();
+            } catch (err) {
+                console.error('[bipp] falha ao interromper a consulta:', err.message);
+            }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        try {
+            // Tempo esgotou enquanto a conexão abria: nem começa.
+            if (signal.aborted) throw new Error('consulta cancelada antes de começar');
+            const reader = await con.runAndReadAll(sql, params);
+            return reader.getRowObjectsJS().map(toPlain);
+        } finally {
+            signal.removeEventListener('abort', onAbort);
+            con.closeSync();
+        }
+    });
+}
+
+/** Consultas rodando e na fila agora (para o `/bipp/health`). */
+function queryStats() {
+    return gate ? gate.stats() : null;
 }
 
 /**
@@ -168,4 +211,4 @@ async function readManifest(dataset) {
     }
 }
 
-module.exports = { getInstance, query, readManifest, listDatasets, MART_DIR };
+module.exports = { getInstance, query, queryStats, readManifest, listDatasets, MART_DIR };
