@@ -62,10 +62,11 @@ class FakeOccurrences {
         return id;
     }
     async update(id, changes) { Object.assign(this.rows.find(o => o.id === id), changes); }
-    async changeStatus({ id, from, to, description, actionDate }, by) {
+    async changeStatus({ id, from, to, pendingReason, description, actionDate }, by) {
         const row = this.rows.find(o => o.id === id);
         if (row.status !== from) return false;
         row.status = to;
+        row.pending_reason = pendingReason ?? null;
         await this.insertUpdate({ occurrence_id_fk: id, update_type: 0, action_date: actionDate, description }, [], by);
         return true;
     }
@@ -249,6 +250,20 @@ describe('ocorrências', () => {
         expect(occurrenceRepo.updates.at(-1).description).toBe('Ocorrência reaberta: Cliente voltou');
     });
 
+    it('pendente: grava o que falta, continua editável, filtra na lista e só sai resolvendo', async () => {
+        const { occurrences, occurrenceRepo } = setup();
+        const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
+        await expectError(occurrences.setStatus(o.id, { status: 2 }, OPERATOR), 400, 'OCPP_PENDING_REASON_REQUIRED');
+        const pending = await occurrences.setStatus(o.id, { status: 2, reason: 'Aguardando B.O. da delegacia' }, OPERATOR);
+        expect(pending).toMatchObject({ status: 2, pending_reason: 'Aguardando B.O. da delegacia' });
+        expect(occurrenceRepo.updates.at(-1).description).toBe('Ocorrência marcada como pendente: Aguardando B.O. da delegacia');
+        await occurrences.setCriminalProceedings(o.id, 1, OPERATOR);
+        await expectError(occurrences.setStatus(o.id, { status: 1 }, OPERATOR), 409, 'OCPP_OCCURRENCE_PENDING');
+        const resolved = await occurrences.setStatus(o.id, { status: 0, reason: 'B.O. recebido' }, OPERATOR);
+        expect(resolved).toMatchObject({ status: 0, pending_reason: null });
+        expect(occurrenceRepo.updates.at(-1).description).toBe('Pendência resolvida: B.O. recebido');
+    });
+
     it('indicativo de processo pode mudar depois e entra no histórico', async () => {
         const { occurrences, occurrenceRepo } = setup();
         const o = await occurrences.create(NEW_OCCURRENCE, OPERATOR);
@@ -256,7 +271,7 @@ describe('ocorrências', () => {
         expect(marked.resulted_in_criminal_proceedings).toBe(true);
         await occurrences.setCriminalProceedings(o.id, 0, OPERATOR);
         expect(occurrenceRepo.updates.map(u => u.description)).toEqual([
-            'Ocorrência marcada como "gerou processo".', 'Marcação "gerou processo" retirada da ocorrência.',
+            'Ocorrência gerou processo.', 'Marcação "gerou processo" retirada da ocorrência.',
         ]);
     });
 });
@@ -273,7 +288,7 @@ describe('atualizações da ocorrência', () => {
         expect(u.update_type).toBe(1);
         expect((await occurrences.updateUpdate(o.id, u.id, { update_type: '0' }, [], OPERATOR)).update_type).toBe(0);
         await occurrences.setCriminalProceedings(o.id, 1, OPERATOR);
-        expect(occurrenceRepo.updates.at(-1)).toMatchObject({ update_type: 0, description: 'Ocorrência marcada como "gerou processo".' });
+        expect(occurrenceRepo.updates.at(-1)).toMatchObject({ update_type: 0, description: 'Ocorrência gerou processo.' });
     });
 
     it('lança com descrição e/ou várias mídias (PDF, imagem e MP4), na ordem enviada', async () => {

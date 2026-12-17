@@ -11,11 +11,20 @@
 /** Nome do módulo em `_files` — também o diretório em `storage/uploads/`. */
 const STORAGE_MODULE = 'OCPP';
 
-/** `ocpp_occurrences.status` (TINYINT). */
+/**
+ * `ocpp_occurrences.status` (TINYINT). Pendente = em andamento com algo a
+ * resolver (ex.: B.O. feito na delegacia que ainda não chegou): continua
+ * editável, guarda o que falta em `pending_reason` e só sai por "resolver
+ * pendência" (volta a em andamento) — não finaliza direto.
+ */
 const OccurrenceStatus = Object.freeze({
     IN_PROGRESS: 0,
     CLOSED: 1,
+    PENDING: 2,
 });
+
+/** Tamanho de `ocpp_occurrences.pending_reason`. */
+const PENDING_REASON_MAX = 500;
 
 /** Identificadores estáveis devolvidos em `code` — o front decide por eles, não pela mensagem. */
 const OcppErrorCode = Object.freeze({
@@ -25,6 +34,8 @@ const OcppErrorCode = Object.freeze({
     OccurrenceNotFound: 'OCPP_OCCURRENCE_NOT_FOUND',
     OccurrenceClosed: 'OCPP_OCCURRENCE_CLOSED',
     ReopenReasonRequired: 'OCPP_REOPEN_REASON_REQUIRED',
+    PendingReasonRequired: 'OCPP_PENDING_REASON_REQUIRED',
+    OccurrencePending: 'OCPP_OCCURRENCE_PENDING',
     UpdateNotFound: 'OCPP_UPDATE_NOT_FOUND',
     UpdateEmpty: 'OCPP_UPDATE_EMPTY',
     UpdateEditExpired: 'OCPP_UPDATE_EDIT_EXPIRED',
@@ -75,6 +86,7 @@ const MAX_LIMIT = 100;
 module.exports = {
     STORAGE_MODULE,
     OccurrenceStatus,
+    PENDING_REASON_MAX,
     OcppErrorCode,
     OcppWarning,
     UPDATE_EDIT_WINDOW_MINUTES,

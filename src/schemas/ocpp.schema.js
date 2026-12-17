@@ -18,6 +18,8 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const PROTHEUS_CODE_PATTERN = /^\s*[0-9A-Za-z]{1,10}\s*$/;
 
 const FLAG = { type: 'number', enum: [0, 1] };
+/** `ocpp_occurrences.status`: 0 em andamento, 1 finalizada, 2 pendente. */
+const OCCURRENCE_STATUS = { type: 'number', enum: [0, 1, 2] };
 
 // ─── Naturezas ───────────────────────────────────────────────────────────────
 
@@ -57,7 +59,7 @@ const listOccurrenceQuerySchema = {
     date_end:   { type: 'string', required: false, pattern: DATE_PATTERN },
     branch_code: { type: 'string', required: false, pattern: PROTHEUS_CODE_PATTERN },
     nature_id:  { type: 'number', required: false, min: 1 },
-    status:     { ...FLAG, required: false },
+    status:     { ...OCCURRENCE_STATUS, required: false },
     resulted_in_criminal_proceedings: { ...FLAG, required: false },
     search:     { type: 'string', required: false, maxLength: 100 },
 };
@@ -79,7 +81,7 @@ const updateOccurrenceSchema = {
 };
 
 const occurrenceStatusSchema = {
-    status: { ...FLAG, required: true },
+    status: { ...OCCURRENCE_STATUS, required: true },
     reason: { type: 'string', required: false, minLength: 3, maxLength: 1000 },
 };
 

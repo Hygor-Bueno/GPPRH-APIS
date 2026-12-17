@@ -25,6 +25,7 @@ function shapeOccurrence(row) {
         title: row.title,
         description: row.description,
         status: Number(row.status),
+        pending_reason: row.pending_reason ?? null,
         resulted_in_criminal_proceedings: Boolean(row.resulted_in_criminal_proceedings),
         police_reports_count: Number(row.police_reports_count ?? 0),
         updates_count: Number(row.updates_count ?? 0),
@@ -121,18 +122,21 @@ class MysqlOcppOccurrenceRepository extends OcppOccurrenceRepositoryPort {
         await execute(Q.SQL_UPDATE_OCCURRENCE, [pick(changes, OCCURRENCE_UPDATABLE, { updated_by: updatedBy }), id]);
     }
 
+    /** `change.pendingReason`: o que está pendente (status 2) ou `null`. */
     async changeStatus(change, userId) {
-        return this._changeWithHistory(Q.SQL_SET_STATUS, change, userId);
+        const { id, from, to, pendingReason } = change;
+        return this._changeWithHistory(Q.SQL_SET_STATUS, [to, pendingReason ?? null, userId, id, from], change, userId);
     }
 
     async changeCriminalProceedings(change, userId) {
-        return this._changeWithHistory(Q.SQL_SET_CRIMINAL_PROCEEDINGS, change, userId);
+        const { id, from, to } = change;
+        return this._changeWithHistory(Q.SQL_SET_CRIMINAL_PROCEEDINGS, [to, userId, id, from], change, userId);
     }
 
     /** @private */
-    async _changeWithHistory(sqlChange, { id, from, to, description, actionDate }, userId) {
+    async _changeWithHistory(sqlChange, params, { id, description, actionDate }, userId) {
         return transaction(async (conn) => {
-            const result = await execute(sqlChange, [to, userId, id, from], conn);
+            const result = await execute(sqlChange, params, conn);
             if (result.affectedRows !== 1) return false;
             // Linha do sistema (finalizar, reabrir, gerou processo) é sempre atualização.
             await execute(Q.SQL_INSERT_UPDATE, [id, UpdateType.Update, actionDate, description, userId], conn);

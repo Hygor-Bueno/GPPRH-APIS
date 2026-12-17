@@ -70,17 +70,39 @@ describe('situação da ocorrência', () => {
     });
 
     it('finalizar com ou sem motivo; o texto vai para o histórico', () => {
-        expect(planStatusChange(open, 1, null)).toEqual({ status: 1, description: 'Ocorrência finalizada.' });
+        expect(planStatusChange(open, 1, null)).toEqual({ status: 1, pending_reason: null, description: 'Ocorrência finalizada.' });
         expect(planStatusChange(open, 1, 'Cliente ressarcido')).toEqual({
-            status: 1, description: 'Ocorrência finalizada: Cliente ressarcido',
+            status: 1, pending_reason: null, description: 'Ocorrência finalizada: Cliente ressarcido',
         });
     });
 
     it('reabrir exige motivo', () => {
         expect(() => planStatusChange(closed, 0, '  ')).toThrow(/motivo/);
         expect(planStatusChange(closed, 0, 'Nova reclamação')).toEqual({
-            status: 0, description: 'Ocorrência reaberta: Nova reclamação',
+            status: 0, pending_reason: null, description: 'Ocorrência reaberta: Nova reclamação',
         });
+    });
+
+    it('pendente: exige o que está pendente; texto vai para o histórico e para pending_reason', () => {
+        expect(() => planStatusChange(open, 2, ' ')).toThrow(/pendente/);
+        expect(() => planStatusChange(open, 2, 'x'.repeat(501))).toThrow(/500/);
+        expect(planStatusChange(open, 2, 'Aguardando B.O. da delegacia')).toEqual({
+            status: 2, pending_reason: 'Aguardando B.O. da delegacia', description: 'Ocorrência marcada como pendente: Aguardando B.O. da delegacia',
+        });
+    });
+
+    it('pendente: outro texto atualiza; mesmo texto não faz nada; finalizada precisa reabrir antes', () => {
+        const pending = { status: OccurrenceStatus.PENDING, pending_reason: 'Aguardando B.O.' };
+        expect(planStatusChange(pending, 2, 'Aguardando B.O.')).toBeNull();
+        expect(planStatusChange(pending, 2, 'Aguardando laudo')).toMatchObject({ status: 2, pending_reason: 'Aguardando laudo', description: 'Pendência alterada: Aguardando laudo' });
+        expect(() => planStatusChange(closed, 2, 'Aguardando B.O.')).toThrow(expect.objectContaining({ statusCode: 409, code: 'OCPP_OCCURRENCE_CLOSED' }));
+    });
+
+    it('de pendente só se resolve (volta a em andamento); finalizar direto é 409', () => {
+        const pending = { status: OccurrenceStatus.PENDING, pending_reason: 'Aguardando B.O.' };
+        expect(planStatusChange(pending, 0, null)).toEqual({ status: 0, pending_reason: null, description: 'Pendência resolvida.' });
+        expect(planStatusChange(pending, 0, 'B.O. recebido')).toMatchObject({ description: 'Pendência resolvida: B.O. recebido' });
+        expect(() => planStatusChange(pending, 1, null)).toThrow(expect.objectContaining({ statusCode: 409, code: 'OCPP_OCCURRENCE_PENDING' }));
     });
 
     it('mesma situação não faz nada (nem exige motivo)', () => {

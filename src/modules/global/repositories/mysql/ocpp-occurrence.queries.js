@@ -15,7 +15,7 @@ const { localDateTime } = require('./mysql-datetime.sql');
 const OCCURRENCE_COLUMNS = `
     o.id, ${localDateTime('o.occurred_at')}, o.branch_code, o.nature_id_fk,
     n.title AS nature_title, n.insurance_covered AS nature_insurance_covered, n.generates_bo AS nature_generates_bo,
-    o.title, o.description, o.status, o.resulted_in_criminal_proceedings,
+    o.title, o.description, o.status, o.pending_reason, o.resulted_in_criminal_proceedings,
     o.created_by, cu.name AS created_by_name, o.updated_by, uu.name AS updated_by_name,
     ${localDateTime('o.created_at')}, ${localDateTime('o.updated_at')},
     (SELECT COUNT(*) FROM ocpp_police_reports pr WHERE pr.occurrence_id_fk = o.id) AS police_reports_count,
@@ -91,11 +91,12 @@ const SQL_UPDATE_OCCURRENCE = `
 /**
  * Troca de situação só se ainda estiver como o caso de uso leu: com 2
  * instâncias da API, dois cliques simultâneos não geram duas linhas de histórico.
- * Parâmetros: `[next, updated_by, id, current]`
+ * `pending_reason` só fica preenchido com status 2 (pendente).
+ * Parâmetros: `[next, pending_reason, updated_by, id, current]`
  */
 const SQL_SET_STATUS = `
     UPDATE ocpp_occurrences
-       SET status = ?, updated_by = ?
+       SET status = ?, pending_reason = ?, updated_by = ?
      WHERE id = ? AND status = ?`;
 
 /** Parâmetros: `[next, updated_by, id, current]` */

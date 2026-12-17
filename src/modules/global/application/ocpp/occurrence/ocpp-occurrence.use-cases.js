@@ -21,7 +21,7 @@
 const { AppError } = require('../../../../../errors/app.error');
 const { OcppErrorCode, UPDATE_MEDIA_KINDS } = require('../../../domain/ocpp/ocpp.enums');
 const {
-    pastDateTime, toDbDateTime, protheusCode, optionalText, toFlag, pagination,
+    pastDateTime, toDbDateTime, protheusCode, optionalText, toFlag, statusFilter, pagination,
     assertOccurrenceOpen, assertUpdateEditable, planStatusChange, planCriminalProceedingsChange, parseIdList, planMediaChange, parseUpdateType,
 } = require('../../../domain/ocpp/ocpp.rules');
 
@@ -54,7 +54,7 @@ class OcppOccurrenceUseCases {
             date_end: optionalText(query.date_end),
             branch_code: protheusCode(query.branch_code),
             nature_id: query.nature_id ? Number(query.nature_id) : null,
-            status: query.status === undefined || query.status === '' ? null : toFlag(query.status),
+            status: statusFilter(query.status),
             resulted_in_criminal_proceedings: query.resulted_in_criminal_proceedings === undefined
                 || query.resulted_in_criminal_proceedings === '' ? null : toFlag(query.resulted_in_criminal_proceedings),
             search: optionalText(query.search),
@@ -123,8 +123,12 @@ class OcppOccurrenceUseCases {
     }
 
     /**
-     * Finaliza (1) ou reabre (0). Reabrir exige `reason`. Mesma situação = nada muda.
-     * @throws {AppError} 400 `OCPP_REOPEN_REASON_REQUIRED`
+     * Em andamento (0), finalizada (1) ou pendente (2). Reabrir exige `reason`;
+     * pendente exige `reason` = o que está pendente (fica em `pending_reason`);
+     * de pendente só se sai para em andamento ("resolver pendência").
+     * Mesma situação = nada muda (pendente com outro texto atualiza o texto).
+     * @throws {AppError} 400 `OCPP_REOPEN_REASON_REQUIRED` | `OCPP_PENDING_REASON_REQUIRED`;
+     *         409 `OCPP_OCCURRENCE_CLOSED` | `OCPP_OCCURRENCE_PENDING`
      */
     async setStatus(id, { status, reason }, actor) {
         const current = await this._find(id);
@@ -134,6 +138,7 @@ class OcppOccurrenceUseCases {
                 id: current.id,
                 from: current.status,
                 to: plan.status,
+                pendingReason: plan.pending_reason,
                 description: plan.description,
                 actionDate: toDbDateTime(this.now()),
             }, actor.id);

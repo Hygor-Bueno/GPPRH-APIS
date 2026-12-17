@@ -12,7 +12,7 @@ Construído em 09/12/2026. Tabelas `ocpp_*` no MySQL `global`; rotas em
 | Tabela | O que guarda |
 |---|---|
 | `ocpp_natures` | Catálogo de naturezas. `generates_bo` (informativo, não obriga B.O.), `insurance_covered`, `active`. Sem exclusão. |
-| `ocpp_occurrences` | A ocorrência. `status` 0 = em andamento, 1 = finalizada. `resulted_in_criminal_proceedings` = gerou processo (muda enquanto a ocorrência estiver em andamento). |
+| `ocpp_occurrences` | A ocorrência. `status` 0 = em andamento, 1 = finalizada, 2 = pendente (`pending_reason` = o que falta). `resulted_in_criminal_proceedings` = gerou processo (muda enquanto a ocorrência estiver em andamento). |
 | `ocpp_occurrence_updates` | Histórico. `update_type` 0 = atualização, 1 = ação (escolhido por quem lança; linha do sistema é 0). Sem exclusão. |
 | `ocpp_occurrence_update_media` | Mídias de cada ação (até 10: PDF, imagem ou MP4), em `sort_order`. Tirar uma mídia apaga só o vínculo. |
 | `ocpp_police_reports` | B.O. `occurrence_id_fk` NULL = avulso. `nature_id_fk` (mesma lista das ocorrências) obrigatória no lançamento; B.O. antigo pode estar sem. PDF obrigatório. Representante = filial + matrícula. |
@@ -60,7 +60,7 @@ filtro por filial.
 | GET | `/occurrences`, `/occurrences/:id` | VIEW / CREATE / UPDATE_OCCURRENCE |
 | POST | `/occurrences` | CREATE_OCCURRENCE |
 | PUT | `/occurrences/:id` | UPDATE_OCCURRENCE |
-| PATCH | `/occurrences/:id/status` `{ status, reason? }` | UPDATE_OCCURRENCE |
+| PATCH | `/occurrences/:id/status` `{ status: 0\|1\|2, reason? }` | UPDATE_OCCURRENCE |
 | PATCH | `/occurrences/:id/criminal-proceedings` `{ value }` | UPDATE_OCCURRENCE |
 | GET | `/occurrences/:id/updates`, `.../updates/:updateId/media/:mediaId/file` | VIEW / CREATE / UPDATE_OCCURRENCE |
 | POST | `/occurrences/:id/updates` (multipart, `files` repetido) | CREATE_OCCURRENCE |
@@ -82,6 +82,14 @@ gravado e para preencher `branch_name` / `representative_name` nas respostas.
   recebe nem corrige atualização e não recebe B.O. (lançado ou vinculado) —
   409 `OCPP_OCCURRENCE_CLOSED`. Reabrir (`status: 0`) exige `reason`
   (400 `OCPP_REOPEN_REASON_REQUIRED`).
+- **Pendente (`status: 2`)**: marcador para achar depois a ocorrência que espera
+  algo (ex.: B.O. feito que ainda não chegou). Exige `reason` — o que está
+  pendente, até 500 caracteres — que fica em `pending_reason` (400
+  `OCPP_PENDING_REASON_REQUIRED`). Continua editável como em andamento (atualizações,
+  B.O., "gerou processo"). Pendente com outro texto atualiza o texto. Sai só por
+  "resolver pendência" (`status: 0`, `reason` opcional); finalizar direto é 409
+  `OCPP_OCCURRENCE_PENDING`. Finalizada não vai para pendente (reabrir antes).
+  Filtro `?status=2` na lista. DDL: `repositories/mysql/ocpp-occurrence-pending.sql`.
 - **Troca de situação e de "gerou processo" gera linha no histórico** (`update_type` 0), na mesma
   transação, com autor e data. O `UPDATE ... WHERE status = <anterior>` impede
   que dois cliques simultâneos (2 instâncias da API) gravem duas linhas.

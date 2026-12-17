@@ -9,7 +9,7 @@
  */
 
 const { AppError } = require('../../../../errors/app.error');
-const { OcppErrorCode, OccurrenceStatus, DEFAULT_LIMIT, MAX_LIMIT, UPDATE_EDIT_WINDOW_MINUTES, MAX_UPDATE_MEDIA, UpdateType } = require('./ocpp.enums');
+const { OcppErrorCode, OccurrenceStatus, PENDING_REASON_MAX, DEFAULT_LIMIT, MAX_LIMIT, UPDATE_EDIT_WINDOW_MINUTES, MAX_UPDATE_MEDIA, UpdateType } = require('./ocpp.enums');
 
 const DATE_TIME_INPUT = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
@@ -110,18 +110,61 @@ function assertUpdateEditable(update, now = new Date()) {
     }
 }
 
+/** Situação do filtro da lista: 0, 1 ou 2; qualquer outra coisa = sem filtro. */
+function statusFilter(value) {
+    if (value === undefined || value === null || value === '') return null;
+    const n = Number(value);
+    return Object.values(OccurrenceStatus).includes(n) ? n : null;
+}
+
 /**
- * Decide a troca de situação e o texto que vai para o histórico.
- * @param {{status: number}} occurrence
+ * Decide a troca de situação, o texto do histórico e o `pending_reason`.
+ *
+ * - Pendente: exige o que está pendente; não vale para finalizada (reabrir antes).
+ *   Pendente → pendente com outro texto atualiza o que está pendente.
+ * - Saindo de pendente: só para em andamento ("resolver pendência"); finalizar
+ *   direto é recusado.
+ * - Em andamento ↔ finalizada como antes (reabrir exige motivo).
+ *
+ * @param {{status: number, pending_reason?: ?string}} occurrence
  * @param {number} nextStatus
  * @param {?string} reason
- * @returns {?{ status: number, description: string }} `null` = nada a fazer.
+ * @returns {?{ status: number, pending_reason: ?string, description: string }} `null` = nada a fazer.
+ * @throws {AppError} 400 `OCPP_PENDING_REASON_REQUIRED` · 409 `OCPP_OCCURRENCE_CLOSED` · 409 `OCPP_OCCURRENCE_PENDING`
  */
 function planStatusChange(occurrence, nextStatus, reason) {
-    const next = Number(nextStatus) === OccurrenceStatus.CLOSED ? OccurrenceStatus.CLOSED : OccurrenceStatus.IN_PROGRESS;
-    if (Number(occurrence.status) === next) return null;
-
+    const current = Number(occurrence.status);
+    const next = statusFilter(nextStatus) ?? OccurrenceStatus.IN_PROGRESS;
     const why = optionalText(reason);
+    if (next === OccurrenceStatus.PENDING) return planPending(occurrence, why);
+    if (current === OccurrenceStatus.PENDING) return planResolvePending(next, why);
+    if (current === next) return null;
+    return { ...planOpenClose(next, why), pending_reason: null };
+}
+
+function planPending(occurrence, why) {
+    if (Number(occurrence.status) === OccurrenceStatus.CLOSED) {
+        throw new AppError('A ocorrência está finalizada. Reabra-a antes de marcar como pendente.', 409, { code: OcppErrorCode.OccurrenceClosed });
+    }
+    if (!why || why.length > PENDING_REASON_MAX) {
+        throw new AppError(`Descreva o que está pendente (até ${PENDING_REASON_MAX} caracteres).`, 400, { code: OcppErrorCode.PendingReasonRequired });
+    }
+    if (Number(occurrence.status) !== OccurrenceStatus.PENDING) {
+        return { status: OccurrenceStatus.PENDING, pending_reason: why, description: `Ocorrência marcada como pendente: ${why}` };
+    }
+    if (why === occurrence.pending_reason) return null;
+    return { status: OccurrenceStatus.PENDING, pending_reason: why, description: `Pendência alterada: ${why}` };
+}
+
+function planResolvePending(next, why) {
+    if (next === OccurrenceStatus.CLOSED) {
+        throw new AppError('A ocorrência está pendente. Resolva a pendência antes de finalizar.', 409, { code: OcppErrorCode.OccurrencePending });
+    }
+    return { status: OccurrenceStatus.IN_PROGRESS, pending_reason: null, description: why ? `Pendência resolvida: ${why}` : 'Pendência resolvida.' };
+}
+
+/** Em andamento ↔ finalizada. */
+function planOpenClose(next, why) {
     if (next === OccurrenceStatus.IN_PROGRESS) {
         if (!why) {
             throw new AppError('Informe o motivo para reabrir a ocorrência.', 400, {
@@ -224,6 +267,7 @@ module.exports = {
     protheusCode,
     optionalText,
     toFlag,
+    statusFilter,
     pagination,
     assertOccurrenceOpen,
     assertUpdateEditable,
