@@ -103,7 +103,7 @@ class OcppPoliceReportUseCases {
         return this._withWarnings(await this.get(id));
     }
 
-    /** Edição parcial dos dados; `file` substitui o PDF. Vínculo é pelo `setOccurrence`. */
+    /** Edição parcial dos dados; `file` substitui (ou, em B.O. migrado sem documento, anexa) o PDF. Vínculo é pelo `setOccurrence`. */
     async update(id, input, file, actor) {
         const current = await this._find(id);
         const changes = await this._validateFields(input, { required: false, current });
@@ -132,6 +132,8 @@ class OcppPoliceReportUseCases {
         if (!viaPoliceReports && !viaOccurrence) {
             throw new AppError('Você não tem permissão para acessar este recurso.', 403);
         }
+        // B.O. migrado de registro sem documento: anexa-se depois na edição.
+        if (!report.file_id_fk) throw new AppError('Este B.O. não tem PDF anexado.', 404, { code: OcppErrorCode.FileRequired });
         return this.attachments.resolve(report.file_id_fk);
     }
 

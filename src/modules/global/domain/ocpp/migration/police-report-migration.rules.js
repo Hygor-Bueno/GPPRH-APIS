@@ -196,7 +196,8 @@ function resolveReport(row, ctx) {
     const nature = row.override_nature_id ? { id: Number(row.override_nature_id) } : resolveNatureText(row.raw_nature, ctx);
     if (nature.issue) issues.push(nature.issue);
     if (!hasRepresentative(row)) issues.push(ReportIssue.RepresentativeUnresolved);
-    if (!row.file_id_fk) issues.push(ReportIssue.PdfMissing);
+    // "Sem PDF" marcado na revisão: o registro não tem B.O. em arquivo e migra sem.
+    if (!row.file_id_fk && !row.without_file) issues.push(ReportIssue.PdfMissing);
 
     return {
         resolved: {

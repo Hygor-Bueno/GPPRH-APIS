@@ -29,6 +29,7 @@ CREATE TABLE ocpp_police_report_migration (
     representative_source       ENUM('cpf','list','name','manual','legacy','not_found') NULL COMMENT 'list = lista de gestores; legacy = GIPP antigo; not_found = migra sem',
     representative_legacy_code  INT           NULL COMMENT 'GIPP.rh_dados.codigo',
     file_id_fk                  INT UNSIGNED  NULL COMMENT 'PDF enviado pela tela',
+    without_file                TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '1 = registro sem B.O. em arquivo: migra sem PDF',
     file_name                   VARCHAR(255)  NULL,
     report_number               VARCHAR(50)   NULL COMMENT 'resolvidos na validação',
     report_date                 DATE          NULL,

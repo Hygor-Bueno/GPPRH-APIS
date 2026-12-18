@@ -15,6 +15,7 @@ class FakeMigrations {
     async loadLegacy() { return 0; }
     async rowsToValidate(ids) { return this.rows.filter((r) => ['pending', 'review', 'validated'].includes(r.status) && (!ids.length || ids.includes(r.id))).map((r) => ({ ...r })); }
     async saveResolution(id, resolved, status, issues) { Object.assign(this.row(id), resolved, { status, issue_detail: issues.join(',') || null }); }
+    async patch(id, changes) { Object.assign(this.row(id), changes); return true; }
     async setRepresentative(id, e, source, legacyCode = null) { Object.assign(this.row(id), { representative_branch_code: e.branch_code ?? null, representative_mat: e.registration ?? null, representative_name: e.name ?? null, representative_source: source, representative_legacy_code: legacyCode }); return true; }
     async findByCode(code) { const r = this.rows.find((x) => x.legacy_code === code); return r ? { id: r.id, status: r.status } : null; }
     async setFile(id, fileId, name) { Object.assign(this.row(id), { file_id_fk: fileId, file_name: name, status: 'pending' }); return true; }
@@ -239,4 +240,14 @@ describe('migração dos B.O.s do legado', () => {
         expect(items.find((p) => p.code === 7).protheus).toBeNull();
         expect(items.some((p) => 'cpf' in p)).toBe(false);
     });
+
+    it('"Sem PDF" na revisão libera a linha e o B.O. migra sem arquivo', async () => {
+        const base = { raw_number: '1', raw_date: '2024-01-05', raw_victim: 'PEG PESE INTERLAGOS', raw_nature: 'Furto de Mercadorias', raw_representative: 'CPF 529.982.247-25', file_id_fk: null };
+        const { useCases, migrations } = setup([{ ...base, legacy_code: 1 }]);
+        await useCases.validate({});
+        expect(migrations.row(1)).toMatchObject({ status: 'review', issue_detail: 'PDF_MISSING' });
+        await useCases.patch(1, { without_file: true });
+        expect(migrations.row(1)).toMatchObject({ without_file: 1, status: 'validated' });
+    });
 });
+

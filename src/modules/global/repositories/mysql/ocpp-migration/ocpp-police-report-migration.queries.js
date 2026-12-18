@@ -10,7 +10,7 @@ const ROW_COLUMNS = `
     m.id, m.legacy_code, m.raw_number, m.raw_date, m.raw_victim, m.raw_location, m.raw_representative, m.raw_nature,
     m.override_number, DATE_FORMAT(m.override_date, '%Y-%m-%d') AS override_date, m.override_branch_code, m.override_nature_id,
     m.representative_branch_code, m.representative_mat, m.representative_name, m.representative_source, m.representative_legacy_code,
-    m.file_id_fk, m.file_name,
+    m.file_id_fk, m.file_name, m.without_file,
     m.report_number, DATE_FORMAT(m.report_date, '%Y-%m-%d') AS report_date, m.branch_code, m.nature_id_fk, n.title AS nature_title, m.nature_candidates, m.branch_candidates,
     m.status, m.issue_code, m.issue_detail, m.police_report_id_fk`;
 

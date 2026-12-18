@@ -15,7 +15,7 @@ Construído em 09/12/2026. Tabelas `ocpp_*` no MySQL `global`; rotas em
 | `ocpp_occurrences` | A ocorrência. `status` 0 = em andamento, 1 = finalizada. `resulted_in_criminal_proceedings` = gerou processo (muda enquanto a ocorrência estiver em andamento). |
 | `ocpp_occurrence_updates` | Histórico. `update_type` 0 = atualização, 1 = ação (escolhido por quem lança; linha do sistema é 0). Sem exclusão. |
 | `ocpp_occurrence_update_media` | Mídias de cada ação (até 10: PDF, imagem ou MP4), em `sort_order`. Tirar uma mídia apaga só o vínculo. |
-| `ocpp_police_reports` | B.O. `occurrence_id_fk` NULL = avulso. `nature_id_fk` (mesma lista das ocorrências) obrigatória no lançamento; B.O. antigo pode estar sem. PDF obrigatório. Representante = filial + matrícula (obrigatório no lançamento). B.O. migrado pode ter o representante só no GIPP antigo (`representative_legacy_code`/`_name`) ou nenhum — informa-se depois na edição. |
+| `ocpp_police_reports` | B.O. `occurrence_id_fk` NULL = avulso. `nature_id_fk` (mesma lista das ocorrências) obrigatória no lançamento; B.O. antigo pode estar sem. PDF obrigatório (B.O. migrado de registro sem documento pode estar sem; anexa-se na edição). Representante = filial + matrícula (obrigatório no lançamento). B.O. migrado pode ter o representante só no GIPP antigo (`representative_legacy_code`/`_name`) ou nenhum — informa-se depois na edição. |
 
 Filial e colaborador **não** são copiados: guarda-se só a referência ao
 Protheus (VARCHAR com zeros à esquerda, `'0202'`, `'002351'`). Nome e demais

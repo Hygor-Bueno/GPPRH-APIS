@@ -52,6 +52,8 @@ const reportPatchSchema = {
     date:        { type: 'string', required: false, pattern: /^\d{4}-\d{2}-\d{2}$/ },
     branch_code: { type: 'string', required: false, maxLength: 10 },
     nature_id:   { type: 'number', required: false, min: 1 },
+    /** Registro sem B.O. em arquivo: migra sem PDF. */
+    without_file: { type: 'boolean', required: false },
 };
 
 /** Um dos três: Protheus (`branch_code` + `registration`), GIPP antigo (`legacy_code`) ou `not_found` — conferido no caso de uso. */

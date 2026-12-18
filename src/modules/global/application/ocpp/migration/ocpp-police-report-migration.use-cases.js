@@ -11,7 +11,8 @@
  * encontrado") → migrar em lotes.
  *
  * Decisões: sem representante, sem loja ou sem PDF a linha fica em revisão —
- * nada migra incompleto. "Não encontrado" é uma decisão da revisão: migra sem
+ * nada migra incompleto. "Sem PDF" (`without_file`) é decisão da revisão:
+ * o registro não tem o B.O. em arquivo e migra sem ele. "Não encontrado" é uma decisão da revisão: migra sem
  * representante, que se informa depois na edição do B.O. Achado só no GIPP
  * antigo, migra com o nome e o código do cadastro antigo. O lançamento normal
  * de B.O. não muda (representante do Protheus, obrigatório). O B.O. migrado é
@@ -441,6 +442,8 @@ class OcppPoliceReportMigrationUseCases {
         if (input.date !== undefined) changes.override_date = input.date || null;
         if (input.branch_code !== undefined) changes.override_branch_code = input.branch_code || null;
         if (input.nature_id !== undefined) changes.override_nature_id = input.nature_id ? Number(input.nature_id) : null;
+        // Registro sem B.O. em arquivo: migra sem PDF (anexa-se depois na edição do B.O.).
+        if (input.without_file !== undefined) changes.without_file = input.without_file === true ? 1 : 0;
         if (!(await this.migrations.patch(Number(id), changes))) {
             throw new AppError('Esta linha não pode ser corrigida (migrada, em migração ou ignorada).', 409, { code: 'OCPP_MIGRATION_ROW_LOCKED' });
         }

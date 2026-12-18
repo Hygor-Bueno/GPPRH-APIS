@@ -117,7 +117,7 @@ Quem já tinha rodado o deploy antes da lista roda `ocpp-police-report-migration
 | `vitima`, depois `local` | `branch_code` | Equivalência da vítima (texto inteiro) → na vítima: CNPJ de UMA filial (`M0_CGC`), nome de UMA filial contido no texto, **palavra-chave de loja** (ex.: "av interlagos" → 0101). Se a vítima não der UMA loja, o mesmo no `local` (endereço). Senão `BRANCH_UNMAPPED`/`_AMBIGUOUS` |
 | `natureza` | `nature_id_fk` | Equivalência → título igual → **palavras-chave** (cadastradas na tela). Uma palavra-chave pode juntar termos com `+` e só vale se TODOS aparecem (`furto + tenta + estabelecimento`); termo casa no começo de palavra (`tenta` pega "tentado" e "tentativa"). A mais específica tira a que ela cobre (`furto` sai quando `furto + tenta` também bateu). Sobrando naturezas diferentes (B.O. com vários crimes) → `NATURE_AMBIGUOUS`, com as naturezas achadas em `nature_candidates` — a tela só oferece essas. O cabeçalho de categoria ("Espécie: Título II - Patrimônio (arts. 155 a 183)") e faixas de artigos são ignorados na busca — senão `155` casaria em todo roubo. O "Testar" com a natureza escolhida mostra quantas linhas ficariam com mais de uma natureza |
 | `representante` | filial + matrícula (ou GIPP antigo) | CPF válido no texto → Protheus (um só); senão **lista de gestores** (nome da lista no texto do representante, depois no da vítima; dois nomes no mesmo texto não valem); senão nome completo igual a UM colaborador (o nome sai de "Nome:" quando o texto tem o rótulo); senão o mesmo — CPF, depois nome único — no **cadastro do GIPP antigo** (`GIPP.rh_dados` + `rh_documentos`). Senão `REPRESENTATIVE_UNRESOLVED` (escolher no Protheus, no GIPP antigo ou marcar "não encontrado") |
-| PDF | `file_id_fk` | Sem PDF → `PDF_MISSING` |
+| PDF | `file_id_fk` | Sem PDF → `PDF_MISSING`. Registro que não tem o B.O. em arquivo: marcar **"Sem PDF"** na revisão (`PATCH /:id { without_file: true }`) — migra sem arquivo, anexa-se depois na edição do B.O. |
 
 Decisões: sem representante, loja ou PDF a linha **fica em revisão** (nada
 migra incompleto). O B.O. migrado é **avulso** (sem ocorrência).
@@ -163,6 +163,9 @@ ativos), pela rota `GET /police-reports/employees?search=&branch_code=&situation
   nele; escolher um colaborador grava o do Protheus e apaga o do GIPP antigo.
 - Listas mostram o nome do GIPP antigo em `representative_name`; o filtro por
   nome também procura em `representative_legacy_name`.
+- **Sem PDF**: `ocpp-police-report-migration-without-file.sql` (`file_id_fk`
+  NULL em `ocpp_police_reports` + `without_file` na staging). O lançamento
+  continua exigindo PDF; na edição, B.O. sem PDF recebe o arquivo normalmente.
 - DDL: `ocpp-police-report-migration-legacy-representative.sql` — representante
   NULL em `ocpp_police_reports` + 2 colunas, origem ampliada na staging, e GRANT
   de leitura em `GIPP.rh_dados`/`rh_documentos`. **Rodar antes de subir a API**

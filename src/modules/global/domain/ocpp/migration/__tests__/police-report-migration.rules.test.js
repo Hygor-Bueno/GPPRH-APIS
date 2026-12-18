@@ -160,4 +160,13 @@ describe('migração de B.O.s — regras', () => {
         expect(R.codeFromFileName('012 - Boletim de Ocorrencia.PDF')).toBe(12);
         expect(R.codeFromFileName('boletim 12.pdf')).toBeNull();
     });
+
+    it('"Sem PDF" marcado na revisão tira a pendência de PDF', () => {
+        const row = { raw_number: '1', raw_date: '2024-01-05', raw_victim: 'x', raw_nature: 'x', representative_mat: '000001', file_id_fk: null };
+        expect(R.hasRepresentative(row)).toBe(true);
+        const issuesOf = (r) => R.resolveReport(r, ctx()).issues;
+        expect(issuesOf(row)).toContain('PDF_MISSING');
+        expect(issuesOf({ ...row, without_file: true })).not.toContain('PDF_MISSING');
+    });
 });
+

@@ -11,7 +11,7 @@ const { query, execute, transaction, count } = require('../ocpp-mysql.helper');
 const Q = require('../../../repositories/mysql/ocpp-migration/ocpp-police-report-migration.queries');
 const MAPS = require('../../../repositories/mysql/ocpp-migration/ocpp-occurrence-migration.queries');
 
-const PATCHABLE = ['override_number', 'override_date', 'override_branch_code', 'override_nature_id'];
+const PATCHABLE = ['override_number', 'override_date', 'override_branch_code', 'override_nature_id', 'without_file'];
 
 const toId = (v) => (v === null || v === undefined ? null : Number(v));
 
@@ -26,6 +26,7 @@ function shapeRow(row) {
         nature_id_fk: toId(row.nature_id_fk),
         police_report_id_fk: toId(row.police_report_id_fk),
         representative_legacy_code: toId(row.representative_legacy_code),
+        without_file: Boolean(Number(row.without_file ?? 0)),
     };
 }
 
@@ -109,7 +110,7 @@ class MysqlPoliceReportMigrationRepository {
                 null, row.nature_id_fk, row.report_number, row.report_date, row.branch_code,
                 row.representative_branch_code ?? null, row.representative_mat ?? null,
                 legacyOnly ? row.representative_legacy_code : null, legacyOnly ? row.representative_name?.slice(0, 100) ?? null : null,
-                row.file_id_fk, userId,
+                row.file_id_fk ?? null, userId,
             ], conn);
             const reportId = Number(created.insertId);
             const done = await execute(Q.SQL_MARK_MIGRATED, [reportId, userId, row.id], conn);

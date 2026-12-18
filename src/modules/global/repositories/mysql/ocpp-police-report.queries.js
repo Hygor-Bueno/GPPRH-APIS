@@ -2,7 +2,8 @@
  * @fileoverview SQL de `ocpp_police_reports` (OCPP). Sem execução, sem I/O.
  *
  * O B.O. aponta para a ocorrência (`occurrence_id_fk`, NULL = avulso). Uma
- * ocorrência pode ter vários B.O.s. O PDF é obrigatório (`file_id_fk`). A
+ * ocorrência pode ter vários B.O.s. O PDF é obrigatório (`file_id_fk`) no
+ * lançamento; só o B.O. migrado de registro sem documento fica sem ele. A
  * natureza (`nature_id_fk`, mesma lista das ocorrências) é obrigatória no
  * lançamento; B.O. antigo pode estar sem.
  *
