@@ -9,7 +9,7 @@
 const ROW_COLUMNS = `
     m.id, m.legacy_code, m.raw_number, m.raw_date, m.raw_victim, m.raw_location, m.raw_representative, m.raw_nature,
     m.override_number, DATE_FORMAT(m.override_date, '%Y-%m-%d') AS override_date, m.override_branch_code, m.override_nature_id,
-    m.representative_branch_code, m.representative_mat, m.representative_name, m.representative_source,
+    m.representative_branch_code, m.representative_mat, m.representative_name, m.representative_source, m.representative_legacy_code,
     m.file_id_fk, m.file_name,
     m.report_number, DATE_FORMAT(m.report_date, '%Y-%m-%d') AS report_date, m.branch_code, m.nature_id_fk, n.title AS nature_title, m.nature_candidates, m.branch_candidates,
     m.status, m.issue_code, m.issue_detail, m.police_report_id_fk`;
@@ -101,13 +101,19 @@ const SQL_LIST_REPRESENTATIVE_IDS = `
 /** Desfaz o representante dessas linhas (nome tirado da lista). */
 const SQL_CLEAR_REPRESENTATIVE = `
     UPDATE ocpp_police_report_migration
-       SET representative_branch_code = NULL, representative_mat = NULL, representative_name = NULL, representative_source = NULL
+       SET representative_branch_code = NULL, representative_mat = NULL, representative_name = NULL, representative_source = NULL,
+           representative_legacy_code = NULL
      WHERE id IN (?) AND status IN ('pending', 'review', 'validated')`;
 
-/** Representante achado (CPF/lista/nome) ou escolhido. Nunca em linha migrada. */
+/**
+ * Representante achado (CPF/lista/nome/GIPP antigo), escolhido ou "não
+ * encontrado". Só no GIPP antigo: filial/matrícula NULL e o `codigo` do
+ * cadastro antigo em `representative_legacy_code`. Nunca em linha migrada.
+ */
 const SQL_SET_REPRESENTATIVE = `
     UPDATE ocpp_police_report_migration
-       SET representative_branch_code = ?, representative_mat = ?, representative_name = ?, representative_source = ?
+       SET representative_branch_code = ?, representative_mat = ?, representative_name = ?, representative_source = ?,
+           representative_legacy_code = ?
      WHERE id = ? AND status NOT IN ('migrated', 'processing')`;
 
 /** PDF enviado. Troca o anterior enquanto não migrou. */
@@ -157,7 +163,19 @@ const SQL_UNMAPPED = {
          GROUP BY raw_nature`,
 };
 
+/**
+ * O B.O. migrado. Igual ao lançamento normal, mais o representante do GIPP
+ * antigo (só quando ele não está no Protheus) — colunas que só a migração grava.
+ */
+const SQL_INSERT_MIGRATED_REPORT = `
+    INSERT INTO ocpp_police_reports
+        (occurrence_id_fk, nature_id_fk, report_number, report_date, branch_code,
+         representative_branch_code, representative_mat, representative_legacy_code, representative_legacy_name,
+         file_id_fk, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
 module.exports = {
+    SQL_INSERT_MIGRATED_REPORT,
     SQL_LOAD_LEGACY,
     SQL_SUMMARY,
     sqlListRows,

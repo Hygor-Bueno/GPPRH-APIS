@@ -15,7 +15,7 @@ class FakeMigrations {
     async loadLegacy() { return 0; }
     async rowsToValidate(ids) { return this.rows.filter((r) => ['pending', 'review', 'validated'].includes(r.status) && (!ids.length || ids.includes(r.id))).map((r) => ({ ...r })); }
     async saveResolution(id, resolved, status, issues) { Object.assign(this.row(id), resolved, { status, issue_detail: issues.join(',') || null }); }
-    async setRepresentative(id, e, source) { Object.assign(this.row(id), { representative_branch_code: e.branch_code, representative_mat: e.registration, representative_source: source }); return true; }
+    async setRepresentative(id, e, source, legacyCode = null) { Object.assign(this.row(id), { representative_branch_code: e.branch_code ?? null, representative_mat: e.registration ?? null, representative_name: e.name ?? null, representative_source: source, representative_legacy_code: legacyCode }); return true; }
     async findByCode(code) { const r = this.rows.find((x) => x.legacy_code === code); return r ? { id: r.id, status: r.status } : null; }
     async setFile(id, fileId, name) { Object.assign(this.row(id), { file_id_fk: fileId, file_name: name, status: 'pending' }); return true; }
     async listMaps() { return this.maps; }
@@ -40,6 +40,14 @@ const PEOPLE = [
     { branch_code: '0102', registration: '000789', name: 'MARIA', full_name: 'MARIA SOUZA' },
 ];
 
+/** Cadastro do GIPP antigo: Pedro só lá; Ana Paula é a Maria Souza 000456 do Protheus (mesmo CPF); dois José Lima (homônimos). */
+const LEGACY = [
+    { code: 7, registration: '351', name: 'PEDRO ALVES', admitted: '01/02/2010', type: 'CLT', cpf: '111.444.777-35' },
+    { code: 8, registration: '456', name: 'ANA PAULA SOUZA', admitted: null, type: null, cpf: '529.982.247-25' },
+    { code: 9, registration: '10', name: 'JOSE LIMA', admitted: null, type: null, cpf: null },
+    { code: 10, registration: '11', name: 'JOSE LIMA', admitted: null, type: null, cpf: null },
+];
+
 function setup(rows) {
     const migrations = new FakeMigrations(rows);
     const lookup = {
@@ -53,7 +61,12 @@ function setup(rows) {
     const employees = { findByCpfs: async (cpfs) => new Map(cpfs.includes('52998224725') ? [['52998224725', PEOPLE[1]]] : []) };
     const attachments = { save: async (file) => { if (!file.pdf) throw new Error('O arquivo precisa ser um PDF.'); return { fileId: 900 + file.code, fileName: file.originalname }; } };
     const natures = { list: async () => [{ id: 1, title: 'Furto de Mercadorias' }, { id: 2, title: 'Colisão' }] };
-    const useCases = new OcppPoliceReportMigrationUseCases({ migrations, natures, lookup, employees, attachments, now: () => new Date(2026, 11, 10) });
+    const legacy = {
+        all: async () => LEGACY,
+        findByCode: async (code) => LEGACY.find((p) => p.code === code) ?? null,
+        search: async () => ({ items: LEGACY, total: LEGACY.length }),
+    };
+    const useCases = new OcppPoliceReportMigrationUseCases({ migrations, natures, lookup, employees, legacy, attachments, now: () => new Date(2026, 11, 10) });
     return { useCases, migrations };
 }
 
@@ -191,5 +204,39 @@ describe('migração dos B.O.s do legado', () => {
         expect(result.migrated).toHaveLength(1);
         expect(migrations.created[0]).toMatchObject({ legacy_code: 1, branch_code: '0101', representative_mat: '000123', file_id_fk: 901 });
         expect(migrations.row(2)).toMatchObject({ status: 'review', issue_detail: 'BRANCH_UNMAPPED' });
+    });
+
+    it('fora do Protheus, acha no GIPP antigo (CPF, depois nome único) e migra com o nome de lá; homônimo fica para escolher', async () => {
+        const base = { raw_number: '1', raw_date: '2024-01-05', raw_victim: 'PEG PESE INTERLAGOS', raw_nature: 'Furto de Mercadorias', file_id_fk: 1 };
+        const { useCases, migrations } = setup([
+            { ...base, legacy_code: 1, raw_representative: 'Nome: Fulano CPF 111.444.777-35' },
+            { ...base, legacy_code: 2, raw_representative: 'Nome: Pedro Alves' },
+            { ...base, legacy_code: 3, raw_representative: 'Nome: Jose Lima' },
+        ]);
+        await useCases.validate({});
+        expect(migrations.row(1).issue_detail).toBeNull();
+        expect(migrations.row(1)).toMatchObject({ representative_mat: null, representative_name: 'PEDRO ALVES', representative_source: 'legacy', representative_legacy_code: 7, status: 'validated' });
+        expect(migrations.row(2)).toMatchObject({ representative_source: 'legacy', representative_legacy_code: 7, status: 'validated' });
+        expect(migrations.row(3)).toMatchObject({ representative_mat: null, status: 'review', issue_detail: 'REPRESENTATIVE_UNRESOLVED' });
+        expect(migrations.row(3).representative_source ?? null).toBeNull();
+    });
+
+    it('escolha na revisão: GIPP antigo (vira o do Protheus se a pessoa está lá) ou "não encontrado" — os dois liberam a linha', async () => {
+        const base = { raw_number: '1', raw_date: '2024-01-05', raw_victim: 'PEG PESE INTERLAGOS', raw_nature: 'Furto de Mercadorias', file_id_fk: 1, raw_representative: '?' };
+        const { useCases, migrations } = setup([{ ...base, legacy_code: 1 }, { ...base, legacy_code: 2 }, { ...base, legacy_code: 3 }]);
+        await useCases.setRepresentative(1, { legacy_code: 8 });
+        expect(migrations.row(1)).toMatchObject({ representative_branch_code: '0102', representative_mat: '000456', representative_source: 'legacy', representative_legacy_code: 8, status: 'validated' });
+        await useCases.setRepresentative(2, { not_found: true });
+        expect(migrations.row(2)).toMatchObject({ representative_mat: null, representative_source: 'not_found', status: 'validated' });
+        await expect(useCases.setRepresentative(3, {})).rejects.toMatchObject({ statusCode: 400 });
+        await expect(useCases.setRepresentative(3, { legacy_code: 99 })).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it('busca no GIPP antigo não devolve CPF e diz quem também está no Protheus', async () => {
+        const { useCases } = setup([]);
+        const { items } = await useCases.searchLegacyEmployees({ search: 'a' });
+        expect(items.find((p) => p.code === 8)).toEqual({ code: 8, registration: '456', name: 'ANA PAULA SOUZA', admitted: null, type: null, has_cpf: true, protheus: { branch_code: '0102', registration: '000456', name: 'MARIA' } });
+        expect(items.find((p) => p.code === 7).protheus).toBeNull();
+        expect(items.some((p) => 'cpf' in p)).toBe(false);
     });
 });

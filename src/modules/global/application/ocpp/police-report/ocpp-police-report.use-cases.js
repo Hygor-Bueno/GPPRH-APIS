@@ -65,12 +65,12 @@ class OcppPoliceReportUseCases {
             representative_keys: null,
         };
 
-        // O nome mora no Protheus: acha os pares filial+matrícula e filtra por eles.
+        // O nome mora no Protheus (pares filial+matrícula) — ou no próprio B.O.,
+        // quando o representante veio do GIPP antigo na migração.
         const name = optionalText(query.representative_name);
         if (name) {
-            const keys = await this.lookup.employeeKeysByName(name, NAME_SEARCH_LIMIT);
-            if (!keys.length) return { items: [], total: 0, page: page.page, limit: page.limit };
-            filters.representative_keys = keys;
+            filters.representative_keys = await this.lookup.employeeKeysByName(name, NAME_SEARCH_LIMIT);
+            filters.representative_name = name;
         }
 
         const { rows, total } = await this.reports.list(filters, page);
@@ -179,6 +179,9 @@ class OcppPoliceReportUseCases {
                 await this.lookup.assertEmployee(repBranch, repMat);
                 out.representative_branch_code = repBranch;
                 out.representative_mat = repMat;
+                // Do GIPP antigo (só B.O. migrado): passa a ser o do Protheus.
+                out.representative_legacy_code = null;
+                out.representative_legacy_name = null;
             }
         }
         return out;
@@ -207,7 +210,12 @@ class OcppPoliceReportUseCases {
         return { ...report, warnings: repeated > 0 ? [OcppWarning.ReportNumberExists] : [] };
     }
 
-    /** Nome da filial e do representante, lidos do Protheus. @private */
+    /**
+     * Nome da filial e do representante, lidos do Protheus. B.O. migrado pode
+     * ter o representante só no GIPP antigo (`representative_legacy_name`) ou
+     * nenhum (não encontrado na migração) — informa-se depois na edição.
+     * @private
+     */
     async _withNames(reports) {
         if (!reports.length) return [];
         const [branches, employees] = await Promise.all([
@@ -220,7 +228,8 @@ class OcppPoliceReportUseCases {
         return reports.map(r => ({
             ...r,
             branch_name: branches.get(r.branch_code) ?? null,
-            representative_name: employees.get(employeeKey(r.representative_branch_code, r.representative_mat))?.name ?? null,
+            representative_name: employees.get(employeeKey(r.representative_branch_code, r.representative_mat))?.name
+                ?? r.representative_legacy_name ?? null,
         }));
     }
 }

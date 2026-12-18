@@ -5,11 +5,17 @@
  * Fluxo: carregar do legado → enviar PDFs (código no nome do arquivo) →
  * validar (número, data, loja pela vítima e depois pelo local — CNPJ, nome ou
  * palavra-chave de loja —, natureza por texto/palavra-chave,
- * representante por CPF, lista de gestores ou nome) → revisar (equivalências, palavras-chave,
- * correção da linha, representante pelo `Employees`) → migrar em lotes.
+ * representante por CPF, lista de gestores ou nome no Protheus, depois CPF ou
+ * nome no cadastro do GIPP antigo) → revisar (equivalências, palavras-chave,
+ * correção da linha, representante do Protheus ou do GIPP antigo, ou "não
+ * encontrado") → migrar em lotes.
  *
  * Decisões: sem representante, sem loja ou sem PDF a linha fica em revisão —
- * nada migra incompleto. O B.O. migrado é avulso (sem ocorrência).
+ * nada migra incompleto. "Não encontrado" é uma decisão da revisão: migra sem
+ * representante, que se informa depois na edição do B.O. Achado só no GIPP
+ * antigo, migra com o nome e o código do cadastro antigo. O lançamento normal
+ * de B.O. não muda (representante do Protheus, obrigatório). O B.O. migrado é
+ * avulso (sem ocorrência).
  *
  * @module modules/global/application/ocpp/migration/ocpp-police-report-migration.use-cases
  */
@@ -18,6 +24,7 @@ const { AppError } = require('../../../../../errors/app.error');
 const { pagination } = require('../../../domain/ocpp/ocpp.rules');
 const { MigrationStatus, normalize } = require('../../../domain/ocpp/migration/occurrence-migration.rules');
 const R = require('../../../domain/ocpp/migration/police-report-migration.rules');
+const { legacyIndex, findLegacy, digitsOnly } = require('../../../domain/ocpp/migration/legacy-employee.rules');
 
 const MAP_KINDS = ['victim', 'nature', 'nature_keyword', 'victim_keyword'];
 const KEYWORD_KINDS = ['nature_keyword', 'victim_keyword'];
@@ -44,15 +51,27 @@ const fromEmployeeKey = (key) => {
     return { branch_code, registration };
 };
 
+/** Colaborador do GIPP antigo para a tela — sem CPF. */
+const toLegacyItem = (person, protheus) => ({
+    code: person.code,
+    registration: person.registration,
+    name: person.name,
+    admitted: person.admitted,
+    type: person.type,
+    has_cpf: Boolean(digitsOnly(person.cpf)),
+    protheus: protheus ? { branch_code: protheus.branch_code, registration: protheus.registration, name: protheus.name } : null,
+});
+
 class OcppPoliceReportMigrationUseCases {
     /**
-     * @param {{ migrations, natures, lookup, employees, attachments, now?: () => Date }} deps
+     * @param {{ migrations, natures, lookup, employees, legacy, attachments, now?: () => Date }} deps
      *   `lookup`: OcppLookupUseCases (filiais com CNPJ, colaborador por filial+matrícula, busca por nome);
      *   `employees.findByCpfs(cpfs)` → `Map<cpf, {branch_code, registration, name}>`;
-     *   `employees.search(filters)` → ativos e demitidos, paginado (escolha do representante).
+     *   `employees.search(filters)` → ativos e demitidos, paginado (escolha do representante);
+     *   `legacy`: cadastro do GIPP antigo — `all()`, `findByCode(code)`, `search(filters)`.
      */
-    constructor({ migrations, natures, lookup, employees, attachments, now = () => new Date() }) {
-        Object.assign(this, { migrations, natures, lookup, employees, attachments, now });
+    constructor({ migrations, natures, lookup, employees, legacy, attachments, now = () => new Date() }) {
+        Object.assign(this, { migrations, natures, lookup, employees, legacy, attachments, now });
         this.nameCache = new Map();
     }
 
@@ -142,7 +161,7 @@ class OcppPoliceReportMigrationUseCases {
     async validate({ ids } = {}) {
         let rows = await this.migrations.rowsToValidate(cleanIds(ids));
         if (rows.length === 0) return { validated: 0, review: 0 };
-        await this._findRepresentatives(rows.filter((r) => !r.representative_mat));
+        await this._findRepresentatives(rows.filter((r) => !r.representative_mat && !r.representative_source));
         rows = await this.migrations.rowsToValidate(rows.map((r) => r.id));
         const ctx = await this._context();
         let validated = 0;
@@ -175,21 +194,54 @@ class OcppPoliceReportMigrationUseCases {
     /**
      * Na ordem, o primeiro que der UM colaborador: CPF válido no texto →
      * lista de gestores (nome no texto do representante, depois da vítima) →
-     * nome completo igual a UM colaborador do Protheus.
+     * nome completo igual a UM colaborador do Protheus → o mesmo (CPF, nome)
+     * no cadastro do GIPP antigo.
      */
     async _findRepresentatives(rows) {
         if (rows.length === 0) return;
         const cpfsByRow = new Map(rows.map((r) => [r.id, R.extractCpfs(r.raw_representative)]));
         const byCpf = await this.employees.findByCpfs([...new Set([...cpfsByRow.values()].flat())]).catch(() => new Map());
         const managers = await this._managers();
+        const legacy = this._lazyLegacyIndex();
         for (const row of rows) {
             const viaCpf = [...new Map(cpfsByRow.get(row.id).map((c) => byCpf.get(c)).filter(Boolean).map((e) => [employeeKey(e), e])).values()];
             if (viaCpf.length === 1) { await this.migrations.setRepresentative(row.id, viaCpf[0], 'cpf'); continue; }
             const viaList = managers.employees.get(R.matchManager([row.raw_representative, row.raw_victim], managers.list));
             if (viaList) { await this.migrations.setRepresentative(row.id, viaList, 'list'); continue; }
             const viaName = await this._byName(R.nameFromText(row.raw_representative));
-            if (viaName) await this.migrations.setRepresentative(row.id, viaName, 'name');
+            if (viaName) { await this.migrations.setRepresentative(row.id, viaName, 'name'); continue; }
+            const person = findLegacy({ cpfs: cpfsByRow.get(row.id), name: R.nameFromText(row.raw_representative) }, await legacy());
+            if (person) await this._setLegacy(row.id, person);
         }
+    }
+
+    /** Índice do GIPP antigo, lido uma vez por validação e só se alguma linha chegar lá. Fora do ar = vazio. */
+    _lazyLegacyIndex() {
+        let index = null;
+        return async () => {
+            index ??= legacyIndex(await this.legacy.all().catch(() => []));
+            return index;
+        };
+    }
+
+    /**
+     * Representante achado/escolhido no GIPP antigo. Se a mesma pessoa está no
+     * Protheus (CPF do cadastro antigo, depois nome completo), fica o do
+     * Protheus; senão, só o nome e o código do antigo. Origem: `legacy`.
+     */
+    async _setLegacy(id, person) {
+        const protheus = await this._protheusOf(person);
+        const employee = protheus ?? { branch_code: null, registration: null, name: person.name };
+        return this.migrations.setRepresentative(id, employee, 'legacy', person.code);
+    }
+
+    async _protheusOf(person) {
+        const cpf = digitsOnly(person.cpf);
+        if (R.isValidCpf(cpf)) {
+            const found = (await this.employees.findByCpfs([cpf]).catch(() => new Map())).get(cpf);
+            if (found) return found;
+        }
+        return this._byName(R.nameFromText(person.name));
     }
 
     /** Lista de gestores com o colaborador de cada um (quem saiu do Protheus fica de fora). */
@@ -235,6 +287,24 @@ class OcppPoliceReportMigrationUseCases {
         };
         const { items, total } = await this.employees.search(filters);
         return { items, total, page: filters.page, limit: filters.limit };
+    }
+
+    /**
+     * Cadastro do GIPP antigo (quem não está no Protheus). Sem CPF na resposta;
+     * `protheus` = a mesma pessoa achada no Protheus pelo CPF (escolher ela
+     * grava o colaborador do Protheus).
+     * @param {{ search?: string, page?: number, limit?: number }} query
+     */
+    async searchLegacyEmployees({ search, page, limit } = {}) {
+        const filters = {
+            search: String(search ?? '').trim().slice(0, 100) || null,
+            page: Math.max(1, Number(page) || 1),
+            limit: Math.min(EMPLOYEE_PAGE_MAX, Math.max(1, Number(limit) || EMPLOYEE_PAGE_MAX)),
+        };
+        const { items, total } = await this.legacy.search(filters);
+        const cpfs = [...new Set(items.map((p) => digitsOnly(p.cpf)).filter(R.isValidCpf))];
+        const inProtheus = cpfs.length ? await this.employees.findByCpfs(cpfs).catch(() => new Map()) : new Map();
+        return { items: items.map((p) => toLegacyItem(p, inProtheus.get(digitsOnly(p.cpf)))), total, page: filters.page, limit: filters.limit };
     }
 
     // ─── Lista de gestores ───────────────────────────────────────────────────
@@ -298,15 +368,32 @@ class OcppPoliceReportMigrationUseCases {
         return ids.length ? this.validate({ ids }) : { validated: 0, review: 0 };
     }
 
-    /** Representante escolhido na tela (componente `Employees`). */
-    async setRepresentative(id, { branch_code, registration }) {
+    /**
+     * Representante escolhido na revisão: colaborador do Protheus
+     * (`branch_code` + `registration`), do GIPP antigo (`legacy_code`) ou
+     * `not_found: true` — migra sem representante, informado depois no B.O.
+     */
+    async setRepresentative(id, { branch_code, registration, legacy_code, not_found } = {}) {
         await this.get(id);
-        const employee = await this.lookup.assertEmployee(String(branch_code), String(registration));
-        if (!(await this.migrations.setRepresentative(Number(id), employee, 'manual'))) {
+        if (!(await this._saveChoice(Number(id), { branch_code, registration, legacy_code, not_found }))) {
             throw new AppError('Linha migrada ou em migração não pode ser alterada.', 409, { code: 'OCPP_MIGRATION_ROW_LOCKED' });
         }
         await this.validate({ ids: [Number(id)] });
         return this.get(id);
+    }
+
+    async _saveChoice(id, { branch_code, registration, legacy_code, not_found }) {
+        if (not_found === true) return this.migrations.setRepresentative(id, { name: null }, 'not_found');
+        if (legacy_code) {
+            const person = await this.legacy.findByCode(Number(legacy_code));
+            if (!person) throw new AppError('Colaborador não encontrado no GIPP antigo.', 404, { code: 'OCPP_MIGRATION_LEGACY_EMPLOYEE' });
+            return this._setLegacy(id, person);
+        }
+        if (!branch_code || !registration) {
+            throw new AppError('Informe filial e matrícula, o colaborador do GIPP antigo ou "não encontrado".', 400, { code: 'OCPP_MIGRATION_REPRESENTATIVE' });
+        }
+        const employee = await this.lookup.assertEmployee(String(branch_code), String(registration));
+        return this.migrations.setRepresentative(id, employee, 'manual');
     }
 
     /** Migra validadas por código do legado (padrão 5, teto 100); uma transação por linha. */

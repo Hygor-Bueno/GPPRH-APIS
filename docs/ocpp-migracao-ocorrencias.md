@@ -116,7 +116,7 @@ Quem já tinha rodado o deploy antes da lista roda `ocpp-police-report-migration
 | `iniciado_em` | `report_date` | Inválida/futura → `DATE_INVALID` |
 | `vitima`, depois `local` | `branch_code` | Equivalência da vítima (texto inteiro) → na vítima: CNPJ de UMA filial (`M0_CGC`), nome de UMA filial contido no texto, **palavra-chave de loja** (ex.: "av interlagos" → 0101). Se a vítima não der UMA loja, o mesmo no `local` (endereço). Senão `BRANCH_UNMAPPED`/`_AMBIGUOUS` |
 | `natureza` | `nature_id_fk` | Equivalência → título igual → **palavras-chave** (cadastradas na tela). Uma palavra-chave pode juntar termos com `+` e só vale se TODOS aparecem (`furto + tenta + estabelecimento`); termo casa no começo de palavra (`tenta` pega "tentado" e "tentativa"). A mais específica tira a que ela cobre (`furto` sai quando `furto + tenta` também bateu). Sobrando naturezas diferentes (B.O. com vários crimes) → `NATURE_AMBIGUOUS`, com as naturezas achadas em `nature_candidates` — a tela só oferece essas. O cabeçalho de categoria ("Espécie: Título II - Patrimônio (arts. 155 a 183)") e faixas de artigos são ignorados na busca — senão `155` casaria em todo roubo. O "Testar" com a natureza escolhida mostra quantas linhas ficariam com mais de uma natureza |
-| `representante` | filial + matrícula | CPF válido no texto → Protheus (um só); senão **lista de gestores** (nome da lista no texto do representante, depois no da vítima; dois nomes no mesmo texto não valem); senão nome completo igual a UM colaborador. Senão `REPRESENTATIVE_UNRESOLVED` (escolher pelo `Employees`) |
+| `representante` | filial + matrícula (ou GIPP antigo) | CPF válido no texto → Protheus (um só); senão **lista de gestores** (nome da lista no texto do representante, depois no da vítima; dois nomes no mesmo texto não valem); senão nome completo igual a UM colaborador (o nome sai de "Nome:" quando o texto tem o rótulo); senão o mesmo — CPF, depois nome único — no **cadastro do GIPP antigo** (`GIPP.rh_dados` + `rh_documentos`). Senão `REPRESENTATIVE_UNRESOLVED` (escolher no Protheus, no GIPP antigo ou marcar "não encontrado") |
 | PDF | `file_id_fk` | Sem PDF → `PDF_MISSING` |
 
 Decisões: sem representante, loja ou PDF a linha **fica em revisão** (nada
@@ -144,6 +144,30 @@ Para escolher à mão, a validação usa `MigrationEmployees` (não o `Employees
 de `@/entities/employee`, que chama `pcr_get_employees_paginated` e só lista
 ativos), pela rota `GET /police-reports/employees?search=&branch_code=&situation=all|active|dismissed&page=&limit=`
 (até 50 por página). Já abre buscando o nome lido de "Nome:" no texto do representante.
+
+**Representante do GIPP antigo e "não encontrado" (só na migração).**
+
+| Situação | Origem (`representative_source`) | O que o B.O. migrado grava |
+|---|---|---|
+| Achado no GIPP antigo e a mesma pessoa está no Protheus (CPF do cadastro antigo, depois nome completo único) | `legacy` | filial + matrícula do Protheus — B.O. normal |
+| Achado só no GIPP antigo | `legacy` | filial/matrícula NULL, `representative_legacy_code` (= `rh_dados.codigo`) e `representative_legacy_name` |
+| Marcado "não encontrado" na revisão | `not_found` | sem representante (tudo NULL) |
+
+- Escolha à mão: aba "GIPP antigo" do seletor (`GET /police-reports/legacy-employees?search=&page=&limit=`
+  — nome ou matrícula; sem CPF na resposta; `protheus` = a mesma pessoa achada
+  no Protheus pelo CPF) e `PUT /:id/representative` com `{ legacy_code }` ou
+  `{ not_found: true }` (além do `{ branch_code, registration }` de sempre).
+- Validação automática nunca marca "não encontrado": é decisão da revisão.
+- O **lançamento** de B.O. não muda (representante do Protheus, obrigatório).
+  Na **edição**, B.O. sem representante do Protheus pode ser salvo sem mexer
+  nele; escolher um colaborador grava o do Protheus e apaga o do GIPP antigo.
+- Listas mostram o nome do GIPP antigo em `representative_name`; o filtro por
+  nome também procura em `representative_legacy_name`.
+- DDL: `ocpp-police-report-migration-legacy-representative.sql` — representante
+  NULL em `ocpp_police_reports` + 2 colunas, origem ampliada na staging, e GRANT
+  de leitura em `GIPP.rh_dados`/`rh_documentos`. **Rodar antes de subir a API**
+  (as listas de B.O. passam a ler `representative_legacy_name`). Desfazer a
+  migração não exige voltar o ALTER do B.O.
 
 Regras de furto usadas hoje (natureza ← palavra-chave):
 

@@ -7,7 +7,7 @@
  * de loja contidos no texto) e, se a vítima não resolver, do local (`gbo.local`,
  * onde às vezes está só o endereço da loja); natureza, da equivalência por texto ou das palavras-chave;
  * representante, de CPF ou nome (resolvido no caso de uso, que consulta o
- * Protheus). Tudo que não resolve vai para revisão.
+ * Protheus e o cadastro do GIPP antigo). Tudo que não resolve vai para revisão.
  *
  * @module modules/global/domain/ocpp/migration/police-report-migration.rules
  */
@@ -61,9 +61,18 @@ function extractCpfs(text) {
     return [...new Set(found.map(digitsOnly).filter(isValidCpf))];
 }
 
-/** Nome do representante: o texto sem números, documentos e rótulos ("RG", "CPF", "Sr."). */
+/** "Nome: Fulano  RG: ..." — o nome vai até a quebra de linha ou o próximo rótulo. */
+const NAME_LABEL = /nome\s*:\s*([^\n\r]+)/i;
+const NEXT_LABEL = /\s+(?:rg|cpf|dt\.?|sexo|nome social|vulgo|m[ãa]e|pai)\b/i;
+
+/**
+ * Nome do representante: o texto (ou só o que vem depois de "Nome:") sem
+ * números, documentos e rótulos ("RG", "CPF", "Sr.").
+ */
 function nameFromText(text) {
-    const name = normalize(String(text ?? '').replace(/[\d./-]+/g, ' '))
+    const labeled = NAME_LABEL.exec(String(text ?? ''));
+    const source = labeled ? labeled[1].split(NEXT_LABEL)[0] : text;
+    const name = normalize(String(source ?? '').replace(/[\d./-]+/g, ' '))
         .replace(/\b(rg|cpf|re|mat|matricula|sr|sra|dr|dra|n|no)\b\.?/g, ' ')
         .replace(/[^a-z\s]/g, ' ')
         .replace(/\s+/g, ' ')
@@ -186,7 +195,7 @@ function resolveReport(row, ctx) {
     if (branch.issue) issues.push(branch.issue);
     const nature = row.override_nature_id ? { id: Number(row.override_nature_id) } : resolveNatureText(row.raw_nature, ctx);
     if (nature.issue) issues.push(nature.issue);
-    if (!row.representative_mat) issues.push(ReportIssue.RepresentativeUnresolved);
+    if (!hasRepresentative(row)) issues.push(ReportIssue.RepresentativeUnresolved);
     if (!row.file_id_fk) issues.push(ReportIssue.PdfMissing);
 
     return {
@@ -197,6 +206,17 @@ function resolveReport(row, ctx) {
         },
         issues,
     };
+}
+
+/**
+ * Representante resolvido: colaborador do Protheus, só no GIPP antigo
+ * (`legacy` com o código do cadastro antigo) ou marcado como "não encontrado"
+ * (migra sem representante; informa-se depois no B.O.).
+ */
+function hasRepresentative(row) {
+    if (row.representative_mat) return true;
+    if (row.representative_source === 'legacy') return Boolean(row.representative_legacy_code);
+    return row.representative_source === 'not_found';
 }
 
 /**
@@ -260,6 +280,7 @@ module.exports = {
     matchNatureInText,
     matchKeywords,
     resolveReport,
+    hasRepresentative,
     victimKey,
     natureKey,
     isValidKeyword,

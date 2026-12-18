@@ -4,6 +4,8 @@
 -- Pré-requisito: ocpp-occurrence-migration-deploy.sql (cria ocpp_migration_map).
 -- O usuário do poolGlobal precisa de SELECT em GIPP.gbo:
 --   GRANT SELECT ON GIPP.gbo TO '<usuario_da_api>'@'%';
+--   (representante do GIPP antigo: também GIPP.rh_dados e GIPP.rh_documentos —
+--    ver ocpp-police-report-migration-legacy-representative.sql)
 -- Os PDFs são enviados pela tela e gravados pelo FileService (`_files`,
 -- módulo OCPP), como no cadastro. Roteiro: docs/ocpp-migracao-ocorrencias.md
 -- =============================================================================
@@ -24,7 +26,8 @@ CREATE TABLE ocpp_police_report_migration (
     representative_branch_code  VARCHAR(10)   NULL COMMENT 'achado por CPF/nome ou escolhido',
     representative_mat          VARCHAR(10)   NULL,
     representative_name         VARCHAR(150)  NULL,
-    representative_source       ENUM('cpf','list','name','manual') NULL COMMENT 'list = lista de gestores',
+    representative_source       ENUM('cpf','list','name','manual','legacy','not_found') NULL COMMENT 'list = lista de gestores; legacy = GIPP antigo; not_found = migra sem',
+    representative_legacy_code  INT           NULL COMMENT 'GIPP.rh_dados.codigo',
     file_id_fk                  INT UNSIGNED  NULL COMMENT 'PDF enviado pela tela',
     file_name                   VARCHAR(255)  NULL,
     report_number               VARCHAR(50)   NULL COMMENT 'resolvidos na validação',

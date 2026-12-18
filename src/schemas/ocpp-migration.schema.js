@@ -54,9 +54,12 @@ const reportPatchSchema = {
     nature_id:   { type: 'number', required: false, min: 1 },
 };
 
+/** Um dos três: Protheus (`branch_code` + `registration`), GIPP antigo (`legacy_code`) ou `not_found` — conferido no caso de uso. */
 const representativeSchema = {
-    branch_code:  { type: 'string', required: true, maxLength: 10 },
-    registration: { type: 'string', required: true, maxLength: 10 },
+    branch_code:  { type: 'string', required: false, maxLength: 10 },
+    registration: { type: 'string', required: false, maxLength: 10 },
+    legacy_code:  { type: 'number', required: false, min: 1 },
+    not_found:    { type: 'boolean', required: false },
 };
 
 const keywordPreviewSchema = {
@@ -75,6 +78,13 @@ const migrationEmployeesSchema = {
     limit:       { type: 'string', required: false, maxLength: 3 },
 };
 
+/** Busca no cadastro do GIPP antigo (`rh_dados`). */
+const legacyEmployeesSchema = {
+    search: { type: 'string', required: false, maxLength: 100 },
+    page:   { type: 'string', required: false, maxLength: 6 },
+    limit:  { type: 'string', required: false, maxLength: 3 },
+};
+
 /** Tirar um nome da lista de gestores (os nomes entram pelo body de `POST /managers`, conferidos no caso de uso). */
 const managerDeleteSchema = {
     name: { type: 'string', required: true, minLength: 3, maxLength: 255 },
@@ -85,5 +95,5 @@ const deleteReportMapSchema = { ...deleteMapSchema, kind: REPORT_KIND };
 
 module.exports = {
     listSchema, patchSchema, linkPatchSchema, setMapSchema, deleteMapSchema,
-    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema, managerDeleteSchema, migrationEmployeesSchema,
+    reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema, managerDeleteSchema, migrationEmployeesSchema, legacyEmployeesSchema,
 };

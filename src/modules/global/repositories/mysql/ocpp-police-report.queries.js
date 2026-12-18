@@ -15,7 +15,7 @@ const REPORT_COLUMNS = `
     r.id, r.occurrence_id_fk, o.title AS occurrence_title, o.status AS occurrence_status,
     r.nature_id_fk, n.title AS nature_title,
     r.report_number, ${localDateTime('r.report_date')}, r.branch_code,
-    r.representative_branch_code, r.representative_mat,
+    r.representative_branch_code, r.representative_mat, r.representative_legacy_name,
     r.file_id_fk, f.file_name, f.file_type,
     r.created_by, cu.name AS created_by_name, r.updated_by, uu.name AS updated_by_name,
     ${localDateTime('r.created_at')}, ${localDateTime('r.updated_at')}
@@ -32,7 +32,9 @@ const REPORT_FROM = `
 
 /**
  * Filtros já normalizados pelo caso de uso. `representative_keys` é a lista
- * de pares filial+matrícula achada no Protheus pela busca por nome.
+ * de pares filial+matrícula achada no Protheus pela busca por nome;
+ * `representative_name` também acha o representante do GIPP antigo (B.O.
+ * migrado), cujo nome fica no próprio B.O.
  */
 function buildReportWhere(filters = {}) {
     const conditions = [];
@@ -49,13 +51,18 @@ function buildReportWhere(filters = {}) {
     if (filters.nature_id) add('r.nature_id_fk = ?', filters.nature_id);
     if (filters.linked === 1) add('r.occurrence_id_fk IS NOT NULL');
     if (filters.linked === 0) add('r.occurrence_id_fk IS NULL');
-    if (filters.representative_keys) {
-        // `((?, ?), (?, ?))` — mysql2 expande o array de pares.
-        add('(r.representative_branch_code, r.representative_mat) IN (?)',
-            filters.representative_keys.map(k => [k.branch_code, k.registration]));
-    }
+    if (filters.representative_name) addRepresentativeName(add, filters);
 
     return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params };
+}
+
+/** Nome do representante: pares do Protheus OU o nome do GIPP antigo gravado no B.O. */
+function addRepresentativeName(add, { representative_keys: keys, representative_name: name }) {
+    const legacy = 'r.representative_legacy_name LIKE ?';
+    if (!keys?.length) return add(legacy, `%${name}%`);
+    // `((?, ?), (?, ?))` — mysql2 expande o array de pares.
+    return add(`((r.representative_branch_code, r.representative_mat) IN (?) OR ${legacy})`,
+        keys.map(k => [k.branch_code, k.registration]), `%${name}%`);
 }
 
 function sqlListReports(filters, { limit, offset }) {

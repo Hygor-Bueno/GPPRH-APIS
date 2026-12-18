@@ -1,7 +1,7 @@
 /**
  * @fileoverview Adapter MySQL da migração TEMPORÁRIA dos B.O.s do legado.
- * O B.O. é gravado com o MESMO SQL do cadastro (`ocpp-police-report.queries`)
- * numa transação com a baixa da linha. Equivalências: `ocpp_migration_map`
+ * O B.O. é gravado com as colunas do cadastro mais as do representante do
+ * GIPP antigo (`SQL_INSERT_MIGRATED_REPORT`), numa transação com a baixa da linha. Equivalências: `ocpp_migration_map`
  * (mesmo SQL da migração das ocorrências).
  *
  * @module modules/global/infrastructure/ocpp/migration/mysql-police-report-migration.repository
@@ -10,7 +10,6 @@
 const { query, execute, transaction, count } = require('../ocpp-mysql.helper');
 const Q = require('../../../repositories/mysql/ocpp-migration/ocpp-police-report-migration.queries');
 const MAPS = require('../../../repositories/mysql/ocpp-migration/ocpp-occurrence-migration.queries');
-const RQ = require('../../../repositories/mysql/ocpp-police-report.queries');
 
 const PATCHABLE = ['override_number', 'override_date', 'override_branch_code', 'override_nature_id'];
 
@@ -26,6 +25,7 @@ function shapeRow(row) {
         file_id_fk: toId(row.file_id_fk),
         nature_id_fk: toId(row.nature_id_fk),
         police_report_id_fk: toId(row.police_report_id_fk),
+        representative_legacy_code: toId(row.representative_legacy_code),
     };
 }
 
@@ -69,8 +69,15 @@ class MysqlPoliceReportMigrationRepository {
     }
 
     /** @param {?{branch_code, registration, name}} employee - `null` limpa. */
-    async setRepresentative(id, employee, source) {
-        const values = employee ? [employee.branch_code, employee.registration, employee.name?.slice(0, 150) ?? null, source] : [null, null, null, null];
+    /**
+     * @param {?{branch_code: ?string, registration: ?string, name: ?string}} employee - filial/matrícula NULL = fora do Protheus
+     * @param {?string} source - `cpf|list|name|manual|legacy|not_found`
+     * @param {?number} legacyCode - `codigo` do GIPP antigo (achado por lá)
+     */
+    async setRepresentative(id, employee, source, legacyCode = null) {
+        const values = employee
+            ? [employee.branch_code ?? null, employee.registration ?? null, employee.name?.slice(0, 150) ?? null, source, legacyCode]
+            : [null, null, null, null, null];
         return affected(await execute(Q.SQL_SET_REPRESENTATIVE, [...values, id])) === 1;
     }
 
@@ -97,9 +104,12 @@ class MysqlPoliceReportMigrationRepository {
     /** B.O. avulso (sem ocorrência) + baixa da linha, na mesma transação. */
     async migrate(row, userId) {
         return transaction(async (conn) => {
-            const created = await execute(RQ.SQL_INSERT_REPORT, [
+            const legacyOnly = !row.representative_mat && row.representative_source === 'legacy';
+            const created = await execute(Q.SQL_INSERT_MIGRATED_REPORT, [
                 null, row.nature_id_fk, row.report_number, row.report_date, row.branch_code,
-                row.representative_branch_code, row.representative_mat, row.file_id_fk, userId,
+                row.representative_branch_code ?? null, row.representative_mat ?? null,
+                legacyOnly ? row.representative_legacy_code : null, legacyOnly ? row.representative_name?.slice(0, 100) ?? null : null,
+                row.file_id_fk, userId,
             ], conn);
             const reportId = Number(created.insertId);
             const done = await execute(Q.SQL_MARK_MIGRATED, [reportId, userId, row.id], conn);

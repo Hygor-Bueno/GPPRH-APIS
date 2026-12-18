@@ -40,7 +40,7 @@ function shape(row) {
 /** Lista fechada: nada do corpo vira coluna. */
 const UPDATABLE = [
     'nature_id_fk', 'report_number', 'report_date', 'branch_code', 'representative_branch_code',
-    'representative_mat', 'file_id_fk', 'occurrence_id_fk',
+    'representative_mat', 'representative_legacy_code', 'representative_legacy_name', 'file_id_fk', 'occurrence_id_fk',
 ];
 
 class MysqlOcppPoliceReportRepository extends OcppPoliceReportRepositoryPort {

@@ -21,6 +21,7 @@ describe('migração de B.O.s — regras', () => {
         expect(R.extractCpfs('tel 11987654321')).toEqual([]);
         expect(R.nameFromText('Sr. João da Silva - RG 12.345.678-9')).toBe('joao da silva');
         expect(R.nameFromText('123')).toBe('');
+        expect(R.nameFromText('Nome: Pedro Alves  RG: 12.345 Mãe: Ana')).toBe('pedro alves');
     });
 
     it('loja pela vítima: CNPJ de uma filial, senão o nome contido no texto', () => {

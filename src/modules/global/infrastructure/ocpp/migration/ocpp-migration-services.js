@@ -13,6 +13,7 @@ const { XlsxOccurrenceSheetReader } = require('./xlsx-occurrence-sheet.reader');
 const { OcppPoliceReportMigrationUseCases } = require('../../../application/ocpp/migration/ocpp-police-report-migration.use-cases');
 const { MysqlPoliceReportMigrationRepository } = require('./mysql-police-report-migration.repository');
 const { SqlServerMigrationEmployeeDirectory } = require('./sqlserver-migration-employee.directory');
+const { MysqlLegacyEmployeeDirectory } = require('./mysql-legacy-employee.directory');
 const { SqlServerCpppEmployeeDirectory } = require('../../cppp/sqlserver-cppp-employee.directory');
 const { OcppLinkMigrationUseCases } = require('../../../application/ocpp/migration/ocpp-link-migration.use-cases');
 const { MysqlLinkMigrationRepository } = require('./mysql-link-migration.repository');
@@ -35,6 +36,7 @@ const policeReportMigrationUseCases = new OcppPoliceReportMigrationUseCases({
     natures: natureUseCases,
     lookup: lookupUseCases,
     employees: { findByCpfs: (cpfs) => cpfDirectory.findByIdentifiers(cpfs), search: (filters) => employeeSearch.search(filters) },
+    legacy: new MysqlLegacyEmployeeDirectory(),
     attachments: new OcppAttachmentStorage(),
 });
 

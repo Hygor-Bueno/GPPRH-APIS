@@ -27,6 +27,9 @@ async function file(req, res) { return sendAttachment(res, await useCases.file(r
 /** @route GET /ocpp/migration/police-reports/employees?search=&branch_code=&situation=all|active|dismissed&page=&limit= */
 async function searchEmployees(req, res) { return respond.ok(res, await useCases.searchEmployees(req.query)); }
 
+/** @route GET /ocpp/migration/police-reports/legacy-employees?search=&page=&limit=  cadastro do GIPP antigo (sem CPF) */
+async function searchLegacyEmployees(req, res) { return respond.ok(res, await useCases.searchLegacyEmployees(req.query)); }
+
 /** @route GET /ocpp/migration/police-reports/managers */
 async function listManagers(req, res) { return respond.ok(res, await useCases.listManagers()); }
 
@@ -57,7 +60,7 @@ async function retry(req, res) { return respond.ok(res, await useCases.retry());
 /** @route PATCH /ocpp/migration/police-reports/:id  body: `{ number?, date?, branch_code?, nature_id? }` */
 async function patch(req, res) { return respond.ok(res, await useCases.patch(req.params.id, req.body ?? {})); }
 
-/** @route PUT /ocpp/migration/police-reports/:id/representative  body: `{ branch_code, registration }` */
+/** @route PUT /ocpp/migration/police-reports/:id/representative  body: `{ branch_code, registration }` | `{ legacy_code }` | `{ not_found: true }` */
 async function setRepresentative(req, res) { return respond.ok(res, await useCases.setRepresentative(req.params.id, req.body ?? {})); }
 
 /** @route PATCH /ocpp/migration/police-reports/:id/ignore */
@@ -82,5 +85,5 @@ async function setMap(req, res) { return respond.ok(res, await useCases.setMap(r
 async function deleteMap(req, res) { return respond.ok(res, await useCases.deleteMap(req.query)); }
 
 module.exports = {
-    loadLegacy, uploadFiles, attachFile, file, searchEmployees, listManagers, addManagers, deleteManager, summary, previewKeyword, list, get, validate, migrate, retry, patch, setRepresentative, ignore, restore, unmapped, listMaps, setMap, deleteMap,
+    loadLegacy, uploadFiles, attachFile, file, searchEmployees, searchLegacyEmployees, listManagers, addManagers, deleteManager, summary, previewKeyword, list, get, validate, migrate, retry, patch, setRepresentative, ignore, restore, unmapped, listMaps, setMap, deleteMap,
 };

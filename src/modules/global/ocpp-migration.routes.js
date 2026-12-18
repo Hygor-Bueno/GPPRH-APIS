@@ -77,6 +77,7 @@ bo.put('/maps', validate(schema.setReportMapSchema), asyncHandler(reports.setMap
 bo.delete('/maps', validate(schema.deleteReportMapSchema, 'query'), asyncHandler(reports.deleteMap));
 bo.get('/unmapped/:kind', asyncHandler(reports.unmapped));
 bo.get('/employees', validate(schema.migrationEmployeesSchema, 'query'), asyncHandler(reports.searchEmployees));
+bo.get('/legacy-employees', validate(schema.legacyEmployeesSchema, 'query'), asyncHandler(reports.searchLegacyEmployees));
 bo.get('/managers', asyncHandler(reports.listManagers));
 bo.post('/managers', asyncHandler(reports.addManagers));
 bo.delete('/managers', validate(schema.managerDeleteSchema, 'query'), asyncHandler(reports.deleteManager));
