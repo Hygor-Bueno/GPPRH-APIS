@@ -2,6 +2,7 @@
  * @fileoverview Adapter MySQL da migração TEMPORÁRIA dos vínculos ocorrência ×
  * B.O. Migrar = preencher `ocpp_police_reports.occurrence_id_fk` e dar baixa na
  * linha, na mesma transação, com o B.O. e a ocorrência travados (`FOR UPDATE`).
+ * Linha "Aguardando B.O.": em vez de vincular, a ocorrência fica pendente.
  *
  * @module modules/global/infrastructure/ocpp/migration/mysql-link-migration.repository
  */
@@ -9,10 +10,14 @@
 const { query, execute, transaction, count } = require('../ocpp-mysql.helper');
 const Q = require('../../../repositories/mysql/ocpp-migration/ocpp-link-migration.queries');
 const OQ = require('../../../repositories/mysql/ocpp-migration/ocpp-occurrence-migration.queries');
+const { UpdateType } = require('../../../domain/ocpp/ocpp.enums');
+const { toDbDateTime } = require('../../../domain/ocpp/ocpp.rules');
 
 const PATCHABLE = ['override_occurrence_id', 'override_police_report_id', 'raw_report_number', 'raw_date'];
 /** `ocpp_occurrences.status` finalizada. */
 const CLOSED = 1;
+/** `ocpp_occurrences.status` pendente. */
+const PENDING = 2;
 
 const toId = (v) => (v === null || v === undefined ? null : Number(v));
 
@@ -64,7 +69,7 @@ class MysqlLinkMigrationRepository {
 
     async saveResolution(id, r, status, issues) {
         await execute(Q.SQL_SET_RESOLVED, [
-            r.occurrence_id_fk, r.police_report_id_fk, r.occurrence_candidates, r.police_report_candidates,
+            r.occurrence_id_fk, r.police_report_id_fk, r.occurrence_candidates, r.police_report_candidates, r.pending_reason ?? null,
             status, issues[0] ?? null, issues.length ? issues.join(',') : null, id,
         ]);
     }
@@ -102,6 +107,7 @@ class MysqlLinkMigrationRepository {
      * foi finalizada.
      */
     async migrate(row, userId) {
+        if (row.pending_reason) return this._markPending(row, userId);
         return transaction(async (conn) => {
             const [report] = await query(Q.SQL_LOCK_REPORT, [row.police_report_id_fk], conn);
             const [occurrence] = await query(Q.SQL_LOCK_OCCURRENCE, [row.occurrence_id_fk], conn);
@@ -110,6 +116,28 @@ class MysqlLinkMigrationRepository {
             if (linked && linked !== row.occurrence_id_fk) throw new Error('O B.O. já está vinculado a outra ocorrência.');
             if (Number(occurrence.status) === CLOSED) throw new Error('A ocorrência foi finalizada. Reabra-a para vincular o B.O.');
             await execute(Q.SQL_LINK_REPORT, [row.occurrence_id_fk, userId, row.police_report_id_fk, row.occurrence_id_fk], conn);
+            const done = await execute(Q.SQL_MARK_MIGRATED, [userId, row.id], conn);
+            if (Number(done.affectedRows) !== 1) throw new Error('Linha saiu de "processando" durante a migração.');
+        });
+    }
+
+    /**
+     * Linha "Aguardando B.O.": a ocorrência fica pendente (status 2) com o
+     * texto da planilha, e o histórico ganha a linha de sistema — igual ao
+     * "marcar pendente" da tela. Já pendente com o mesmo texto: nada muda.
+     * @private
+     */
+    async _markPending(row, userId) {
+        return transaction(async (conn) => {
+            const [occurrence] = await query(Q.SQL_LOCK_OCCURRENCE_PENDING, [row.occurrence_id_fk], conn);
+            if (!occurrence) throw new Error('A ocorrência não existe mais.');
+            const status = Number(occurrence.status);
+            if (status === CLOSED) throw new Error('A ocorrência foi finalizada. Reabra-a para marcar a pendência.');
+            if (status !== PENDING || occurrence.pending_reason !== row.pending_reason) {
+                await execute(Q.SQL_SET_OCCURRENCE_PENDING, [row.pending_reason, userId, row.occurrence_id_fk, status], conn);
+                const note = status === PENDING ? `Pendência alterada: ${row.pending_reason}` : `Ocorrência marcada como pendente: ${row.pending_reason}`;
+                await execute(OQ.SQL_INSERT_UPDATE, [row.occurrence_id_fk, UpdateType.Update, toDbDateTime(new Date()), note, userId], conn);
+            }
             const done = await execute(Q.SQL_MARK_MIGRATED, [userId, row.id], conn);
             if (Number(done.affectedRows) !== 1) throw new Error('Linha saiu de "processando" durante a migração.');
         });

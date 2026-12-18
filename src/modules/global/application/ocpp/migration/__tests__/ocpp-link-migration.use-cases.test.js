@@ -20,7 +20,7 @@ class FakeLinks {
     async reportsByIds(ids) { return this.reports.filter((r) => ids.includes(r.id)); }
     async validatedIds(ids, limit) { return this.rows.filter((r) => r.status === 'validated').slice(0, limit).map((r) => r.id); }
     async claim(id) { if (this.row(id).status !== 'validated') return false; this.row(id).status = 'processing'; return true; }
-    async migrate(row) { this.reports.find((r) => r.id === row.police_report_id_fk).occurrence_id_fk = row.occurrence_id_fk; this.row(row.id).status = 'migrated'; }
+    async migrate(row) { if (row.pending_reason) { this.pendingMarked = [row.occurrence_id_fk, row.pending_reason]; this.row(row.id).status = 'migrated'; return; } this.reports.find((r) => r.id === row.police_report_id_fk).occurrence_id_fk = row.occurrence_id_fk; this.row(row.id).status = 'migrated'; }
     async markError(id, message) { Object.assign(this.row(id), { status: 'error', issue_detail: message }); }
     async patch(id, changes) { Object.assign(this.row(id), changes, { status: 'pending' }); return true; }
     row(id) { return this.rows.find((r) => r.id === id); }
@@ -48,7 +48,7 @@ describe('migração dos vínculos (casos de uso)', () => {
         expect(review.report_options.map((r) => r.id)).toEqual([100]);
 
         const result = await useCases.migrate({ limit: 5 }, OWNER);
-        expect(result.migrated).toEqual([{ id: 1, occurrence_id: 10, police_report_id: 100 }]);
+        expect(result.migrated).toEqual([{ id: 1, occurrence_id: 10, police_report_id: 100, pending: false }]);
         expect(migrations.reports[0].occurrence_id_fk).toBe(10);
 
         await useCases.patch(2, { occurrence_id: 11 });
@@ -59,4 +59,14 @@ describe('migração dos vínculos (casos de uso)', () => {
         const { useCases } = setup([]);
         await expect(useCases.import([], OWNER)).rejects.toMatchObject({ statusCode: 400 });
     });
+
+    it('"Aguardando B.O." valida sem B.O. e migrar marca a ocorrência como pendente', async () => {
+        const { useCases, migrations } = setup([line(2, { raw_report_number: 'Aguardando B.O. - Isaque - 22.05' })]);
+        await useCases.import([FILE], OWNER);
+        expect(migrations.row(1)).toMatchObject({ status: 'validated', occurrence_id_fk: 10, police_report_id_fk: null, pending_reason: 'Aguardando B.O. - Isaque - 22.05' });
+        const result = await useCases.migrate({ limit: 5 }, OWNER);
+        expect(result.migrated).toEqual([{ id: 1, occurrence_id: 10, police_report_id: null, pending: true }]);
+        expect(migrations.pendingMarked).toEqual([10, 'Aguardando B.O. - Isaque - 22.05']);
+    });
 });
+

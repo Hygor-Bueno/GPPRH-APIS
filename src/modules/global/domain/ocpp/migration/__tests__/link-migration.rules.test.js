@@ -47,7 +47,7 @@ describe('migração dos vínculos ocorrência × B.O.', () => {
 
     it('acha ocorrência (loja + data + título) e B.O. (número) → pronta', () => {
         expect(R.resolveLink(ROW, ctx())).toEqual({
-            resolved: { occurrence_id_fk: 10, police_report_id_fk: 100, occurrence_candidates: null, police_report_candidates: null },
+            resolved: { occurrence_id_fk: 10, police_report_id_fk: 100, occurrence_candidates: null, police_report_candidates: null, pending_reason: null },
             issues: [],
         });
     });
@@ -78,5 +78,16 @@ describe('migração dos vínculos ocorrência × B.O.', () => {
     it('escolha manual (override) vence a busca', () => {
         const chosen = R.resolveLink({ ...ROW, raw_title: 'x', override_occurrence_id: 11, override_police_report_id: 101 }, ctx());
         expect(chosen).toMatchObject({ resolved: { occurrence_id_fk: 11, police_report_id_fk: 101 }, issues: [] });
+    });
+
+    it('"Aguardando" no número: não procura B.O. e a ocorrência fica pendente com o texto', () => {
+        const awaiting = R.resolveLink({ ...ROW, raw_report_number: '  Aguardando B.O. - Renato -  08.06 ' }, ctx());
+        expect(awaiting).toEqual({
+            resolved: { occurrence_id_fk: 10, police_report_id_fk: null, occurrence_candidates: null, police_report_candidates: null, pending_reason: 'Aguardando B.O. - Renato - 08.06' },
+            issues: [],
+        });
+        expect(R.awaitingReason({ raw_report_number: 'AGUARDANDO' })).toBe('AGUARDANDO');
+        expect(R.awaitingReason({ raw_report_number: 'Aguardando', override_police_report_id: 101 })).toBeNull();
+        expect(R.resolveLink({ ...ROW, raw_date: '2024-01-08', raw_title: 'Roubo', raw_report_number: 'Aguardando B.O.' }, ctx()).issues).toEqual(['OCCURRENCE_CLOSED']);
     });
 });

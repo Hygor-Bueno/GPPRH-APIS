@@ -139,7 +139,7 @@ class OcppLinkMigrationUseCases {
             const row = await this.migrations.findById(id);
             try {
                 await this.migrations.migrate(row, actor.id);
-                result.migrated.push({ id, occurrence_id: row.occurrence_id_fk, police_report_id: row.police_report_id_fk });
+                result.migrated.push({ id, occurrence_id: row.occurrence_id_fk, police_report_id: row.police_report_id_fk, pending: Boolean(row.pending_reason) });
             } catch (error) {
                 await this.migrations.markError(id, error.message);
                 result.failed.push({ id, message: error.message });

@@ -14,6 +14,9 @@
  * - B.O.: pelo número entre os B.O.s do OCPP (sem pontuação nem zeros à
  *   esquerda). Mais de um: desempata pela loja.
  * - Sem número e "BO" vazio/não: a linha é ignorada (não houve B.O.).
+ * - "Aguardando" no número ("Aguardando B.O. - Renato - 08.06"): o B.O. ainda
+ *   não saiu. Não procura B.O.; migrar marca a ocorrência como PENDENTE
+ *   (status 2) com esse texto em `pending_reason`.
  *
  * @module modules/global/domain/ocpp/migration/link-migration.rules
  */
@@ -37,6 +40,10 @@ const LinkIssue = Object.freeze({
 
 /** `ocpp_occurrences.status` finalizada (ver `ocpp.enums`). */
 const CLOSED = 1;
+/** Texto do número que diz que o B.O. ainda não saiu (comparado sem acento/caixa). */
+const AWAITING_WORD = 'aguardando';
+/** `ocpp_occurrences.pending_reason` (ver `PENDING_REASON_MAX` do OCPP). */
+const PENDING_REASON_MAX = 500;
 /** Sem ocorrência no dia: sugere as da loja até este tanto de dias antes/depois. */
 const NEAR_DAYS = 3;
 
@@ -147,17 +154,30 @@ function resolveReport(row, branch, ctx) {
     return { issue: LinkIssue.ReportNotFound, candidates: [] };
 }
 
+/**
+ * O texto da pendência quando o número diz "Aguardando…" — ou `null`. B.O.
+ * escolhido na revisão vence (a linha volta a ser vínculo).
+ */
+function awaitingReason(row) {
+    if (row.override_police_report_id) return null;
+    const text = String(row.raw_report_number ?? '').replace(/\s+/g, ' ').trim();
+    return haystackOf(text).includes(AWAITING_WORD) ? text.slice(0, PENDING_REASON_MAX) : null;
+}
+
 const csv = (ids) => (ids?.length ? [...new Set(ids)].join(',').slice(0, 255) : null);
 
 /**
  * Resolve uma linha. `skip` = sem B.O. (vira ignorada com `NO_REPORT`).
+ * Com `resolved.pending_reason`, migrar marca a ocorrência como pendente em
+ * vez de vincular B.O.
  * @param {object} row - linha da tabela intermediária
  * @param {{ branches, maps: {branch: Map}, occurrencesOn: (date) => object[], occurrenceById, reportsByKey: Map, reportById }} ctx
  * @returns {{ resolved: object, issues: string[], skip?: true }}
  */
 function resolveLink(row, ctx) {
     const branch = branchOf(row, ctx);
-    const report = resolveReport(row, branch, ctx);
+    const pendingReason = awaitingReason(row);
+    const report = pendingReason ? {} : resolveReport(row, branch, ctx);
     if (report.skip) return { resolved: emptyResolution(), issues: [LinkIssue.NoReport], skip: true };
     const occurrence = resolveOccurrence(row, branch, ctx);
     const issues = [];
@@ -172,13 +192,14 @@ function resolveLink(row, ctx) {
             police_report_id_fk: report.id ?? null,
             occurrence_candidates: csv(occurrence.candidates),
             police_report_candidates: csv(report.candidates),
+            pending_reason: pendingReason,
         },
         issues: [...new Set(issues)],
     };
 }
 
 function emptyResolution() {
-    return { occurrence_id_fk: null, police_report_id_fk: null, occurrence_candidates: null, police_report_candidates: null };
+    return { occurrence_id_fk: null, police_report_id_fk: null, occurrence_candidates: null, police_report_candidates: null, pending_reason: null };
 }
 
 module.exports = {
@@ -188,5 +209,6 @@ module.exports = {
     mapLinkHeader,
     reportKey,
     hasReportFlag,
+    awaitingReason,
     resolveLink,
 };

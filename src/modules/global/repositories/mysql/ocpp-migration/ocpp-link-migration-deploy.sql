@@ -3,7 +3,12 @@
 --
 -- Planilha: Ocorrência | Loja | Data | Mês | Semana | Natureza | Descrição |
 -- BO | Nº do Boletim de Ocorrência. A ocorrência e o B.O. já estão no OCPP;
--- migrar = preencher ocpp_police_reports.occurrence_id_fk.
+-- migrar = preencher ocpp_police_reports.occurrence_id_fk. Número "Aguardando…"
+-- (B.O. ainda não saiu): migrar deixa a ocorrência PENDENTE (status 2) com o texto.
+-- Exige ocpp_occurrences.pending_reason (ocpp-occurrence-pending.sql).
+--
+-- Tabela já criada antes da pendência? Rode só:
+--   ALTER TABLE ocpp_link_migration ADD COLUMN pending_reason VARCHAR(500) NULL AFTER police_report_candidates;
 --
 -- A planilha NÃO é guardada: só as linhas, com o SHA-256 do arquivo (reimportar
 -- o mesmo arquivo não duplica). Remover junto com o resto da migração:
@@ -32,6 +37,7 @@ CREATE TABLE IF NOT EXISTS ocpp_link_migration (
     police_report_id_fk       INT UNSIGNED  NULL,
     occurrence_candidates     VARCHAR(255)  NULL COMMENT 'ocorrências possíveis — sugestões',
     police_report_candidates  VARCHAR(255)  NULL COMMENT 'B.O.s possíveis — sugestões',
+    pending_reason            VARCHAR(500)  NULL COMMENT 'número "Aguardando…": migrar deixa a ocorrência pendente com este texto',
 
     status      ENUM('pending','validated','review','processing','migrated','error','ignored') NOT NULL DEFAULT 'pending',
     issue_code  VARCHAR(40)   NULL,

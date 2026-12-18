@@ -192,11 +192,12 @@ do Boletim). **Nada é criado**: a ocorrência e o B.O. já estão no OCPP; migr
 | Ocorrência | Mesma loja (equivalência/nome, como nas planilhas) e mesma data; desempata pelo título ("Ocorrência"). Uma só no dia/loja vale com título diferente. Várias → `OCCURRENCE_AMBIGUOUS`; nenhuma → `OCCURRENCE_NOT_FOUND` com sugestões da loja até 3 dias antes/depois. Finalizada → `OCCURRENCE_CLOSED` (reabrir antes) |
 | B.O. | Pelo número entre os B.O.s do OCPP (sem pontuação, espaço nem zero à esquerda). Repetido → desempata pela loja, senão `REPORT_AMBIGUOUS`. Não achado → `REPORT_NOT_FOUND`. Já ligado a outra ocorrência → `REPORT_LINKED_ELSEWHERE` |
 | Sem número | "BO" = sim → `REPORT_NUMBER_EMPTY`; vazio/não → linha ignorada (`NO_REPORT`) |
+| "Aguardando" no número | O B.O. ainda não saiu ("Aguardando B.O. - Renato - 08.06"): não procura B.O. e guarda o texto em `pending_reason` (até 500). Migrar deixa a ocorrência **pendente** (status 2) com esse texto e grava no histórico "Ocorrência marcada como pendente: …" (já pendente com outro texto: "Pendência alterada: …"; mesmo texto: nada muda). Escolher um B.O. na revisão volta a linha a ser vínculo |
 
 Migrar trava o B.O. e a ocorrência (`FOR UPDATE`) e recusa se, desde a
 validação, o B.O. ganhou outra ocorrência ou a ocorrência foi finalizada.
 Rotas: `/ocpp/migration/links` (summary, import, validate, migrate, retry,
 lista, `GET /:id` com `occurrence_options`/`report_options`, `PATCH /:id`
 `{ occurrence_id?, police_report_id?, report_number?, date? }`, ignore, restore).
-DDL: `ocpp-link-migration-deploy.sql`; remover com `DROP TABLE ocpp_link_migration`.
+DDL: `ocpp-link-migration-deploy.sql` (exige `pending_reason` em `ocpp_occurrences`; tabela criada antes da pendência: `ALTER TABLE ocpp_link_migration ADD COLUMN pending_reason VARCHAR(500) NULL AFTER police_report_candidates`); remover com `DROP TABLE ocpp_link_migration`.
 

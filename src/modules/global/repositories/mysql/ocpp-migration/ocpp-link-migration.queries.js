@@ -14,7 +14,7 @@ const ROW_COLUMNS = `
     m.override_occurrence_id, m.override_police_report_id,
     m.occurrence_id_fk, o.title AS occurrence_title, DATE_FORMAT(o.occurred_at, '%Y-%m-%d') AS occurrence_date,
     m.police_report_id_fk, pr.report_number AS police_report_number,
-    m.occurrence_candidates, m.police_report_candidates,
+    m.occurrence_candidates, m.police_report_candidates, m.pending_reason,
     m.status, m.issue_code, m.issue_detail,
     DATE_FORMAT(m.created_at, '%Y-%m-%dT%H:%i:%s') AS created_at,
     DATE_FORMAT(m.updated_at, '%Y-%m-%dT%H:%i:%s') AS updated_at`;
@@ -80,7 +80,7 @@ function sqlRowsToValidate(withIds) {
 /** Parâmetros: `[occurrence, report, occ_candidates, report_candidates, status, issue_code, issue_detail, id]`. */
 const SQL_SET_RESOLVED = `
     UPDATE ocpp_link_migration
-       SET occurrence_id_fk = ?, police_report_id_fk = ?, occurrence_candidates = ?, police_report_candidates = ?,
+       SET occurrence_id_fk = ?, police_report_id_fk = ?, occurrence_candidates = ?, police_report_candidates = ?, pending_reason = ?,
            status = ?, issue_code = ?, issue_detail = ?
      WHERE id = ? AND (status IN ('pending', 'review', 'validated') OR (status = 'ignored' AND issue_code = 'NO_REPORT'))`;
 
@@ -125,6 +125,15 @@ const SQL_LINK_REPORT = `
 const SQL_LOCK_REPORT = `SELECT occurrence_id_fk FROM ocpp_police_reports WHERE id = ? FOR UPDATE`;
 const SQL_LOCK_OCCURRENCE = `SELECT status FROM ocpp_occurrences WHERE id = ? FOR UPDATE`;
 
+/** Linha "Aguardando…": trava a ocorrência lendo também a pendência atual. */
+const SQL_LOCK_OCCURRENCE_PENDING = `SELECT status, pending_reason FROM ocpp_occurrences WHERE id = ? FOR UPDATE`;
+
+/** Parâmetros: `[pending_reason, updated_by, id, status atual]` — mesma guarda do "marcar pendente" da tela. */
+const SQL_SET_OCCURRENCE_PENDING = `
+    UPDATE ocpp_occurrences
+       SET status = 2, pending_reason = ?, updated_by = ?
+     WHERE id = ? AND status = ?`;
+
 const SQL_MARK_MIGRATED = `
     UPDATE ocpp_link_migration
        SET status = 'migrated', migrated_by = ?, issue_code = NULL, issue_detail = NULL
@@ -168,6 +177,8 @@ module.exports = {
     SQL_LINK_REPORT,
     SQL_LOCK_REPORT,
     SQL_LOCK_OCCURRENCE,
+    SQL_LOCK_OCCURRENCE_PENDING,
+    SQL_SET_OCCURRENCE_PENDING,
     SQL_MARK_MIGRATED,
     SQL_MARK_ERROR,
     SQL_RETRY,
