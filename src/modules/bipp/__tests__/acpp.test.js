@@ -8,7 +8,7 @@
 const { validateSchema } = require('../../../middlewares/validate.middleware');
 const { acppSummaryQuerySchema, acppPivotQuerySchema } = require('../../../schemas/bipp.schema');
 const { parseFilters, buildWhere } = require('../application/acpp/acpp-filters');
-const { resolveLevels, pivotSelect } = require('../application/acpp/acpp-pivot');
+const { resolveLevels, levelSelect } = require('../application/acpp/acpp-pivot');
 const { AcppUseCases, margin } = require('../application/acpp/acpp.use-cases');
 
 const placeholders = sql => (sql.match(/\?/g) || []).length;
@@ -72,7 +72,7 @@ describe('ACPP — tabela dinâmica', () => {
     });
 
     test('categoria nível 2 tem o rótulo do ACPP (DEPARTAMENTO > CATEGORIA)', () => {
-        const sql = pivotSelect(resolveLevels('cat2'));
+        const sql = levelSelect(resolveLevels('cat2'), 50000);
         expect(sql).toContain("concat_ws(' > ', cat1_name, cat2_name)");
         expect(sql).toContain('sum(profit)');
     });

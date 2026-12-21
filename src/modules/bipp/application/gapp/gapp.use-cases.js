@@ -83,7 +83,7 @@ class GappUseCases {
         return this.cache.wrap(`gapp:${name}:${version}:${cacheKey(f)}`, async () => ({
             version,
             ...(await build()),
-        }));
+        }), { scope: 'gapp', version, current: async () => (await this.readManifest('gapp'))?.generated_at ?? null });
     }
 
     // ─── Opções dos filtros ──────────────────────────────────────────────────

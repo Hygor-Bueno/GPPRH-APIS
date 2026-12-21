@@ -24,7 +24,8 @@
  * | `GET   /bipp/gapp/pivot`           | espaço do GAPP    | tabela dinâmica (níveis à escolha)     |
  * | `GET   /bipp/acpp/filters`         | espaço do ACPP    | opções dos filtros da lucratividade    |
  * | `GET   /bipp/acpp/summary`         | espaço do ACPP    | KPIs (e variação contra período base)  |
- * | `GET   /bipp/acpp/pivot`           | espaço do ACPP    | tabela dinâmica da lucratividade       |
+ * | `GET   /bipp/acpp/pivot`           | espaço do ACPP    | tabela dinâmica (paginada com `page`)  |
+ * | `GET   /bipp/acpp/pivot/export`    | espaço do ACPP    | CSV/XLSX do pivô (chave, desligada)    |
  * | `GET   /bipp/admin/spaces`         | BIPP_MANAGE       | espaços, apps e papéis de cada espaço  |
  * | `POST  /bipp/admin/spaces`         | BIPP_MANAGE       | cria espaço (e a permissão dele)       |
  * | `PATCH /bipp/admin/spaces/:id`     | BIPP_MANAGE       | renomeia / ativa / desativa espaço     |
@@ -41,6 +42,8 @@
  *   enxerga nenhum outro arquivo.
  * - Nada de SQL vindo do cliente: cada rota tem a sua consulta fixa, e valores
  *   do usuário entram só como parâmetro (`$1`).
+ * - Cliente que fecha a conexão cancela as consultas dele (decisão H1,
+ *   `infrastructure/request-signal.js`): saem da fila ou são interrompidas.
  * - Acesso a app = espaço (`BIPP_SPACE_<CODE>`) pela gestão de acessos de
  *   sempre — não existe tabela de membros (ver `domain/bipp-access.rules.js`).
  * - Diferença deliberada do Qlik: seguro fora da fato de ativo (ver
@@ -64,14 +67,20 @@ const { asyncHandler } = require('../../middlewares/async-handler.middleware');
 const { validate } = require('../../middlewares/validate.middleware');
 const { canAny } = require('../../middlewares/permission.middleware');
 const { requireApp } = require('./middlewares/require-app.middleware');
+const { requireEnabled } = require('./middlewares/require-enabled.middleware');
 const { CAN_ADMINISTER } = require('./domain/bipp-access.rules');
-const { catalog } = require('./infrastructure/bipp-services');
+const { catalog, pivotConfig } = require('./infrastructure/bipp-services');
+const { bindRequestSignal } = require('./infrastructure/request-signal');
 const {
     spaceCreateSchema, spaceUpdateSchema, spaceParamsSchema, appUpdateSchema, appParamsSchema,
     gappSheetQuerySchema, gappPivotQuerySchema, gappExpenseItemsQuerySchema,
-    acppSummaryQuerySchema, acppPivotQuerySchema,
+    acppSummaryQuerySchema, acppPivotQuerySchema, acppPivotExportQuerySchema,
     loadParamsSchema, loadUpdateSchema, loadRunsQuerySchema, loadRunParamsSchema,
 } = require('../../schemas/bipp.schema');
+
+// Cancelamento (H1): conexão fechada antes da resposta → as consultas desta
+// requisição saem da fila ou são interrompidas no DuckDB.
+router.use(bindRequestSignal);
 
 // ─── Serviço ─────────────────────────────────────────────────────────────────
 
@@ -168,8 +177,9 @@ router.get('/gapp/expense-items',
 
 /**
  * @route GET /bipp/acpp/filters
- * @description Lojas, departamentos, categorias, compradores, canais e o
- * intervalo de datas do mart.
+ * @description Lojas, departamentos, categorias, compradores, canais, o
+ * intervalo de datas do mart e `export_enabled` (boolean: exportação do pivô
+ * ligada, `BIPP_ACPP_EXPORT_ENABLED`).
  * @access espaço do app ACPP (BIPP_SPACE_*), BIPP_USE ou BIPP_MANAGE
  */
 router.get('/acpp/filters',
@@ -190,11 +200,31 @@ router.get('/acpp/summary',
  * @route GET /bipp/acpp/pivot
  * @description Tabela dinâmica: linhas agrupadas pelos níveis de `dims` (ex.:
  * `cat1,cat2,product`), da lista branca de `acpp-pivot.js`.
+ * Com `page` (D17): página do nível materializado (`page_size` 50, máx. 200),
+ * `sort`/`dir` da lista branca, `q` ("contém" no rótulo, sem acento), `total`
+ * do nível, `filtered` e `version` (versão antiga fora do cache → 409
+ * `BIPP_VERSION_CHANGED`). Nível acima de `BIPP_PIVOT_MAX_ROWS` → 422
+ * `BIPP_PIVOT_TOO_LARGE`. Sem `page`: a resposta de antes + `total` (D23).
  * @access espaço do app ACPP
  */
 router.get('/acpp/pivot',
     authMiddleware, requireApp('acpp', catalog), validate(acppPivotQuerySchema, 'query'),
     asyncHandler(acppController.getPivot));
+
+/**
+ * @route GET /bipp/acpp/pivot/export
+ * @description Todas as linhas do recorte do pivô (mesmos filtros, níveis,
+ * `sort`, `dir`, `q` e `version` da tela), em `format` = csv | xlsx, escritas
+ * em fluxo. XLSX com linha de total e aba "Sobre"; CSV sem total e protegido
+ * contra fórmula. Uma por vez (`BIPP_EXPORT_MAX_CONCURRENT`).
+ * DESLIGADA por padrão (`BIPP_ACPP_EXPORT_ENABLED`, D19: só depois das
+ * pendências 3 e 4 do ACPP): desligada = 404 de rota inexistente.
+ * @access espaço do app ACPP
+ */
+router.get('/acpp/pivot/export',
+    requireEnabled(() => pivotConfig.exportEnabled),
+    authMiddleware, requireApp('acpp', catalog), validate(acppPivotExportQuerySchema, 'query'),
+    asyncHandler(acppController.exportPivot));
 
 // ─── Administração (BIPP_MANAGE) ─────────────────────────────────────────────
 

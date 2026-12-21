@@ -229,6 +229,20 @@ services:
       BIPP_MAX_CONCURRENT: "2"
       BIPP_QUEUE_MAX: "50"
       BIPP_QUERY_TIMEOUT_MS: "15000"
+      # Pivô do ACPP (D17–D19, ver infrastructure/pivot-config.js): teto de
+      # linhas de um nível (acima → 422 BIPP_PIVOT_TOO_LARGE; a lista nunca sai
+      # cortada), linhas guardadas no cache dos níveis (~500 bytes por linha
+      # medidos, não 300: 200 mil ≈ 100 MB; precisa ser maior que o teto) e
+      # exportações gerando ao mesmo tempo. Valores do 09-performance.md (P3);
+      # mem_limit e memory_limit do DuckDB não mudam.
+      # Valor inválido impede o serviço de subir.
+      BIPP_PIVOT_MAX_ROWS: "50000"
+      BIPP_PIVOT_CACHE_ROWS: "200000"
+      BIPP_EXPORT_MAX_CONCURRENT: "1"
+      # Exportação do pivô (/bipp/acpp/pivot/export) DESLIGADA até o Hygor
+      # resolver as pendências 3 e 4 do ACPP (quem vê margem). Desligada = 404.
+      # Para ligar: "true" e recriar só o api-bipp.
+      BIPP_ACPP_EXPORT_ENABLED: "false"
 
     volumes:
       # SOMENTE LEITURA: quem escreve o mart é o ETL, no host. O DuckDB ainda é

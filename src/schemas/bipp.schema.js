@@ -133,10 +133,39 @@ module.exports.acppSummaryQuerySchema = {
     base_to:   { type: 'string', required: false, pattern: isoDate },
 };
 
-/** Tabela dinâmica: os filtros + os níveis (lista branca no caso de uso). */
+/**
+ * Pivô paginado (D17–D21). `sort` e `dir` são listas fechadas (a mesma lista
+ * branca de `SORTS` em `acpp-pivot.js`); `q` e `total_label` são texto livre
+ * curto, sem caracteres de controle, comparados/ecoados em JS — nunca SQL.
+ * `version` = `generated_at` do manifesto (ISO 8601 do Python:
+ * `2026-12-17T16:59:31.336142+00:00`; o antigo `...Z` também); espaço no lugar
+ * do `+` é aceito porque um `+` sem codificação chega assim na query string.
+ */
+const PIVOT_SORTS = ['label', 'key', 'sales', 'share', 'profit', 'margin', 'qty', 'net_cost', 'taxes', 'promo_sales'];
+const shortText = max => new RegExp(`^[^\\u0000-\\u001F\\u007F-\\u009F]{1,${max}}$`, 'u');
+const pivotViewQuery = {
+    sort:    { type: 'string', required: false, enum: PIVOT_SORTS },
+    dir:     { type: 'string', required: false, enum: ['asc', 'desc'] },
+    q:       { type: 'string', required: false, pattern: shortText(60) },
+    version: { type: 'string', required: false, pattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+\- ]\d{2}:\d{2})$/ },
+};
+
+/** Tabela dinâmica: os filtros + os níveis (lista branca no caso de uso) + página, ordem, rótulo e versão. */
 module.exports.acppPivotQuerySchema = {
     ...acppQuerySchema,
-    dims: { type: 'string', required: true, pattern: /^[a-z0-9_]{1,20}(,[a-z0-9_]{1,20}){0,5}$/ },
+    dims:      { type: 'string', required: true, pattern: /^[a-z0-9_]{1,20}(,[a-z0-9_]{1,20}){0,5}$/ },
+    page:      { type: 'string', required: false, pattern: /^[1-9]\d{0,5}$/ },
+    page_size: { type: 'string', required: false, pattern: /^[1-9]\d{0,2}$/ },
+    ...pivotViewQuery,
+};
+
+/** Exportação do pivô (D19): o recorte da tela, sem página, mais o formato e o texto da linha de total. */
+module.exports.acppPivotExportQuerySchema = {
+    ...acppQuerySchema,
+    dims:        { type: 'string', required: true, pattern: /^[a-z0-9_]{1,20}(,[a-z0-9_]{1,20}){0,5}$/ },
+    ...pivotViewQuery,
+    format:      { type: 'string', required: true, enum: ['csv', 'xlsx'] },
+    total_label: { type: 'string', required: false, pattern: shortText(120) },
 };
 
 module.exports.acppQuerySchema = acppQuerySchema;
