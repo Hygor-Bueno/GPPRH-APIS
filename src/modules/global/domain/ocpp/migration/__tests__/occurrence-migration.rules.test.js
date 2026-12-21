@@ -101,9 +101,9 @@ describe('migração de ocorrências — regras', () => {
             .toMatchObject({ branch_code: '0103', nature_id_fk: 8 });
     });
 
-    it('data no futuro e título curto ou longo vão para revisão (vazio é completado pela natureza)', () => {
-        const issues = R.resolveRow({ ...ROW, raw_date: '11/12/2026', raw_title: 'ab' }, ctx()).issues;
-        expect(issues).toEqual(['DATE_INVALID', 'TITLE_INVALID']);
+    it('data no futuro e título longo vão para revisão; curto vale (vazio é completado pela natureza)', () => {
+        expect(R.resolveRow({ ...ROW, raw_date: '11/12/2026', raw_title: 'ab' }, ctx()).issues).toEqual(['DATE_INVALID']);
+        expect(R.resolveRow({ ...ROW, raw_title: '7' }, ctx()).issues).toEqual([]);
         expect(R.resolveRow({ ...ROW, raw_title: ' ' }, ctx()).issues).toEqual([]);
         expect(R.resolveRow({ ...ROW, raw_title: 'x'.repeat(251) }, ctx()).issues).toEqual(['TITLE_INVALID']);
     });

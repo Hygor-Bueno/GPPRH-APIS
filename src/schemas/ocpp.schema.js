@@ -66,7 +66,7 @@ const createOccurrenceSchema = {
     occurred_at: { type: 'string', required: true, pattern: DATE_TIME_PATTERN },
     branch_code: { type: 'string', required: true, pattern: PROTHEUS_CODE_PATTERN },
     nature_id:   { type: 'number', required: true, min: 1 },
-    title:       { type: 'string', required: true, minLength: 3, maxLength: 250 },
+    title:       { type: 'string', required: true, minLength: 1, maxLength: 250 },
     description: { type: 'string', required: false, maxLength: 20000 },
 };
 
@@ -74,7 +74,7 @@ const updateOccurrenceSchema = {
     occurred_at: { type: 'string', required: false, pattern: DATE_TIME_PATTERN },
     branch_code: { type: 'string', required: false, pattern: PROTHEUS_CODE_PATTERN },
     nature_id:   { type: 'number', required: false, min: 1 },
-    title:       { type: 'string', required: false, minLength: 3, maxLength: 250 },
+    title:       { type: 'string', required: false, minLength: 1, maxLength: 250 },
     description: { type: 'string', required: false, maxLength: 20000 },
 };
 

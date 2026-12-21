@@ -52,7 +52,7 @@ visíveis — aba sem o cabeçalho volta com erro e não grava nada.
 | Data | `occurred_at` (00:00) | Data do Excel, serial ou `DD/MM/AAAA`. Vazia, inválida ou futura → `DATE_INVALID` |
 | Loja | `branch_code` | Chave = só o nome (sem "peg pese", número, endereço). Equivalência manual → senão nome de UMA filial do Protheus. Nenhuma → `BRANCH_UNMAPPED`; várias → `BRANCH_AMBIGUOUS` |
 | Natureza | `nature_id_fk` | Correção da linha → equivalência manual → título igual (normalizado) → **palavras-chave de natureza** (as mesmas dos B.O.s, cadastradas em qualquer das duas telas). Com natureza preenchida, as palavras-chave olham a natureza e depois o título; **sem natureza** (coluna ausente ou vazia), o título e depois a descrição. Sem achar: `NATURE_UNMAPPED` (texto sem equivalência) ou `NATURE_MISSING` (planilha sem natureza); naturezas diferentes → `NATURE_AMBIGUOUS`. Natureza inativa vale (é histórico) |
-| Título | `title` | 3 a 250 caracteres, senão `TITLE_INVALID`. **Vazio** → nome da natureza resolvida |
+| Título | `title` | Até 250 caracteres (curto vale), senão `TITLE_INVALID`. **Vazio** → nome da natureza resolvida |
 | Descrição | `description` | Como veio |
 | Ações | histórico | Um registro **tipo ação** com a data da ocorrência |
 

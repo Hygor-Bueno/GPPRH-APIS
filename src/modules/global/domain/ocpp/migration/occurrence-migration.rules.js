@@ -41,7 +41,7 @@ const MigrationIssue = Object.freeze({
 
 const MapKind = Object.freeze({ Branch: 'branch', Nature: 'nature' });
 
-const TITLE_MIN = 3;
+/** Sem mínimo: título curto ('285', 'Furto') é válido — só não pode ficar vazio nem passar de 250. */
 const TITLE_MAX = 250;
 
 /** Nome da coluna (normalizado) → campo bruto. Vários nomes por campo: as planilhas antigas variam. */
@@ -178,7 +178,7 @@ function resolveRow(row, ctx) {
     if (nature.issue) issues.push(nature.issue);
 
     const title = String(row.raw_title ?? '').trim() || natureTitle(nature.id, ctx);
-    if (title.length < TITLE_MIN || title.length > TITLE_MAX) issues.push(MigrationIssue.TitleInvalid);
+    if (!title || title.length > TITLE_MAX) issues.push(MigrationIssue.TitleInvalid);
 
     return {
         resolved: {
