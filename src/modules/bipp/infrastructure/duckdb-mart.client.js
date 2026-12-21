@@ -14,6 +14,8 @@
  * até `BIPP_MAX_CONCURRENT` simultâneas, fila de `BIPP_QUEUE_MAX` (cheia → 503
  * `BIPP_BUSY`) e tempo máximo `BIPP_QUERY_TIMEOUT_MS` por consulta (estourou →
  * `connection.interrupt()` e 504 `BIPP_QUERY_TIMEOUT`). Validadas na subida.
+ * Cliente que fecha a conexão cancela a consulta dele (decisão H1): sai da fila
+ * ou é interrompida, com 499 `BIPP_CANCELLED` (ver `request-signal.js`).
  *
  * ─── A trava ──────────────────────────────────────────────────────────────────
  * Configurada uma vez, na inicialização, e depois congelada
@@ -44,6 +46,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DuckDBInstance } = require('@duckdb/node-api');
 const { createQueryGate, parseGateConfig } = require('./query-gate');
+const { currentSignal } = require('./request-signal');
 
 const MART_DIR = path.resolve(process.env.BIPP_MART_DIR || '/data/mart');
 const MEMORY_LIMIT = process.env.BIPP_DUCKDB_MEMORY_LIMIT || '1GB';
@@ -158,11 +161,12 @@ function toPlain(row) {
  *
  * Passa pela porta de `query-gate.js` (D6). Tempo esgotado → `interrupt()` na
  * conexão desta consulta; a conexão só é fechada depois que a consulta parou.
+ * O mesmo vale quando o cliente desiste (sinal da requisição, `request-signal.js`).
  *
  * @param {string} sql
  * @param {Array|Object} [params]
  * @returns {Promise<Object[]>}
- * @throws {AppError} 503 `BIPP_BUSY` (fila cheia) ou 504 `BIPP_QUERY_TIMEOUT`
+ * @throws {AppError} 503 `BIPP_BUSY` (fila cheia), 504 `BIPP_QUERY_TIMEOUT` ou 499 `BIPP_CANCELLED`
  */
 async function query(sql, params) {
     const instance = await getInstance();
@@ -185,7 +189,7 @@ async function query(sql, params) {
             signal.removeEventListener('abort', onAbort);
             con.closeSync();
         }
-    });
+    }, { signal: currentSignal() });
 }
 
 /** Consultas rodando e na fila agora (para o `/bipp/health`). */

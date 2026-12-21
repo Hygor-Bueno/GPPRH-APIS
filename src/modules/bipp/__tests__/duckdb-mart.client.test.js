@@ -80,4 +80,22 @@ describe('duckdb-mart.client — query() com limite (D6)', () => {
         expect(mockDuck.closes).toBe(closes + 2);
         expect(client.queryStats()).toMatchObject({ active: 0, queued: 0 });
     });
+
+    test('cliente desistiu (H1): query() usa o sinal da requisição, interrupt() de verdade, 499 e conexão fechada', async () => {
+        const { EventEmitter } = require('node:events');
+        const { bindRequestSignal } = require('../infrastructure/request-signal');
+        const interrupts = mockDuck.interrupts;
+        const closes = mockDuck.closes;
+        const res = new EventEmitter();
+        res.writableEnded = false;
+        let running;
+        bindRequestSignal({}, res, () => { running = client.query('SELECT SLOW', []); });
+        await sleep(10);
+        res.emit('close');
+        await expect(running).rejects.toMatchObject({ statusCode: 499, code: 'BIPP_CANCELLED' });
+        expect(mockDuck.interrupts).toBe(interrupts + 1);
+        await sleep(0);
+        expect(mockDuck.closes).toBe(closes + 1);
+        expect(client.queryStats()).toMatchObject({ active: 0, queued: 0 });
+    });
 });
