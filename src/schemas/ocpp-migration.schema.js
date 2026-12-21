@@ -38,6 +38,8 @@ const linkPatchSchema = {
     date:             { type: 'string', required: false, maxLength: 50 },
     /** O "Nº do B.O." é um comentário: migra como atualização da ocorrência. */
     as_update:        { type: 'boolean', required: false },
+    /** Pendência marcada à mão (motivo; vazio desmarca): migra deixando a ocorrência pendente. */
+    pending_reason:   { type: 'string', required: false, maxLength: 500 },
 };
 
 const setMapSchema = {

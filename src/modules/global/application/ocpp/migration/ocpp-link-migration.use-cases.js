@@ -214,6 +214,12 @@ class OcppLinkMigrationUseCases {
         if (input.date !== undefined) changes.raw_date = String(input.date ?? '').slice(0, 50) || null;
         // O "Nº do B.O." é um comentário: vira atualização da ocorrência.
         if (input.as_update !== undefined) changes.as_update = input.as_update === true ? 1 : 0;
+        // Pendência à mão: o motivo (vazio desmarca). Exclui o "É comentário".
+        if (input.pending_reason !== undefined) {
+            changes.manual_pending_reason = String(input.pending_reason ?? '').trim().slice(0, 500) || null;
+            if (changes.manual_pending_reason) changes.as_update = 0;
+        }
+        if (changes.as_update === 1) changes.manual_pending_reason = null;
         if (!(await this.migrations.patch(Number(id), changes))) {
             throw new AppError('Esta linha não pode ser corrigida (migrada ou em migração).', 409, { code: 'OCPP_MIGRATION_ROW_LOCKED' });
         }

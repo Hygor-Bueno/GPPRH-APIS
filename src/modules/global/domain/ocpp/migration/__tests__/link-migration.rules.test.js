@@ -101,5 +101,15 @@ describe('migração dos vínculos ocorrência × B.O.', () => {
         expect(R.resolveLink({ ...ROW, raw_report_number: ' ', as_update: 1 }, ctx()).issues).toEqual(['UPDATE_TEXT_EMPTY']);
         expect(R.resolveLink({ ...ROW, as_update: 1, override_police_report_id: 100 }, ctx()).resolved.police_report_id_fk).toBe(100);
     });
+
+    it('pendência à mão: vence o comentário e o B.O.; finalizada vai para revisão; B.O. escolhido vence', () => {
+        const pending = R.resolveLink({ ...ROW, manual_pending_reason: '  Falta  o B.O. ', as_update: 1 }, ctx());
+        expect(pending).toEqual({
+            resolved: { occurrence_id_fk: 10, police_report_id_fk: null, occurrence_candidates: null, police_report_candidates: null, pending_reason: 'Falta o B.O.' },
+            issues: [],
+        });
+        expect(R.resolveLink({ ...ROW, raw_date: '2024-01-08', raw_title: 'Roubo', manual_pending_reason: 'x' }, ctx()).issues).toEqual(['OCCURRENCE_CLOSED']);
+        expect(R.resolveLink({ ...ROW, manual_pending_reason: 'x', override_police_report_id: 100 }, ctx()).resolved).toMatchObject({ police_report_id_fk: 100, pending_reason: null });
+    });
 });
 

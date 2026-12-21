@@ -249,6 +249,11 @@ do Boletim). **Nada é criado**: a ocorrência e o B.O. já estão no OCPP; migr
   **atualização** da ocorrência (tipo atualização) na data da linha — também
   em ocorrência finalizada, por ser registro histórico. Escolher um B.O. volta
   a linha a ser vínculo. Tabela já criada: `ocpp-link-migration-as-update.sql`.
+- Marcar **"Pendente"** à mão, com um motivo (`PATCH /:id { pending_reason }`;
+  vazio desmarca): igual ao "Aguardando…" — migrar deixa a ocorrência
+  **pendente** (status 2) com o motivo; finalizada vai para revisão. Exclui o
+  "É comentário" (marcar um desmarca o outro); B.O. escolhido vence. Tabela já
+  criada: `ocpp-link-migration-manual-pending.sql` (depois do `-as-update`).
 
 Migrar trava o B.O. e a ocorrência (`FOR UPDATE`) e recusa se, desde a
 validação, o B.O. ganhou outra ocorrência ou a ocorrência foi finalizada.

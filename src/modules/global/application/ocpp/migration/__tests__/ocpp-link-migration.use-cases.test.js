@@ -91,5 +91,19 @@ describe('migração dos vínculos (casos de uso)', () => {
         await useCases.search('reports', { date: '2024-01-05' });
         expect(migrations.lastSearch).toEqual({ date: '2024-01-05', search: null });
     });
+
+    it('pendência à mão: grava o motivo, desmarca o comentário e migra como pendência; vazio desmarca', async () => {
+        const { useCases, migrations } = setup([line(2, { raw_report_number: 'Cliente desistiu' })]);
+        await useCases.import([FILE], OWNER);
+        await useCases.patch(1, { as_update: true });
+        await useCases.patch(1, { pending_reason: ' Aguardar retorno da loja ' });
+        expect(migrations.row(1)).toMatchObject({ as_update: 0, manual_pending_reason: 'Aguardar retorno da loja', pending_reason: 'Aguardar retorno da loja', status: 'validated' });
+        await useCases.patch(1, { pending_reason: '' });
+        expect(migrations.row(1)).toMatchObject({ manual_pending_reason: null, pending_reason: null, status: 'review' });
+        await useCases.patch(1, { pending_reason: 'Aguardar retorno da loja' });
+        const result = await useCases.migrate({ limit: 5 }, OWNER);
+        expect(result.migrated[0]).toMatchObject({ pending: true, update: false });
+        expect(migrations.pendingMarked).toEqual([10, 'Aguardar retorno da loja']);
+    });
 });
 

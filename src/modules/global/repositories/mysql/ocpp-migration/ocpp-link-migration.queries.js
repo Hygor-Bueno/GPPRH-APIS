@@ -14,7 +14,7 @@ const ROW_COLUMNS = `
     m.override_occurrence_id, m.override_police_report_id,
     m.occurrence_id_fk, o.title AS occurrence_title, DATE_FORMAT(o.occurred_at, '%Y-%m-%d') AS occurrence_date,
     m.police_report_id_fk, pr.report_number AS police_report_number,
-    m.occurrence_candidates, m.police_report_candidates, m.pending_reason, m.as_update,
+    m.occurrence_candidates, m.police_report_candidates, m.pending_reason, m.as_update, m.manual_pending_reason,
     m.status, m.issue_code, m.issue_detail,
     DATE_FORMAT(m.created_at, '%Y-%m-%dT%H:%i:%s') AS created_at,
     DATE_FORMAT(m.updated_at, '%Y-%m-%dT%H:%i:%s') AS updated_at`;

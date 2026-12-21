@@ -16,6 +16,8 @@
  * - Sem número e "BO" vazio/não: a linha é ignorada (não houve B.O.).
  * - Marcada na revisão como comentário (`as_update`): o texto do número vira
  *   atualização da ocorrência ao migrar — também em ocorrência finalizada.
+ * - Pendência marcada à mão na revisão (`manual_pending_reason`): igual ao
+ *   "Aguardando", com o motivo escrito na revisão.
  * - "Aguardando" no número ("Aguardando B.O. - Renato - 08.06"): o B.O. ainda
  *   não saiu. Não procura B.O.; migrar marca a ocorrência como PENDENTE
  *   (status 2) com esse texto em `pending_reason`.
@@ -185,10 +187,22 @@ const csv = (ids) => (ids?.length ? [...new Set(ids)].join(',').slice(0, 255) : 
  */
 const isUpdate = (row) => Boolean(row.as_update) && !row.override_police_report_id;
 
+/**
+ * Pendência marcada à mão na revisão (`manual_pending_reason`): como o
+ * "Aguardando…", migrar deixa a ocorrência pendente com esse motivo. B.O.
+ * escolhido na revisão vence.
+ */
+function manualPendingReason(row) {
+    if (row.override_police_report_id) return null;
+    const text = String(row.manual_pending_reason ?? '').replace(/\s+/g, ' ').trim();
+    return text ? text.slice(0, PENDING_REASON_MAX) : null;
+}
+
 function resolveLink(row, ctx) {
     const branch = branchOf(row, ctx);
-    const asUpdate = isUpdate(row);
-    const pendingReason = asUpdate ? null : awaitingReason(row);
+    const manual = manualPendingReason(row);
+    const asUpdate = !manual && isUpdate(row);
+    const pendingReason = manual ?? (asUpdate ? null : awaitingReason(row));
     const report = asUpdate || pendingReason ? {} : resolveReport(row, branch, ctx);
     if (report.skip) return { resolved: emptyResolution(), issues: [LinkIssue.NoReport], skip: true };
     const occurrence = resolveOccurrence(row, branch, ctx);
@@ -225,5 +239,6 @@ module.exports = {
     hasReportFlag,
     awaitingReason,
     isUpdate,
+    manualPendingReason,
     resolveLink,
 };

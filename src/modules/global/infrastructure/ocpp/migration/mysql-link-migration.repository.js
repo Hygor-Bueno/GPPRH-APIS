@@ -14,7 +14,7 @@ const OQ = require('../../../repositories/mysql/ocpp-migration/ocpp-occurrence-m
 const { UpdateType } = require('../../../domain/ocpp/ocpp.enums');
 const { toDbDateTime } = require('../../../domain/ocpp/ocpp.rules');
 
-const PATCHABLE = ['override_occurrence_id', 'override_police_report_id', 'raw_report_number', 'raw_date', 'as_update'];
+const PATCHABLE = ['override_occurrence_id', 'override_police_report_id', 'raw_report_number', 'raw_date', 'as_update', 'manual_pending_reason'];
 /** `ocpp_occurrences.status` finalizada. */
 const CLOSED = 1;
 /** `ocpp_occurrences.status` pendente. */
