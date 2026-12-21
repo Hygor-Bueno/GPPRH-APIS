@@ -1,7 +1,8 @@
 /**
  * @fileoverview Rotas das migrações TEMPORÁRIAS do OCPP: planilhas de
  * ocorrências (`/occurrences`), B.O.s do legado `GIPP.gbo` (`/police-reports`) e a
- * planilha de vínculos ocorrência × B.O. (`/links`).
+ * planilha de vínculos ocorrência × B.O. (`/links`) e os documentos
+ * complementares dos B.O.s (`/documents`).
  * Roteador próprio só para sair de uma vez (uma linha no `routes.js`) quando
  * a migração terminar — roteiro em `docs/ocpp-migracao-ocorrencias.md`.
  *
@@ -23,6 +24,7 @@ const schema = require('../../schemas/ocpp-migration.schema');
 const occurrences = require('./controllers/ocpp-migration/ocpp-occurrence-migration.controller');
 const reports = require('./controllers/ocpp-migration/ocpp-police-report-migration.controller');
 const links = require('./controllers/ocpp-migration/ocpp-link-migration.controller');
+const documents = require('./controllers/ocpp-migration/ocpp-document-migration.controller');
 
 const router = express.Router();
 
@@ -100,5 +102,20 @@ bo.get('/:id/file', asyncHandler(reports.file));
 bo.patch('/:id/ignore', asyncHandler(reports.ignore));
 bo.patch('/:id/restore', asyncHandler(reports.restore));
 router.use('/police-reports', bo);
+
+// ─── Documentos complementares dos B.O.s ─────────────────────────────────────
+const doc = express.Router();
+doc.get('/summary', asyncHandler(documents.summary));
+doc.post('/files', fileUpload.array('files', MAX_PDFS), asyncHandler(documents.upload));
+doc.post('/validate', asyncHandler(documents.validate));
+doc.post('/migrate', asyncHandler(documents.migrate));
+doc.post('/retry', asyncHandler(documents.retry));
+doc.get('/', validate(schema.listSchema, 'query'), asyncHandler(documents.list));
+doc.get('/:id', asyncHandler(documents.get));
+doc.get('/:id/file', asyncHandler(documents.file));
+doc.patch('/:id', validate(schema.documentPatchSchema), asyncHandler(documents.patch));
+doc.patch('/:id/ignore', asyncHandler(documents.ignore));
+doc.patch('/:id/restore', asyncHandler(documents.restore));
+router.use('/documents', doc);
 
 module.exports = router;

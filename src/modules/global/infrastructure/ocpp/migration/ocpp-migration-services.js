@@ -18,6 +18,8 @@ const { SqlServerCpppEmployeeDirectory } = require('../../cppp/sqlserver-cppp-em
 const { OcppLinkMigrationUseCases } = require('../../../application/ocpp/migration/ocpp-link-migration.use-cases');
 const { MysqlLinkMigrationRepository } = require('./mysql-link-migration.repository');
 const { LINK_SHEET_LAYOUT } = require('../../../domain/ocpp/migration/link-migration.rules');
+const { OcppDocumentMigrationUseCases } = require('../../../application/ocpp/migration/ocpp-document-migration.use-cases');
+const { MysqlDocumentMigrationRepository } = require('./mysql-document-migration.repository');
 const { OcppAttachmentStorage } = require('../ocpp-attachment.storage');
 const { natureUseCases, lookupUseCases } = require('../ocpp-services');
 
@@ -47,4 +49,11 @@ const linkMigrationUseCases = new OcppLinkMigrationUseCases({
     lookup: lookupUseCases,
 });
 
-module.exports = { occurrenceMigrationUseCases, policeReportMigrationUseCases, linkMigrationUseCases };
+/** Documentos complementares dos B.O.s ("1234 - Depoimento.pdf" → comentário com PDF na ocorrência). */
+const documentMigrationUseCases = new OcppDocumentMigrationUseCases({
+    migrations: new MysqlDocumentMigrationRepository(),
+    attachments: new OcppAttachmentStorage(),
+});
+
+module.exports = {
+    documentMigrationUseCases, occurrenceMigrationUseCases, policeReportMigrationUseCases, linkMigrationUseCases };

@@ -25,6 +25,13 @@ const patchSchema = {
 };
 
 /** Correção de uma linha da planilha de vínculos (ocorrência × B.O.). Vazio volta à busca automática. */
+/** Correção de um documento complementar (só desta linha). */
+const documentPatchSchema = {
+    description:   { type: 'string', required: false, maxLength: 500 },
+    legacy_code:   { type: 'number', required: false, min: 1 },
+    occurrence_id: { type: 'number', required: false, min: 0 },
+};
+
 /** Busca da revisão dos vínculos. */
 const linkSearchSchema = {
     date:   { type: 'string', required: false, maxLength: 10 },
@@ -106,6 +113,6 @@ const setReportMapSchema = { ...setMapSchema, kind: REPORT_KIND, source_key: { t
 const deleteReportMapSchema = { ...deleteMapSchema, kind: REPORT_KIND };
 
 module.exports = {
-    listSchema, patchSchema, linkPatchSchema, linkSearchSchema, setMapSchema, deleteMapSchema,
+    listSchema, patchSchema, linkPatchSchema, linkSearchSchema, documentPatchSchema, setMapSchema, deleteMapSchema,
     reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema, managerDeleteSchema, migrationEmployeesSchema, legacyEmployeesSchema,
 };

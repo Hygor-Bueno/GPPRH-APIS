@@ -262,3 +262,28 @@ lista, `GET /:id` com `occurrence_options`/`report_options`, `PATCH /:id`
 `{ occurrence_id?, police_report_id?, report_number?, date? }`, ignore, restore).
 DDL: `ocpp-link-migration-deploy.sql` (exige `pending_reason` em `ocpp_occurrences`; tabela criada antes da pendência: `ALTER TABLE ocpp_link_migration ADD COLUMN pending_reason VARCHAR(500) NULL AFTER police_report_candidates`); remover com `DROP TABLE ocpp_link_migration`.
 
+## Documentos complementares dos B.O.s
+
+Aba "Documentos complementares" da tela dos B.O.s. PDFs com o **código do
+B.O. no legado** (`GIPP.gbo.codigo`) e a descrição no nome:
+`1234 - Depoimento da testemunha.pdf` (hífen, sublinhado, ponto ou espaço
+depois do número; zeros à esquerda saem). O PDF vai para `_files` no envio; o
+mesmo arquivo de novo não duplica.
+
+| Situação | Motivo |
+|---|---|
+| Sem número no início do nome | `NO_CODE` (informe o código na revisão) |
+| Código sem B.O. carregado | `REPORT_NOT_FOUND` |
+| B.O. ainda não migrado | `REPORT_NOT_MIGRATED` |
+| B.O. migrado sem ocorrência | `REPORT_NOT_LINKED` (ligue pela planilha de vínculos e valide de novo — ou escolha a ocorrência na revisão) |
+| Ocorrência escolhida não existe | `OCCURRENCE_NOT_FOUND` |
+
+Migrar grava na ocorrência um **comentário** (atualização) com o texto
+"<descrição> (documento complementar do B.O. <número>)", na data do B.O., e o
+PDF anexado — vale também para ocorrência finalizada (registro histórico).
+Rotas: `/ocpp/migration/documents` (summary, `POST /files` até 20 PDFs,
+validate, migrate, retry, lista, `GET /:id`, `GET /:id/file`, `PATCH /:id
+{ description?, legacy_code?, occurrence_id? }` — `occurrence_id: 0` volta ao
+B.O. —, ignore, restore). DDL: `ocpp-document-migration-deploy.sql`; remover com
+`DROP TABLE ocpp_document_migration` (os comentários e PDFs ficam).
+
