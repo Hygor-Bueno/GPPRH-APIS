@@ -11,6 +11,8 @@
 const { query, execute, transaction, count } = require('../ocpp-mysql.helper');
 const Q = require('../../../repositories/mysql/ocpp-migration/ocpp-link-migration.queries');
 const OQ = require('../../../repositories/mysql/ocpp-migration/ocpp-occurrence-migration.queries');
+/** Histórico da ocorrência (`SQL_INSERT_UPDATE`) — o mesmo SQL do OCPP. */
+const CQ = require('../../../repositories/mysql/ocpp-occurrence.queries');
 const { UpdateType } = require('../../../domain/ocpp/ocpp.enums');
 const { toDbDateTime } = require('../../../domain/ocpp/ocpp.rules');
 
@@ -152,7 +154,7 @@ class MysqlLinkMigrationRepository {
             if (!occurrence) throw new Error('A ocorrência não existe mais.');
             const text = String(row.raw_report_number ?? '').trim();
             if (!text) throw new Error('A linha não tem texto para a atualização.');
-            await execute(OQ.SQL_INSERT_UPDATE, [row.occurrence_id_fk, UpdateType.Update, updateAt, text, userId], conn);
+            await execute(CQ.SQL_INSERT_UPDATE, [row.occurrence_id_fk, UpdateType.Update, updateAt, text, userId], conn);
             const done = await execute(Q.SQL_MARK_MIGRATED, [userId, row.id], conn);
             if (Number(done.affectedRows) !== 1) throw new Error('Linha saiu de "processando" durante a migração.');
         });
@@ -173,7 +175,7 @@ class MysqlLinkMigrationRepository {
             if (status !== PENDING || occurrence.pending_reason !== row.pending_reason) {
                 await execute(Q.SQL_SET_OCCURRENCE_PENDING, [row.pending_reason, userId, row.occurrence_id_fk, status], conn);
                 const note = status === PENDING ? `Pendência alterada: ${row.pending_reason}` : `Ocorrência marcada como pendente: ${row.pending_reason}`;
-                await execute(OQ.SQL_INSERT_UPDATE, [row.occurrence_id_fk, UpdateType.Update, toDbDateTime(new Date()), note, userId], conn);
+                await execute(CQ.SQL_INSERT_UPDATE, [row.occurrence_id_fk, UpdateType.Update, toDbDateTime(new Date()), note, userId], conn);
             }
             const done = await execute(Q.SQL_MARK_MIGRATED, [userId, row.id], conn);
             if (Number(done.affectedRows) !== 1) throw new Error('Linha saiu de "processando" durante a migração.');
