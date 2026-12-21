@@ -35,7 +35,10 @@ async function migrate(req, res) { return respond.ok(res, await useCases.migrate
 /** @route POST /ocpp/migration/links/retry */
 async function retry(req, res) { return respond.ok(res, await useCases.retry()); }
 
-/** @route PATCH /ocpp/migration/links/:id  body: `{ occurrence_id?, police_report_id?, report_number?, date? }` */
+/** @route GET /ocpp/migration/links/search/occurrences|reports?date=&search=  busca para escolher na revisão */
+async function search(req, res, kind) { return respond.ok(res, await useCases.search(kind, req.query)); }
+
+/** @route PATCH /ocpp/migration/links/:id  body: `{ occurrence_id?, police_report_id?, report_number?, date?, as_update? }` */
 async function patch(req, res) { return respond.ok(res, await useCases.patch(req.params.id, req.body ?? {})); }
 
 /** @route PATCH /ocpp/migration/links/:id/ignore */
@@ -44,4 +47,4 @@ async function ignore(req, res) { return respond.ok(res, await useCases.ignore(r
 /** @route PATCH /ocpp/migration/links/:id/restore */
 async function restore(req, res) { return respond.ok(res, await useCases.restore(req.params.id)); }
 
-module.exports = { importFiles, summary, list, get, validate, migrate, retry, patch, ignore, restore };
+module.exports = { importFiles, summary, list, get, validate, migrate, retry, search, patch, ignore, restore };

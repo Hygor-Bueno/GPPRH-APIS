@@ -240,6 +240,16 @@ do Boletim). **Nada é criado**: a ocorrência e o B.O. já estão no OCPP; migr
 | Sem número | "BO" = sim → `REPORT_NUMBER_EMPTY`; vazio/não → linha ignorada (`NO_REPORT`) |
 | "Aguardando" no número | O B.O. ainda não saiu ("Aguardando B.O. - Renato - 08.06"): não procura B.O. e guarda o texto em `pending_reason` (até 500). Migrar deixa a ocorrência **pendente** (status 2) com esse texto e grava no histórico "Ocorrência marcada como pendente: …" (já pendente com outro texto: "Pendência alterada: …"; mesmo texto: nada muda). Escolher um B.O. na revisão volta a linha a ser vínculo |
 
+**Na revisão** dá para:
+- **Buscar** ocorrências (data e/ou número, título ou descrição) e B.O.s (data
+  e/ou número, sem pontuação) e escolher — vale só para a linha
+  (`GET /links/search/occurrences|reports?date=&search=`, até 30).
+- Marcar **"É comentário"** quando o "Nº do B.O." é um texto (`PATCH /:id
+  { as_update: true }`): não procura B.O.; migrar grava o texto como
+  **atualização** da ocorrência (tipo atualização) na data da linha — também
+  em ocorrência finalizada, por ser registro histórico. Escolher um B.O. volta
+  a linha a ser vínculo. Tabela já criada: `ocpp-link-migration-as-update.sql`.
+
 Migrar trava o B.O. e a ocorrência (`FOR UPDATE`) e recusa se, desde a
 validação, o B.O. ganhou outra ocorrência ou a ocorrência foi finalizada.
 Rotas: `/ocpp/migration/links` (summary, import, validate, migrate, retry,

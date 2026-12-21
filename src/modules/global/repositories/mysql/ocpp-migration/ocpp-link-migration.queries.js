@@ -14,7 +14,7 @@ const ROW_COLUMNS = `
     m.override_occurrence_id, m.override_police_report_id,
     m.occurrence_id_fk, o.title AS occurrence_title, DATE_FORMAT(o.occurred_at, '%Y-%m-%d') AS occurrence_date,
     m.police_report_id_fk, pr.report_number AS police_report_number,
-    m.occurrence_candidates, m.police_report_candidates, m.pending_reason,
+    m.occurrence_candidates, m.police_report_candidates, m.pending_reason, m.as_update,
     m.status, m.issue_code, m.issue_detail,
     DATE_FORMAT(m.created_at, '%Y-%m-%dT%H:%i:%s') AS created_at,
     DATE_FORMAT(m.updated_at, '%Y-%m-%dT%H:%i:%s') AS updated_at`;
@@ -103,6 +103,51 @@ const SQL_REPORTS_BY_IDS = `
     SELECT id, report_number, branch_code, DATE_FORMAT(report_date, '%Y-%m-%d') AS report_date, occurrence_id_fk
       FROM ocpp_police_reports WHERE id IN (?)`;
 
+/**
+ * Busca de ocorrências na revisão: data (o dia) e/ou texto — número
+ * (`#123`/`123`), título ou descrição. Mais recentes primeiro.
+ */
+function sqlSearchOccurrences({ date, search }, limit) {
+    const where = [];
+    const params = [];
+    if (date) { where.push('DATE(occurred_at) = ?'); params.push(date); }
+    if (search) {
+        const id = /^#?\d+$/.test(search) ? Number(search.replace('#', '')) : 0;
+        where.push('(id = ? OR title LIKE ? OR description LIKE ?)');
+        params.push(id, `%${search}%`, `%${search}%`);
+    }
+    return {
+        sql: `SELECT id, DATE_FORMAT(occurred_at, '%Y-%m-%d') AS date, branch_code, title, status
+                FROM ocpp_occurrences ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+               ORDER BY occurred_at DESC, id DESC LIMIT ?`,
+        params: [...params, limit],
+    };
+}
+
+/**
+ * Busca de B.O.s na revisão: data do B.O. e/ou número (contém; pontos,
+ * barras, hífens e espaços ignorados dos dois lados).
+ */
+function sqlSearchReports({ date, search }, limit) {
+    const where = [];
+    const params = [];
+    if (date) { where.push('report_date = ?'); params.push(date); }
+    if (search) {
+        // Sem REGEXP_REPLACE (MySQL 5.7): tira a pontuação comum do número.
+        where.push("REPLACE(REPLACE(REPLACE(REPLACE(UPPER(report_number), '.', ''), '/', ''), '-', ''), ' ', '') LIKE ?");
+        params.push(`%${search.toUpperCase().replace(/[./\-\s]/g, '')}%`);
+    }
+    return {
+        sql: `SELECT id, report_number, branch_code, DATE_FORMAT(report_date, '%Y-%m-%d') AS report_date, occurrence_id_fk
+                FROM ocpp_police_reports ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+               ORDER BY report_date DESC, id DESC LIMIT ?`,
+        params: [...params, limit],
+    };
+}
+
+/** Trava a ocorrência (a atualização vinda da planilha só exige que exista). */
+const SQL_LOCK_OCCURRENCE_EXISTS = `SELECT id FROM ocpp_occurrences WHERE id = ? FOR UPDATE`;
+
 function sqlValidatedIds(withIds) {
     return `
         SELECT id FROM ocpp_link_migration
@@ -172,6 +217,9 @@ module.exports = {
     SQL_REPORT_INDEX,
     SQL_OCCURRENCES_BY_IDS,
     SQL_REPORTS_BY_IDS,
+    sqlSearchOccurrences,
+    sqlSearchReports,
+    SQL_LOCK_OCCURRENCE_EXISTS,
     sqlValidatedIds,
     SQL_CLAIM,
     SQL_LINK_REPORT,

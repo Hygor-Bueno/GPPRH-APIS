@@ -14,6 +14,8 @@
  * - B.O.: pelo número entre os B.O.s do OCPP (sem pontuação nem zeros à
  *   esquerda). Mais de um: desempata pela loja.
  * - Sem número e "BO" vazio/não: a linha é ignorada (não houve B.O.).
+ * - Marcada na revisão como comentário (`as_update`): o texto do número vira
+ *   atualização da ocorrência ao migrar — também em ocorrência finalizada.
  * - "Aguardando" no número ("Aguardando B.O. - Renato - 08.06"): o B.O. ainda
  *   não saiu. Não procura B.O.; migrar marca a ocorrência como PENDENTE
  *   (status 2) com esse texto em `pending_reason`.
@@ -35,6 +37,8 @@ const LinkIssue = Object.freeze({
     ReportNotFound: 'REPORT_NOT_FOUND',
     ReportAmbiguous: 'REPORT_AMBIGUOUS',
     ReportLinkedElsewhere: 'REPORT_LINKED_ELSEWHERE',
+    /** Marcada como comentário, mas o campo está vazio. */
+    UpdateTextEmpty: 'UPDATE_TEXT_EMPTY',
     NoReport: 'NO_REPORT',
 });
 
@@ -174,17 +178,27 @@ const csv = (ids) => (ids?.length ? [...new Set(ids)].join(',').slice(0, 255) : 
  * @param {{ branches, maps: {branch: Map}, occurrencesOn: (date) => object[], occurrenceById, reportsByKey: Map, reportById }} ctx
  * @returns {{ resolved: object, issues: string[], skip?: true }}
  */
+/**
+ * Linha marcada na revisão como COMENTÁRIO (o "Nº do B.O." é um texto, não um
+ * número): não procura B.O.; migrar grava o texto como atualização da
+ * ocorrência. B.O. escolhido na revisão vence.
+ */
+const isUpdate = (row) => Boolean(row.as_update) && !row.override_police_report_id;
+
 function resolveLink(row, ctx) {
     const branch = branchOf(row, ctx);
-    const pendingReason = awaitingReason(row);
-    const report = pendingReason ? {} : resolveReport(row, branch, ctx);
+    const asUpdate = isUpdate(row);
+    const pendingReason = asUpdate ? null : awaitingReason(row);
+    const report = asUpdate || pendingReason ? {} : resolveReport(row, branch, ctx);
     if (report.skip) return { resolved: emptyResolution(), issues: [LinkIssue.NoReport], skip: true };
     const occurrence = resolveOccurrence(row, branch, ctx);
     const issues = [];
     if (!row.override_occurrence_id && !rowDate(row)) issues.push(LinkIssue.DateInvalid);
     if (!row.override_occurrence_id && branch.issue) issues.push(branch.issue);
     [occurrence.issue, report.issue].filter(Boolean).forEach((i) => issues.push(i));
-    if (occurrence.id && occurrence.closed) issues.push(LinkIssue.OccurrenceClosed);
+    if (asUpdate && !String(row.raw_report_number ?? '').trim()) issues.push(LinkIssue.UpdateTextEmpty);
+    // Comentário é registro histórico: vale também para ocorrência finalizada.
+    if (occurrence.id && occurrence.closed && !asUpdate) issues.push(LinkIssue.OccurrenceClosed);
     if (occurrence.id && report.id && report.linkedTo && report.linkedTo !== occurrence.id) issues.push(LinkIssue.ReportLinkedElsewhere);
     return {
         resolved: {
@@ -210,5 +224,6 @@ module.exports = {
     reportKey,
     hasReportFlag,
     awaitingReason,
+    isUpdate,
     resolveLink,
 };

@@ -25,11 +25,19 @@ const patchSchema = {
 };
 
 /** Correção de uma linha da planilha de vínculos (ocorrência × B.O.). Vazio volta à busca automática. */
+/** Busca da revisão dos vínculos. */
+const linkSearchSchema = {
+    date:   { type: 'string', required: false, maxLength: 10 },
+    search: { type: 'string', required: false, maxLength: 100 },
+};
+
 const linkPatchSchema = {
     occurrence_id:    { type: 'number', required: false, min: 1 },
     police_report_id: { type: 'number', required: false, min: 1 },
     report_number:    { type: 'string', required: false, maxLength: 100 },
     date:             { type: 'string', required: false, maxLength: 50 },
+    /** O "Nº do B.O." é um comentário: migra como atualização da ocorrência. */
+    as_update:        { type: 'boolean', required: false },
 };
 
 const setMapSchema = {
@@ -96,6 +104,6 @@ const setReportMapSchema = { ...setMapSchema, kind: REPORT_KIND, source_key: { t
 const deleteReportMapSchema = { ...deleteMapSchema, kind: REPORT_KIND };
 
 module.exports = {
-    listSchema, patchSchema, linkPatchSchema, setMapSchema, deleteMapSchema,
+    listSchema, patchSchema, linkPatchSchema, linkSearchSchema, setMapSchema, deleteMapSchema,
     reportPatchSchema, representativeSchema, setReportMapSchema, deleteReportMapSchema, keywordPreviewSchema, managerDeleteSchema, migrationEmployeesSchema, legacyEmployeesSchema,
 };

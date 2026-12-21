@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS ocpp_link_migration (
     police_report_id_fk       INT UNSIGNED  NULL,
     occurrence_candidates     VARCHAR(255)  NULL COMMENT 'ocorrências possíveis — sugestões',
     police_report_candidates  VARCHAR(255)  NULL COMMENT 'B.O.s possíveis — sugestões',
+    as_update                 TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '1 = o "Nº do B.O." é comentário: migra como atualização da ocorrência',
     pending_reason            VARCHAR(500)  NULL COMMENT 'número "Aguardando…": migrar deixa a ocorrência pendente com este texto',
 
     status      ENUM('pending','validated','review','processing','migrated','error','ignored') NOT NULL DEFAULT 'pending',

@@ -65,6 +65,8 @@ lnk.post('/validate', asyncHandler(links.validate));
 lnk.post('/migrate', asyncHandler(links.migrate));
 lnk.post('/retry', asyncHandler(links.retry));
 lnk.get('/', validate(schema.listSchema, 'query'), asyncHandler(links.list));
+lnk.get('/search/occurrences', validate(schema.linkSearchSchema, 'query'), asyncHandler((req, res) => links.search(req, res, 'occurrences')));
+lnk.get('/search/reports', validate(schema.linkSearchSchema, 'query'), asyncHandler((req, res) => links.search(req, res, 'reports')));
 lnk.get('/:id', asyncHandler(links.get));
 lnk.patch('/:id', validate(schema.linkPatchSchema), asyncHandler(links.patch));
 lnk.patch('/:id/ignore', asyncHandler(links.ignore));

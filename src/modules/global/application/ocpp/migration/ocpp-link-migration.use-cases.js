@@ -5,17 +5,20 @@
  * Fluxo: importar (.xlsx em memória → linhas) → validar (acha a ocorrência
  * pela loja + data + título e o B.O. pelo número, entre os que já estão no
  * OCPP) → revisar (sugestões, correção da linha, ignorar) → migrar em lotes
- * (= vincular o B.O. à ocorrência). Nada é criado.
+ * (= vincular o B.O. à ocorrência). Nada é criado — fora a atualização da
+ * ocorrência quando o "Nº do B.O." é um comentário (marcado na revisão).
  *
  * @module modules/global/application/ocpp/migration/ocpp-link-migration.use-cases
  */
 
 const { AppError } = require('../../../../../errors/app.error');
-const { pagination } = require('../../../domain/ocpp/ocpp.rules');
-const { MigrationStatus, MapKind } = require('../../../domain/ocpp/migration/occurrence-migration.rules');
+const { pagination, toDbDateTime } = require('../../../domain/ocpp/ocpp.rules');
+const { MigrationStatus, MapKind, rowDate } = require('../../../domain/ocpp/migration/occurrence-migration.rules');
 const { LinkIssue, reportKey, resolveLink } = require('../../../domain/ocpp/migration/link-migration.rules');
 
 const MAX_FILES = 20;
+const SEARCH_LIMIT = 30;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DEFAULT_BATCH = 5;
 const MAX_BATCH = 100;
 
@@ -34,10 +37,11 @@ function groupBy(list, keyOf) {
 
 class OcppLinkMigrationUseCases {
     /** @param {{ migrations, reader, lookup }} deps - `reader` com o layout da planilha de vínculos. */
-    constructor({ migrations, reader, lookup }) {
+    constructor({ migrations, reader, lookup, now = () => new Date() }) {
         this.migrations = migrations;
         this.reader = reader;
         this.lookup = lookup;
+        this.now = now;
     }
 
     /** Lê os .xlsx (por padrão só a primeira aba), grava as linhas e valida. */
@@ -138,14 +142,43 @@ class OcppLinkMigrationUseCases {
             if (!(await this.migrations.claim(id))) continue;
             const row = await this.migrations.findById(id);
             try {
-                await this.migrations.migrate(row, actor.id);
-                result.migrated.push({ id, occurrence_id: row.occurrence_id_fk, police_report_id: row.police_report_id_fk, pending: Boolean(row.pending_reason) });
+                await this.migrations.migrate(row, actor.id, { updateAt: this._updateAt(row) });
+                result.migrated.push({
+                    id, occurrence_id: row.occurrence_id_fk, police_report_id: row.police_report_id_fk,
+                    pending: Boolean(row.pending_reason), update: Boolean(row.as_update),
+                });
             } catch (error) {
                 await this.migrations.markError(id, error.message);
                 result.failed.push({ id, message: error.message });
             }
         }
         return result;
+    }
+
+    /** Data da atualização vinda de comentário: a da linha (ano pelo cabeçalho); sem ela, agora. */
+    _updateAt(row) {
+        const date = row.as_update ? rowDate(row) : null;
+        return date ? `${date} 00:00:00` : toDbDateTime(this.now());
+    }
+
+    /**
+     * Busca para a revisão: ocorrências (data e/ou número, título ou
+     * descrição) ou B.O.s (data e/ou número). Escolher um grava a escolha só
+     * desta linha (`patch`).
+     * @param {'occurrences'|'reports'} kind
+     * @param {{ date?: string, search?: string }} query
+     */
+    async search(kind, { date, search } = {}) {
+        const filters = {
+            date: ISO_DATE.test(String(date ?? '')) ? date : null,
+            search: String(search ?? '').trim().slice(0, 100) || null,
+        };
+        if (!filters.date && !filters.search) return [];
+        const found = kind === 'reports'
+            ? await this.migrations.searchReports(filters, SEARCH_LIMIT)
+            : await this.migrations.searchOccurrences(filters, SEARCH_LIMIT);
+        const names = await this.lookup.branchNames();
+        return found.map((x) => ({ ...x, branch_name: names.get(String(x.branch_code)) ?? null }));
     }
 
     async retry() {
@@ -179,6 +212,8 @@ class OcppLinkMigrationUseCases {
         if (input.police_report_id !== undefined) changes.override_police_report_id = Number(input.police_report_id) || null;
         if (input.report_number !== undefined) changes.raw_report_number = String(input.report_number ?? '').trim().slice(0, 100) || null;
         if (input.date !== undefined) changes.raw_date = String(input.date ?? '').slice(0, 50) || null;
+        // O "Nº do B.O." é um comentário: vira atualização da ocorrência.
+        if (input.as_update !== undefined) changes.as_update = input.as_update === true ? 1 : 0;
         if (!(await this.migrations.patch(Number(id), changes))) {
             throw new AppError('Esta linha não pode ser corrigida (migrada ou em migração).', 409, { code: 'OCPP_MIGRATION_ROW_LOCKED' });
         }

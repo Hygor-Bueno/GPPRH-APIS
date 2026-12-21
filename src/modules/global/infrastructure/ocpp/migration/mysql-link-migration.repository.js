@@ -3,6 +3,7 @@
  * B.O. Migrar = preencher `ocpp_police_reports.occurrence_id_fk` e dar baixa na
  * linha, na mesma transação, com o B.O. e a ocorrência travados (`FOR UPDATE`).
  * Linha "Aguardando B.O.": em vez de vincular, a ocorrência fica pendente.
+ * Linha marcada como comentário: o texto vira atualização da ocorrência.
  *
  * @module modules/global/infrastructure/ocpp/migration/mysql-link-migration.repository
  */
@@ -13,7 +14,7 @@ const OQ = require('../../../repositories/mysql/ocpp-migration/ocpp-occurrence-m
 const { UpdateType } = require('../../../domain/ocpp/ocpp.enums');
 const { toDbDateTime } = require('../../../domain/ocpp/ocpp.rules');
 
-const PATCHABLE = ['override_occurrence_id', 'override_police_report_id', 'raw_report_number', 'raw_date'];
+const PATCHABLE = ['override_occurrence_id', 'override_police_report_id', 'raw_report_number', 'raw_date', 'as_update'];
 /** `ocpp_occurrences.status` finalizada. */
 const CLOSED = 1;
 /** `ocpp_occurrences.status` pendente. */
@@ -31,6 +32,7 @@ function shapeRow(row) {
         override_police_report_id: toId(row.override_police_report_id),
         occurrence_id_fk: toId(row.occurrence_id_fk),
         police_report_id_fk: toId(row.police_report_id_fk),
+        as_update: Boolean(Number(row.as_update ?? 0)),
     };
 }
 
@@ -106,7 +108,25 @@ class MysqlLinkMigrationRepository {
      * desde a validação, o B.O. foi ligado a outra ocorrência ou a ocorrência
      * foi finalizada.
      */
-    async migrate(row, userId) {
+    /** Busca da revisão (ocorrências). @param {{ date: ?string, search: ?string }} filters */
+    async searchOccurrences(filters, limit) {
+        const { sql, params } = Q.sqlSearchOccurrences(filters, limit);
+        return (await query(sql, params)).map(shapeOccurrence);
+    }
+
+    /** Busca da revisão (B.O.s). @param {{ date: ?string, search: ?string }} filters */
+    async searchReports(filters, limit) {
+        const { sql, params } = Q.sqlSearchReports(filters, limit);
+        return (await query(sql, params)).map(shapeReport);
+    }
+
+    /**
+     * @param {object} row
+     * @param {number} userId
+     * @param {{ updateAt?: string }} [options] - `updateAt`: data da linha (`AAAA-MM-DD HH:MM:SS`) para a atualização
+     */
+    async migrate(row, userId, { updateAt } = {}) {
+        if (row.as_update) return this._addUpdate(row, userId, updateAt);
         if (row.pending_reason) return this._markPending(row, userId);
         return transaction(async (conn) => {
             const [report] = await query(Q.SQL_LOCK_REPORT, [row.police_report_id_fk], conn);
@@ -116,6 +136,23 @@ class MysqlLinkMigrationRepository {
             if (linked && linked !== row.occurrence_id_fk) throw new Error('O B.O. já está vinculado a outra ocorrência.');
             if (Number(occurrence.status) === CLOSED) throw new Error('A ocorrência foi finalizada. Reabra-a para vincular o B.O.');
             await execute(Q.SQL_LINK_REPORT, [row.occurrence_id_fk, userId, row.police_report_id_fk, row.occurrence_id_fk], conn);
+            const done = await execute(Q.SQL_MARK_MIGRATED, [userId, row.id], conn);
+            if (Number(done.affectedRows) !== 1) throw new Error('Linha saiu de "processando" durante a migração.');
+        });
+    }
+
+    /**
+     * Linha marcada "é comentário": o texto do "Nº do B.O." vira uma
+     * ATUALIZAÇÃO da ocorrência (tipo atualização), na data da linha. Sem B.O.
+     * @private
+     */
+    async _addUpdate(row, userId, updateAt) {
+        return transaction(async (conn) => {
+            const [occurrence] = await query(Q.SQL_LOCK_OCCURRENCE_EXISTS, [row.occurrence_id_fk], conn);
+            if (!occurrence) throw new Error('A ocorrência não existe mais.');
+            const text = String(row.raw_report_number ?? '').trim();
+            if (!text) throw new Error('A linha não tem texto para a atualização.');
+            await execute(OQ.SQL_INSERT_UPDATE, [row.occurrence_id_fk, UpdateType.Update, updateAt, text, userId], conn);
             const done = await execute(Q.SQL_MARK_MIGRATED, [userId, row.id], conn);
             if (Number(done.affectedRows) !== 1) throw new Error('Linha saiu de "processando" durante a migração.');
         });

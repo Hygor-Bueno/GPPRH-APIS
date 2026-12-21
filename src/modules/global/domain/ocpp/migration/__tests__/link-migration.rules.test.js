@@ -90,4 +90,16 @@ describe('migração dos vínculos ocorrência × B.O.', () => {
         expect(R.awaitingReason({ raw_report_number: 'Aguardando', override_police_report_id: 101 })).toBeNull();
         expect(R.resolveLink({ ...ROW, raw_date: '2024-01-08', raw_title: 'Roubo', raw_report_number: 'Aguardando B.O.' }, ctx()).issues).toEqual(['OCCURRENCE_CLOSED']);
     });
+
+    it('"É comentário": não procura B.O., aceita ocorrência finalizada e exige texto; B.O. escolhido vence', () => {
+        const comment = R.resolveLink({ ...ROW, raw_report_number: 'Cliente desistiu do registro', as_update: 1 }, ctx());
+        expect(comment).toEqual({
+            resolved: { occurrence_id_fk: 10, police_report_id_fk: null, occurrence_candidates: null, police_report_candidates: null, pending_reason: null },
+            issues: [],
+        });
+        expect(R.resolveLink({ ...ROW, raw_date: '2024-01-08', raw_title: 'Roubo', raw_report_number: 'Aguardando', as_update: 1 }, ctx()).issues).toEqual([]);
+        expect(R.resolveLink({ ...ROW, raw_report_number: ' ', as_update: 1 }, ctx()).issues).toEqual(['UPDATE_TEXT_EMPTY']);
+        expect(R.resolveLink({ ...ROW, as_update: 1, override_police_report_id: 100 }, ctx()).resolved.police_report_id_fk).toBe(100);
+    });
 });
+

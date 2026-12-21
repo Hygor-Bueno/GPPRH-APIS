@@ -20,8 +20,10 @@ class FakeLinks {
     async reportsByIds(ids) { return this.reports.filter((r) => ids.includes(r.id)); }
     async validatedIds(ids, limit) { return this.rows.filter((r) => r.status === 'validated').slice(0, limit).map((r) => r.id); }
     async claim(id) { if (this.row(id).status !== 'validated') return false; this.row(id).status = 'processing'; return true; }
-    async migrate(row) { if (row.pending_reason) { this.pendingMarked = [row.occurrence_id_fk, row.pending_reason]; this.row(row.id).status = 'migrated'; return; } this.reports.find((r) => r.id === row.police_report_id_fk).occurrence_id_fk = row.occurrence_id_fk; this.row(row.id).status = 'migrated'; }
+    async migrate(row, userId, options) { if (row.as_update) { this.updates = [row.occurrence_id_fk, row.raw_report_number, options.updateAt]; this.row(row.id).status = 'migrated'; return; } if (row.pending_reason) { this.pendingMarked = [row.occurrence_id_fk, row.pending_reason]; this.row(row.id).status = 'migrated'; return; } this.reports.find((r) => r.id === row.police_report_id_fk).occurrence_id_fk = row.occurrence_id_fk; this.row(row.id).status = 'migrated'; }
     async markError(id, message) { Object.assign(this.row(id), { status: 'error', issue_detail: message }); }
+    async searchOccurrences(filters) { this.lastSearch = filters; return this.occurrences; }
+    async searchReports(filters) { this.lastSearch = filters; return this.reports; }
     async patch(id, changes) { Object.assign(this.row(id), changes, { status: 'pending' }); return true; }
     row(id) { return this.rows.find((r) => r.id === id); }
 }
@@ -48,7 +50,7 @@ describe('migração dos vínculos (casos de uso)', () => {
         expect(review.report_options.map((r) => r.id)).toEqual([100]);
 
         const result = await useCases.migrate({ limit: 5 }, OWNER);
-        expect(result.migrated).toEqual([{ id: 1, occurrence_id: 10, police_report_id: 100, pending: false }]);
+        expect(result.migrated).toEqual([{ id: 1, occurrence_id: 10, police_report_id: 100, pending: false, update: false }]);
         expect(migrations.reports[0].occurrence_id_fk).toBe(10);
 
         await useCases.patch(2, { occurrence_id: 11 });
@@ -65,8 +67,29 @@ describe('migração dos vínculos (casos de uso)', () => {
         await useCases.import([FILE], OWNER);
         expect(migrations.row(1)).toMatchObject({ status: 'validated', occurrence_id_fk: 10, police_report_id_fk: null, pending_reason: 'Aguardando B.O. - Isaque - 22.05' });
         const result = await useCases.migrate({ limit: 5 }, OWNER);
-        expect(result.migrated).toEqual([{ id: 1, occurrence_id: 10, police_report_id: null, pending: true }]);
+        expect(result.migrated).toEqual([{ id: 1, occurrence_id: 10, police_report_id: null, pending: true, update: false }]);
         expect(migrations.pendingMarked).toEqual([10, 'Aguardando B.O. - Isaque - 22.05']);
+    });
+
+    it('"É comentário" migra o texto como atualização na data da linha', async () => {
+        const { useCases, migrations } = setup([line(2, { raw_report_number: 'Cliente desistiu' })]);
+        await useCases.import([FILE], OWNER);
+        expect(migrations.row(1).status).toBe('review');
+        await useCases.patch(1, { as_update: true });
+        expect(migrations.row(1)).toMatchObject({ as_update: 1, status: 'validated', police_report_id_fk: null });
+        const result = await useCases.migrate({ limit: 5 }, OWNER);
+        expect(result.migrated[0]).toMatchObject({ update: true, police_report_id: null });
+        expect(migrations.updates).toEqual([10, 'Cliente desistiu', '2024-01-05 00:00:00']);
+    });
+
+    it('busca da revisão: sem data nem texto não busca; data inválida é descartada; devolve o nome da filial', async () => {
+        const { useCases, migrations } = setup([]);
+        expect(await useCases.search('occurrences', {})).toEqual([]);
+        const found = await useCases.search('occurrences', { date: '05/01/2024', search: ' furto ' });
+        expect(migrations.lastSearch).toEqual({ date: null, search: 'furto' });
+        expect(found[0]).toMatchObject({ id: 10, branch_name: 'PEG PESE INTERLAGOS' });
+        await useCases.search('reports', { date: '2024-01-05' });
+        expect(migrations.lastSearch).toEqual({ date: '2024-01-05', search: null });
     });
 });
 
