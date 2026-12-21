@@ -206,6 +206,25 @@ as linhas em `SERVICE_PAGES` e as páginas em `pages/Services/OcppPages.tsx`.
 
 O `cnpj` acrescentado à lista de filiais (`ocpp-protheus.queries`) pode ficar.
 
+## Ano das datas pelo cabeçalho da planilha
+
+Data digitada sem ano ("29/12") o Excel completa com o ano em que foi
+digitada — a aba "Ocorrências Lojas 12-2025" chegava com 29/12/2026. A
+validação lê o **período** do nome da aba ("12-2025", "12.25", "Dezembro 2025",
+"dez-25") e, sem ele, do nome do arquivo ("01.12.25 até 31.12.2025"): data fora
+do período cujo dia/mês cabe nele troca **só o ano**; o resto fica como veio
+(`sheet-period.rules`). Vale para as planilhas de ocorrências e a de vínculos;
+a data bruta (`raw_date`) não muda — a corrigida vai para `occurred_at`.
+
+- Linhas não migradas: basta **Validar** (revalida pendentes, em revisão e
+  prontas sem perder correções nem equivalências).
+- **Já migradas**: "Revisar datas migradas" (`GET /occurrences/date-fixes`) lista
+  as ocorrências cuja data o cabeçalho corrige; `POST /occurrences/date-fixes`
+  `{ ids? }` aplica — data da ocorrência e das linhas de histórico que a
+  migração criou, mais uma linha "Data corrigida na migração…". Ocorrência cuja
+  data foi editada depois da migração (`changed`) ou apagada (`missing`) não é
+  tocada. Sem DDL novo.
+
 ## Planilha de vínculos ocorrência × B.O.
 
 Terceira importação da tela das planilhas (aba "Vínculos com B.O."). Planilha

@@ -14,6 +14,7 @@
  */
 
 const { normalize } = require('./text.rules');
+const { sheetPeriod, dateInPeriod } = require('./sheet-period.rules');
 const { matchKeywords, natureText } = require('./keyword-match.rules');
 
 const MigrationStatus = Object.freeze({
@@ -150,6 +151,14 @@ function duplicateKey(date, branchCode, title) {
 }
 
 /**
+ * Data da linha com o ANO acertado pelo período do cabeçalho (nome da aba,
+ * depois do arquivo) — ver `sheet-period.rules`.
+ */
+function rowDate(row) {
+    return dateInPeriod(parseSheetDate(row.raw_date), sheetPeriod(row.file_name, row.sheet_name));
+}
+
+/**
  * Resolve uma linha. A equivalência manual (`maps`) e a correção da linha
  * (`override_*`) vencem a busca automática. Título vazio é completado com o
  * nome da natureza resolvida (a descrição segue inteira na ocorrência).
@@ -160,7 +169,7 @@ function duplicateKey(date, branchCode, title) {
  */
 function resolveRow(row, ctx) {
     const issues = [];
-    const date = parseSheetDate(row.raw_date);
+    const date = rowDate(row);
     if (!date || date > localToday(ctx.now)) issues.push(MigrationIssue.DateInvalid);
 
     const branch = resolveBranch(row, ctx);
@@ -247,6 +256,7 @@ module.exports = {
     normalize,
     mapHeader,
     parseSheetDate,
+    rowDate,
     storeKey,
     matchBranch,
     matchNature,

@@ -22,7 +22,7 @@
  */
 
 const { normalize, haystackOf } = require('./text.rules');
-const { parseSheetDate, storeKey, matchBranch } = require('./occurrence-migration.rules');
+const { rowDate, storeKey, matchBranch } = require('./occurrence-migration.rules');
 
 const LinkIssue = Object.freeze({
     DateInvalid: 'DATE_INVALID',
@@ -128,7 +128,7 @@ function resolveOccurrence(row, branch, ctx) {
         const chosen = ctx.occurrenceById(Number(row.override_occurrence_id));
         return chosen ? { id: chosen.id, closed: Number(chosen.status) === CLOSED } : { issue: LinkIssue.OccurrenceNotFound, candidates: [] };
     }
-    const date = parseSheetDate(row.raw_date);
+    const date = rowDate(row);
     if (!date || !branch.codes.length) return { candidates: [] };
     const sameDay = (ctx.occurrencesOn(date) ?? []).filter((o) => branch.codes.includes(String(o.branch_code)));
     const title = normalize(row.raw_title);
@@ -181,7 +181,7 @@ function resolveLink(row, ctx) {
     if (report.skip) return { resolved: emptyResolution(), issues: [LinkIssue.NoReport], skip: true };
     const occurrence = resolveOccurrence(row, branch, ctx);
     const issues = [];
-    if (!row.override_occurrence_id && !parseSheetDate(row.raw_date)) issues.push(LinkIssue.DateInvalid);
+    if (!row.override_occurrence_id && !rowDate(row)) issues.push(LinkIssue.DateInvalid);
     if (!row.override_occurrence_id && branch.issue) issues.push(branch.issue);
     [occurrence.issue, report.issue].filter(Boolean).forEach((i) => issues.push(i));
     if (occurrence.id && occurrence.closed) issues.push(LinkIssue.OccurrenceClosed);

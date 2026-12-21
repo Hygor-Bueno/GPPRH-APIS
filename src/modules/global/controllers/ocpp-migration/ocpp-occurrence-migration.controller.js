@@ -47,6 +47,16 @@ async function retry(req, res) {
     return respond.ok(res, await occurrenceMigrationUseCases.retry());
 }
 
+/** @route GET /ocpp/migration/occurrences/date-fixes  ocorrências migradas cujo ano o cabeçalho da planilha corrige */
+async function dateFixes(req, res) {
+    return respond.ok(res, await occurrenceMigrationUseCases.dateFixes());
+}
+
+/** @route POST /ocpp/migration/occurrences/date-fixes  body: `{ ids? }` — aplica (só as `ok`) */
+async function applyDateFixes(req, res) {
+    return respond.ok(res, await occurrenceMigrationUseCases.applyDateFixes(req.body ?? {}, req.user));
+}
+
 /** @route PATCH /ocpp/migration/occurrences/:id  body: `{ date?, title?, branch_code?, nature_id?, allow_duplicate? }` */
 async function patch(req, res) {
     return respond.ok(res, await occurrenceMigrationUseCases.patch(req.params.id, req.body ?? {}));
@@ -87,4 +97,4 @@ async function deleteMap(req, res) {
     return respond.ok(res, await occurrenceMigrationUseCases.deleteMap(req.query));
 }
 
-module.exports = { importFiles, summary, list, get, validate, migrate, retry, patch, ignore, restore, unmapped, listMaps, setMap, deleteMap, previewKeyword };
+module.exports = { importFiles, summary, list, get, validate, migrate, retry, dateFixes, applyDateFixes, patch, ignore, restore, unmapped, listMaps, setMap, deleteMap, previewKeyword };

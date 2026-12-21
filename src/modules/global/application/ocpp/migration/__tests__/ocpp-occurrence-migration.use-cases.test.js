@@ -49,6 +49,12 @@ class FakeMigrations {
         return [...counts].map(([raw, total]) => ({ raw, total }));
     }
     async patch(id, changes) { Object.assign(this.row(id), changes, { status: 'pending' }); return true; }
+    async migratedDates() {
+        return this.rows.filter((r) => r.status === 'migrated').map((r) => ({
+            ...r, migrated_by: 1, occurrence_date: this.occurrenceDates?.get(r.occurrence_id_fk) ?? r.occurred_at, occurrence_title: r.raw_title,
+        }));
+    }
+    async fixMigratedDate(fix) { (this.fixes ??= []).push(fix); this.row(fix.id).occurred_at = fix.to; return true; }
     row(id) { return this.rows.find((r) => r.id === id); }
 }
 
@@ -57,9 +63,9 @@ const sheetRow = (row_no, extra = {}) => ({
     raw_title: `Furto de mercadoria ${row_no}`, raw_description: 'Descrição', raw_actions: 'Acionada a PM', ...extra,
 });
 
-function setup(rows) {
+function setup(rows, sheetName = 'Folha1') {
     const migrations = new FakeMigrations();
-    const reader = { read: async (file) => ({ hash: file.hash, name: file.originalname, sheets: [{ name: 'Folha1', rows, error: null }] }) };
+    const reader = { read: async (file) => ({ hash: file.hash, name: file.originalname, sheets: [{ name: sheetName, rows, error: null }] }) };
     const lookup = { branchNames: async () => new Map([['0101', 'PEG PESE INTERLAGOS'], ['0102', 'PEG PESE BOLONHA']]) };
     const natures = { list: async () => [{ id: 8, title: 'Furto' }, { id: 9, title: 'Acidentes com clientes' }] };
     const useCases = new OcppOccurrenceMigrationUseCases({ migrations, reader, natures, lookup, now: () => new Date(2026, 11, 10) });
@@ -136,4 +142,27 @@ describe('migração das planilhas de ocorrências', () => {
         expect(preview).toMatchObject({ matches: 2, unresolved: 2, conflicts: 1, conflict_natures: [9] });
         expect(preview.samples[0]).toEqual({ legacy_code: 92, text: 'Cliente' });
     });
+
+    it('ano pelo cabeçalho: aba "12-2025" acerta 29/12/2026 (Excel) para 2025 na validação', async () => {
+        const { useCases, migrations } = setup([sheetRow(2, { raw_date: '2026-12-29' }), sheetRow(3, { raw_date: '2026-12-05' })], 'Ocorrências Lojas 12-2025');
+        await useCases.import([FILE], OWNER);
+        expect(migrations.rows.map((r) => [r.occurred_at, r.status])).toEqual([['2025-12-29', 'validated'], ['2025-12-05', 'validated']]);
+    });
+
+    it('já migradas: lista as datas que o cabeçalho corrige e aplica só as que ninguém editou', async () => {
+        const { useCases, migrations } = setup([sheetRow(2), sheetRow(3), sheetRow(4)], 'Ocorrências Lojas 12-2025');
+        await useCases.import([FILE], OWNER);
+        // Migradas ANTES da regra: a data ficou com o ano errado.
+        migrations.rows.forEach((r, i) => Object.assign(r, { raw_date: `2026-12-0${i + 1}`, occurred_at: `2026-12-0${i + 1}`, status: 'migrated', occurrence_id_fk: 50 + i }));
+        migrations.occurrenceDates = new Map([[51, '2026-12-20']]);   // a 2ª foi editada depois
+        const fixes = await useCases.dateFixes();
+        expect(fixes.map((f) => [f.id, f.from, f.to, f.state])).toEqual([
+            [1, '2026-12-01', '2025-12-01', 'ok'], [2, '2026-12-20', '2025-12-02', 'changed'], [3, '2026-12-03', '2025-12-03', 'ok'],
+        ]);
+        const result = await useCases.applyDateFixes({}, OWNER);
+        expect(result.fixed.map((f) => f.id)).toEqual([1, 3]);
+        expect(migrations.fixes[0].note).toBe('Data corrigida na migração (ano pelo cabeçalho da planilha): 01/12/2026 → 01/12/2025.');
+        expect((await useCases.dateFixes()).map((f) => f.id)).toEqual([2]);
+    });
 });
+

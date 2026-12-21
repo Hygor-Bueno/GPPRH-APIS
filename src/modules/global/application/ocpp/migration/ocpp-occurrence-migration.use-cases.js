@@ -14,9 +14,9 @@
  */
 
 const { AppError } = require('../../../../../errors/app.error');
-const { pagination } = require('../../../domain/ocpp/ocpp.rules');
+const { pagination, toDbDateTime } = require('../../../domain/ocpp/ocpp.rules');
 const {
-    MigrationStatus, MigrationIssue, MapKind, normalize, resolveRow, duplicateKey, mapKeyOf, originNote, resolveNature,
+    MigrationStatus, MigrationIssue, MapKind, normalize, resolveRow, duplicateKey, mapKeyOf, originNote, resolveNature, rowDate,
 } = require('../../../domain/ocpp/migration/occurrence-migration.rules');
 const { matchKeywords, natureText } = require('../../../domain/ocpp/migration/keyword-match.rules');
 
@@ -25,6 +25,20 @@ const DEFAULT_BATCH = 5;
 const MAX_BATCH = 100;
 
 const cleanIds = (ids) => (Array.isArray(ids) ? [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : []);
+
+const brDate = (iso) => iso.split('-').reverse().join('/');
+
+/** Linha migrada → correção de data proposta (`from` = data da ocorrência hoje). */
+function toDateFix(row) {
+    const to = rowDate(row);
+    const from = row.occurrence_date ?? row.occurred_at;
+    const state = !row.occurrence_date ? 'missing' : row.occurrence_date !== row.occurred_at ? 'changed' : 'ok';
+    return {
+        id: row.id, file_name: row.file_name, sheet_name: row.sheet_name, row_no: row.row_no,
+        title: row.occurrence_title ?? row.raw_title, occurrence_id_fk: row.occurrence_id_fk, migrated_by: row.migrated_by,
+        from, to, state,
+    };
+}
 
 class OcppOccurrenceMigrationUseCases {
     /**
@@ -179,6 +193,35 @@ class OcppOccurrenceMigrationUseCases {
             await this.migrations.markError(id, error.message);
             result.failed.push({ id, message: error.message });
         }
+    }
+
+    // ─── Ano das datas JÁ MIGRADAS (cabeçalho da planilha) ──────────────────
+
+    /**
+     * Revisão das ocorrências já migradas: a data que a linha teria hoje (ano
+     * pelo nome da aba/arquivo) contra a que a ocorrência tem. Só lista as que
+     * mudariam. `state`: `ok` (dá para acertar), `changed` (a data da
+     * ocorrência foi editada depois — não mexe), `missing` (ocorrência apagada).
+     */
+    async dateFixes() {
+        const rows = await this.migrations.migratedDates();
+        return rows.map(toDateFix).filter((fix) => fix.to && fix.to !== fix.from);
+    }
+
+    /**
+     * Acerta as datas listadas por `dateFixes` (todas as `ok`, ou só `ids`).
+     * Cada uma numa transação, com linha no histórico da ocorrência.
+     */
+    async applyDateFixes({ ids } = {}, actor) {
+        const wanted = cleanIds(ids);
+        const fixes = (await this.dateFixes()).filter((f) => f.state === 'ok' && (!wanted.length || wanted.includes(f.id)));
+        const result = { fixed: [], skipped: [] };
+        for (const fix of fixes) {
+            const note = `Data corrigida na migração (ano pelo cabeçalho da planilha): ${brDate(fix.from)} → ${brDate(fix.to)}.`;
+            const done = await this.migrations.fixMigratedDate({ ...fix, note, noteAt: toDbDateTime(this.now()) }, actor.id);
+            (done ? result.fixed : result.skipped).push({ id: fix.id, occurrence_id: fix.occurrence_id_fk });
+        }
+        return result;
     }
 
     /** Erros e "processando" abandonado voltam para validar. */

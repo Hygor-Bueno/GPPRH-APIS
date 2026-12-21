@@ -161,7 +161,43 @@ const SQL_UPSERT_MAP = `
 
 const SQL_DELETE_MAP = `DELETE FROM ocpp_migration_map WHERE kind = ? AND source_key = ?`;
 
+/**
+ * Linhas JÁ MIGRADAS, com a data que a ocorrência tem hoje — para revisar o
+ * ano pelo cabeçalho da planilha (`sheet-period.rules`).
+ */
+const SQL_MIGRATED_DATES = `
+    SELECT m.id, m.file_name, m.sheet_name, m.row_no, m.raw_date, m.raw_title,
+           DATE_FORMAT(m.occurred_at, '%Y-%m-%d') AS occurred_at, m.occurrence_id_fk, m.migrated_by,
+           DATE_FORMAT(o.occurred_at, '%Y-%m-%d') AS occurrence_date, o.title AS occurrence_title
+      FROM ocpp_occurrence_migration m
+      LEFT JOIN ocpp_occurrences o ON o.id = m.occurrence_id_fk
+     WHERE m.status = 'migrated'
+     ORDER BY m.id`;
+
+/** Trava a ocorrência e lê a data de hoje. */
+const SQL_LOCK_OCCURRENCE_DATE = `SELECT DATE_FORMAT(occurred_at, '%Y-%m-%d') AS occurred_on FROM ocpp_occurrences WHERE id = ? FOR UPDATE`;
+
+/** Parâmetros: `[nova data, updated_by, id, data antiga]` — só se ninguém mexeu na data depois. */
+const SQL_FIX_OCCURRENCE_DATE = `
+    UPDATE ocpp_occurrences
+       SET occurred_at = CONCAT(?, ' ', TIME(occurred_at)), updated_by = ?
+     WHERE id = ? AND DATE(occurred_at) = ?`;
+
+/** As linhas do histórico que a própria migração criou (origem e ações), na data antiga. Parâmetros: `[nova, id, migrated_by, antiga]`. */
+const SQL_FIX_MIGRATION_UPDATES = `
+    UPDATE ocpp_occurrence_updates
+       SET action_date = CONCAT(?, ' ', TIME(action_date))
+     WHERE occurrence_id_fk = ? AND created_by = ? AND DATE(action_date) = ?`;
+
+const SQL_FIX_MIGRATION_ROW_DATE = `
+    UPDATE ocpp_occurrence_migration SET occurred_at = ? WHERE id = ? AND status = 'migrated'`;
+
 module.exports = {
+    SQL_MIGRATED_DATES,
+    SQL_LOCK_OCCURRENCE_DATE,
+    SQL_FIX_OCCURRENCE_DATE,
+    SQL_FIX_MIGRATION_UPDATES,
+    SQL_FIX_MIGRATION_ROW_DATE,
     SQL_INSERT_ROWS,
     SQL_SUMMARY,
     sqlListRows,

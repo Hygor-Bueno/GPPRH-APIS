@@ -48,6 +48,8 @@ occ.post('/import', sheets.array('files', 20), asyncHandler(occurrences.importFi
 occ.post('/validate', asyncHandler(occurrences.validate));
 occ.post('/migrate', asyncHandler(occurrences.migrate));
 occ.post('/retry', asyncHandler(occurrences.retry));
+occ.get('/date-fixes', asyncHandler(occurrences.dateFixes));
+occ.post('/date-fixes', asyncHandler(occurrences.applyDateFixes));
 occ.get('/', validate(schema.listSchema, 'query'), asyncHandler(occurrences.list));
 occ.get('/:id', asyncHandler(occurrences.get));
 occ.patch('/:id', validate(schema.patchSchema), asyncHandler(occurrences.patch));

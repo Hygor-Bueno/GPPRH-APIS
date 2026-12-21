@@ -101,6 +101,31 @@ class MysqlOccurrenceMigrationRepository {
         });
     }
 
+    /** Linhas migradas com a data atual da ocorrência (revisão do ano). */
+    async migratedDates() {
+        return (await query(Q.SQL_MIGRATED_DATES)).map((r) => ({
+            ...r, occurrence_id_fk: toId(r.occurrence_id_fk), migrated_by: toId(r.migrated_by),
+        }));
+    }
+
+    /**
+     * Acerta a data de uma ocorrência migrada (e das linhas de histórico que
+     * a migração criou) e registra no histórico. Recusa se a data mudou desde
+     * a revisão (alguém editou) — devolve `false`.
+     * @param {{ id, occurrence_id_fk, migrated_by, from: string, to: string, note: string, noteAt: string }} fix
+     */
+    async fixMigratedDate(fix, userId) {
+        return transaction(async (conn) => {
+            const [current] = await query(Q.SQL_LOCK_OCCURRENCE_DATE, [fix.occurrence_id_fk], conn);
+            if (!current || current.occurred_on !== fix.from) return false;
+            await execute(Q.SQL_FIX_OCCURRENCE_DATE, [fix.to, userId, fix.occurrence_id_fk, fix.from], conn);
+            await execute(Q.SQL_FIX_MIGRATION_UPDATES, [fix.to, fix.occurrence_id_fk, fix.migrated_by, fix.from], conn);
+            await execute(OQ.SQL_INSERT_UPDATE, [fix.occurrence_id_fk, UpdateType.Update, fix.noteAt, fix.note, userId], conn);
+            await execute(Q.SQL_FIX_MIGRATION_ROW_DATE, [fix.to, fix.id], conn);
+            return true;
+        });
+    }
+
     async markError(id, message) {
         await execute(Q.SQL_MARK_ERROR, [String(message).slice(0, 255), id]);
     }
