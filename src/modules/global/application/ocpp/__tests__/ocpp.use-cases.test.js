@@ -485,13 +485,13 @@ describe('boletins de ocorrência', () => {
         await expectError(reports.update(r.id, { representative_mat: '000001' }, null, BO_ONLY), 400, 'OCPP_EMPLOYEE_NOT_FOUND');
     });
 
-    it('filtro por nome do representante vira pares filial+matrícula; sem achado, lista vazia', async () => {
+    it('filtro por nome do representante vira pares filial+matrícula; sem achado no Protheus, ainda busca o nome do GIPP antigo no B.O.', async () => {
         const { reports, reportRepo } = setup();
         await reports.create(NEW_REPORT, PDF, BO_ONLY);
         await reports.list({ representative_name: 'MARIA' });
         expect(reportRepo.lastFilters.representative_keys).toEqual([{ branch_code: '0202', registration: '002351' }]);
-        reportRepo.lastFilters = null;
-        expect(await reports.list({ representative_name: 'NINGUEM' })).toEqual({ items: [], total: 0, page: 1, limit: 20 });
-        expect(reportRepo.lastFilters).toBeNull();
+        expect(reportRepo.lastFilters.representative_name).toBe('MARIA');
+        await reports.list({ representative_name: 'NINGUEM' });
+        expect(reportRepo.lastFilters).toMatchObject({ representative_keys: [], representative_name: 'NINGUEM' });
     });
 });
