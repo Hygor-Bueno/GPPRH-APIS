@@ -43,11 +43,40 @@ function makeFakeLdap(overrides = {}) {
     return Object.assign(ldap, overrides);
 }
 
-function makeUseCases({ repository, protheusRepository, ldapAuthenticator } = {}) {
+/** Listas completas, como `SessionAuthorizationUseCases#loadLists` devolve. */
+const SESSION_LISTS = Object.freeze({ roles: ['ADMIN'], permissions: ['A', 'B'], application_ids: [1, 2] });
+
+function makeFakeSessionAuthorization(overrides = {}) {
+    return {
+        loadLists: jest.fn().mockResolvedValue({
+            roles: [...SESSION_LISTS.roles],
+            permissions: [...SESSION_LISTS.permissions],
+            application_ids: [...SESSION_LISTS.application_ids],
+        }),
+        ...overrides,
+    };
+}
+
+function makeUseCases({ repository, protheusRepository, ldapAuthenticator, sessionAuthorization } = {}) {
     return new AuthUseCases({
         repository: repository ?? makeFakeRepository(),
         protheusRepository: protheusRepository ?? makeFakeProtheusRepository(),
         ldapAuthenticator: ldapAuthenticator ?? makeFakeLdap(),
+        sessionAuthorization: sessionAuthorization ?? makeFakeSessionAuthorization(),
+    });
+}
+
+/**
+ * `count` códigos distintos que, separados por vírgula, somam `joinedBytes`.
+ * O padrão é o catálogo real de 21/12/2026: 112 permissões, 2.168 bytes.
+ */
+function catalogLikeCodes(count = 112, joinedBytes = 2168) {
+    const codeBytes = joinedBytes - (count - 1);
+    const base = Math.floor(codeBytes / count);
+    const extra = codeBytes % count;
+    return Array.from({ length: count }, (_, i) => {
+        const length = base + (i < extra ? 1 : 0);
+        return `P${String(i).padStart(3, '0')}_`.padEnd(length, 'X');
     });
 }
 
@@ -200,6 +229,154 @@ describe('AuthUseCases', () => {
             const [registration, branchCode] = protheusRepository.findUserOrganization.mock.calls[0];
             expect(registration).toBe('123');
             expect(branchCode).toBe('0101');
+        });
+    });
+
+    // GIPP-001: as listas vêm por linhas (`loadLists`), nunca do texto
+    // GROUP_CONCAT da procedure, que corta em 1.024 bytes.
+    describe('listas completas no login (GIPP-001)', () => {
+        let errorSpy;
+        let warnSpy;
+
+        beforeEach(() => {
+            errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+            warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            errorSpy.mockRestore();
+            warnSpy.mockRestore();
+        });
+
+        it('deve carregar as listas pelo id local do usuário autenticado', async () => {
+            const sessionAuthorization = makeFakeSessionAuthorization();
+            await makeUseCases({ sessionAuthorization }).login('fulano', 'senha123');
+            expect(sessionAuthorization.loadLists).toHaveBeenCalledWith(1);
+        });
+
+        it('deve entregar as 112 permissões (2.168 bytes) mesmo com a procedure cortada em 1.024', async () => {
+            const full = catalogLikeCodes();
+            const repository = makeFakeRepository({
+                findUserAuthorization: jest.fn().mockResolvedValue({
+                    ...SESSION_ROW,
+                    permissions: full.join(',').slice(0, 1024),
+                }),
+            });
+            const sessionAuthorization = makeFakeSessionAuthorization({
+                loadLists: jest.fn().mockResolvedValue({ roles: ['TI'], permissions: full, application_ids: [1] }),
+            });
+
+            const result = await makeUseCases({ repository, sessionAuthorization }).login('fulano', 'senha123');
+
+            expect(result.permissions).toEqual(full);
+            expect(result.permissions.join(',')).toHaveLength(2168);
+        });
+
+        it.each([
+            ['U-102 sem dono: 101 códigos', 101],
+            ['U-DONO: 102 códigos com SYSTEM_OWNER por último', 102],
+        ])('%s chegam todos', async (_label, count) => {
+            const codes = catalogLikeCodes(101, 1984);
+            const permissions = count === 102 ? [...codes, 'SYSTEM_OWNER'] : codes;
+            const sessionAuthorization = makeFakeSessionAuthorization({
+                loadLists: jest.fn().mockResolvedValue({ roles: ['TI'], permissions, application_ids: [1] }),
+            });
+
+            const result = await makeUseCases({ sessionAuthorization }).login('fulano', 'senha123');
+
+            expect(result.permissions).toHaveLength(count);
+            expect(result.permissions.includes('SYSTEM_OWNER')).toBe(count === 102);
+        });
+
+        it('deve recusar com 503 AUTH_PERMISSIONS_UNAVAILABLE quando a carga falha (RN07)', async () => {
+            const sessionAuthorization = makeFakeSessionAuthorization({
+                loadLists: jest.fn().mockRejectedValue(Object.assign(new Error('pool esgotado'), { code: 'ETIMEDOUT' })),
+            });
+
+            const promise = makeUseCases({ sessionAuthorization }).login('fulano', 'senha123');
+
+            await expect(promise).rejects.toBeInstanceOf(AppError);
+            await expect(promise).rejects.toMatchObject({
+                statusCode: 503,
+                code: 'AUTH_PERMISSIONS_UNAVAILABLE',
+                message: 'Não foi possível carregar suas permissões. Tente novamente; se continuar, procure a TI.',
+            });
+        });
+
+        it('deve registrar a falha no log com momento login, id, login e causa — sem senha nem lista (RN08)', async () => {
+            const sessionAuthorization = makeFakeSessionAuthorization({
+                loadLists: jest.fn().mockRejectedValue(Object.assign(new Error('Connection lost'), { code: 'PROTOCOL_CONNECTION_LOST' })),
+            });
+
+            await expect(makeUseCases({ sessionAuthorization }).login('fulano', 'senhaSecreta123')).rejects.toThrow();
+
+            expect(errorSpy).toHaveBeenCalledWith('[auth] Falha ao carregar a autorização da sessão', {
+                momento: 'login',
+                user_id: 1,
+                username: 'fulano',
+                causa: 'PROTOCOL_CONNECTION_LOST Connection lost',
+            });
+            const logged = JSON.stringify(errorSpy.mock.calls);
+            expect(logged).not.toContain('senhaSecreta123');
+        });
+
+        it('não deve consultar o Protheus nem montar sessão quando a carga falha', async () => {
+            const protheusRepository = makeFakeProtheusRepository();
+            const sessionAuthorization = makeFakeSessionAuthorization({
+                loadLists: jest.fn().mockRejectedValue(new Error('falhou')),
+            });
+
+            await expect(makeUseCases({ protheusRepository, sessionAuthorization }).login('fulano', 'x')).rejects.toThrow();
+            expect(protheusRepository.findUserOrganization).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['sem papel', { roles: [], permissions: [], application_ids: [1] }],
+            ['sem aplicação', { roles: ['TI'], permissions: ['A'], application_ids: [] }],
+        ])('deve recusar com a mensagem da RN16 quando a leitura vem %s', async (_label, lists) => {
+            const sessionAuthorization = makeFakeSessionAuthorization({ loadLists: jest.fn().mockResolvedValue(lists) });
+
+            await expect(makeUseCases({ sessionAuthorization }).login('fulano', 'x')).rejects.toMatchObject({
+                message: 'O usuário não possui permissão atribuída.',
+                statusCode: 400,
+            });
+            expect(warnSpy).toHaveBeenCalledWith(
+                '[auth] Login recusado: sem papel ou sem aplicação na leitura das listas',
+                expect.objectContaining({ momento: 'login', user_id: 1, username: 'fulano' }),
+            );
+        });
+
+        it('deve aceitar papel sem nenhuma permissão (CA06)', async () => {
+            const sessionAuthorization = makeFakeSessionAuthorization({
+                loadLists: jest.fn().mockResolvedValue({ roles: ['VAZIO'], permissions: [], application_ids: [1] }),
+            });
+
+            const result = await makeUseCases({ sessionAuthorization }).login('fulano', 'x');
+
+            expect(result.permissions).toEqual([]);
+        });
+
+        it('deve repassar a lista sem repetição como o repositório devolve (CA05)', async () => {
+            // O DISTINCT é do SQL: o repositório simulado devolve sem repetir,
+            // e o caso de uso não deve duplicar nem reordenar.
+            const sessionAuthorization = makeFakeSessionAuthorization({
+                loadLists: jest.fn().mockResolvedValue({ roles: ['R1', 'R2'], permissions: ['A', 'B'], application_ids: [1] }),
+            });
+
+            const result = await makeUseCases({ sessionAuthorization }).login('fulano', 'x');
+
+            expect(result.permissions).toEqual(['A', 'B']);
+        });
+
+        it('não deve carregar as listas quando a identidade não confere', async () => {
+            const repository = makeFakeRepository({
+                findUserAuthorization: jest.fn().mockResolvedValue({ ...SESSION_ROW, id: 3 }),
+            });
+            const sessionAuthorization = makeFakeSessionAuthorization();
+
+            await expect(makeUseCases({ repository, sessionAuthorization }).login('fulano', 'x'))
+                .rejects.toMatchObject({ code: 'SESSION_IDENTITY_MISMATCH' });
+            expect(sessionAuthorization.loadLists).not.toHaveBeenCalled();
         });
     });
 });

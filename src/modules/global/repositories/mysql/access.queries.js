@@ -4,8 +4,18 @@
  * Contém todas as queries SQL para gerenciamento de usuários, papéis (roles),
  * permissões e acessos a aplicações no banco `global`.
  *
+ * Listas (papéis do usuário, permissões do usuário e do papel) NÃO usam
+ * `GROUP_CONCAT`: ele corta em 1.024 bytes sem erro (GIPP-001). A linha
+ * principal vem sem a lista, e os pares (chave, valor) vêm numa consulta à
+ * parte; o texto separado por vírgula é montado em `access-list.rules.js`.
+ *
  * @module modules/global/repositories/mysql/access.queries
  */
+
+const {
+    SQL_FIND_USER_PERMISSION_CODES,
+    SQL_FIND_USER_ROLE_NAMES,
+} = require('./session-authorization.queries');
 
 // ─── Usuários ──────────────────────────────────────────────────────────────────
 
@@ -37,11 +47,8 @@ function sqlGetUsers(filters = {}) {
             u.ad_status,
             u.table_protheus,
             u.created_at,
-            u.updated_at,
-            GROUP_CONCAT(DISTINCT r.name ORDER BY r.name SEPARATOR ',') AS roles
+            u.updated_at
         FROM _user u
-        LEFT JOIN _user_roles  ur ON ur.user_id = u.id
-        LEFT JOIN _roles       r  ON r.id       = ur.role_id
         LEFT JOIN _employee    e  ON e.id       = u.id
         WHERE 1=1
     `;
@@ -68,7 +75,24 @@ function sqlGetUsers(filters = {}) {
     return { sql, params };
 }
 
-/** Retorna um usuário pelo ID com seus papéis e permissões expandidos. Parâmetros: [id] */
+/**
+ * Pares (usuário, papel) de todos os usuários — a coluna `roles` de
+ * `GET /access/users`. Lê `_user_roles` inteira (centenas de linhas) mesmo
+ * com a lista filtrada: uma consulta só sai mais barato que filtrar por ids.
+ */
+function sqlGetUserRolePairs() {
+    return `
+        SELECT DISTINCT ur.user_id, r.name
+          FROM _user_roles ur
+          JOIN _roles r ON r.id = ur.role_id
+         ORDER BY ur.user_id, r.name
+    `;
+}
+
+/**
+ * Linha de um usuário, sem as listas. Papéis e permissões vêm de
+ * `sqlGetUserRoleNames` e `sqlGetUserPermissionCodes`. Parâmetros: [id]
+ */
 function sqlGetUserById() {
     return `
         SELECT
@@ -83,17 +107,20 @@ function sqlGetUserById() {
             u.ad_status,
             u.table_protheus,
             u.created_at,
-            u.updated_at,
-            GROUP_CONCAT(DISTINCT r.name  ORDER BY r.name  SEPARATOR ',') AS roles,
-            GROUP_CONCAT(DISTINCT p.code  ORDER BY p.code  SEPARATOR ',') AS permissions
+            u.updated_at
         FROM _user u
-        LEFT JOIN _user_roles       ur ON ur.user_id      = u.id
-        LEFT JOIN _roles            r  ON r.id            = ur.role_id
-        LEFT JOIN _role_permissions rp ON rp.role_id      = r.id
-        LEFT JOIN _permissions      p  ON p.id            = rp.permission_id
         WHERE u.id = ?
-        GROUP BY u.id
     `;
+}
+
+/** Papéis de um usuário, um por linha (`name`). Mesma consulta da sessão. Parâmetros: [user_id] */
+function sqlGetUserRoleNames() {
+    return SQL_FIND_USER_ROLE_NAMES;
+}
+
+/** Permissões de um usuário, uma por linha (`code`). Mesma consulta da sessão. Parâmetros: [user_id] */
+function sqlGetUserPermissionCodes() {
+    return SQL_FIND_USER_PERMISSION_CODES;
 }
 
 /** Parâmetros: [user, password, name, registration, branch_code, ad_status, administrator, table_protheus, created_by, updated_by] */
@@ -158,35 +185,55 @@ const NOT_OWNER_ROLE = `
     )
 `;
 
+/** Papéis, sem as permissões (vêm de `sqlGetRolePermissionPairs`). Fora o de dono. */
 function sqlGetRoles() {
     return `
         SELECT
             r.id,
             r.name,
-            r.description,
-            GROUP_CONCAT(DISTINCT p.code ORDER BY p.code SEPARATOR ',') AS permissions
+            r.description
         FROM _roles r
-        LEFT JOIN _role_permissions rp ON rp.role_id  = r.id
-        LEFT JOIN _permissions      p  ON p.id        = rp.permission_id
         WHERE ${NOT_OWNER_ROLE}
-        GROUP BY r.id
         ORDER BY r.name
     `;
 }
 
-/** Parâmetros: [id] */
+/**
+ * Pares (papel, código) de todos os papéis da lista. O MESMO filtro de dono
+ * da lista de papéis: as permissões do papel dono (inclusive `SYSTEM_OWNER`)
+ * nem saem do banco.
+ */
+function sqlGetRolePermissionPairs() {
+    return `
+        SELECT DISTINCT r.id AS role_id, p.code
+          FROM _roles r
+          JOIN _role_permissions rp ON rp.role_id = r.id
+          JOIN _permissions      p  ON p.id       = rp.permission_id
+         WHERE ${NOT_OWNER_ROLE}
+         ORDER BY r.id, p.code
+    `;
+}
+
+/** Linha de um papel, sem as permissões. Parâmetros: [id] */
 function sqlGetRoleById() {
     return `
         SELECT
             r.id,
             r.name,
-            r.description,
-            GROUP_CONCAT(DISTINCT p.code ORDER BY p.code SEPARATOR ',') AS permissions
+            r.description
         FROM _roles r
-        LEFT JOIN _role_permissions rp ON rp.role_id = r.id
-        LEFT JOIN _permissions      p  ON p.id       = rp.permission_id
         WHERE r.id = ?
-        GROUP BY r.id
+    `;
+}
+
+/** Pares (papel, código) de um papel. Parâmetros: [role_id] */
+function sqlGetRolePermissionPairsByRole() {
+    return `
+        SELECT DISTINCT rp.role_id, p.code
+          FROM _role_permissions rp
+          JOIN _permissions p ON p.id = rp.permission_id
+         WHERE rp.role_id = ?
+         ORDER BY rp.role_id, p.code
     `;
 }
 
@@ -363,7 +410,10 @@ module.exports = {
     // Usuários
     PATCH_USER_FIELDS,
     sqlGetUsers,
+    sqlGetUserRolePairs,
     sqlGetUserById,
+    sqlGetUserRoleNames,
+    sqlGetUserPermissionCodes,
     sqlInsertUser,
     sqlUpdateUser,
     sqlUpdateUserPassword,
@@ -371,7 +421,9 @@ module.exports = {
     sqlDeactivateUser,
     // Roles
     sqlGetRoles,
+    sqlGetRolePermissionPairs,
     sqlGetRoleById,
+    sqlGetRolePermissionPairsByRole,
     sqlInsertRole,
     sqlInsertRoleWithId,
     sqlUpdateRole,

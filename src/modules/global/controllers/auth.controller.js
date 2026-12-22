@@ -7,11 +7,14 @@ const { AuthUseCases } = require('../application/auth/auth.use-cases');
 const { MysqlAuthRepository } = require('../infrastructure/auth/mysql-auth.repository');
 const { SqlServerProtheusEmployeeRepository } = require('../infrastructure/auth/sqlserver-protheus-employee.repository');
 const { LdapAuthenticatorAdapter } = require('../infrastructure/auth/ldap-authenticator.adapter');
+const { sharedSessionAuthorization } = require('../infrastructure/auth/session-authorization.shared');
+const { toTokenClaims } = require('../domain/auth/login-payload.mapper');
 
 const useCases = new AuthUseCases({
   repository: new MysqlAuthRepository(),
   protheusRepository: new SqlServerProtheusEmployeeRepository(),
   ldapAuthenticator: new LdapAuthenticatorAdapter(),
+  sessionAuthorization: sharedSessionAuthorization(),
 });
 
 const isProd = process.env.NODE_ENV === 'production';
@@ -24,16 +27,25 @@ const cookieOpts = maxAge => ({
   ...(maxAge && { maxAge: parseTime(maxAge) })
 });
 
+/**
+ * Os tokens levam só a identidade (`toTokenClaims`): `roles`, `permissions` e
+ * `application_ids` ficam fora e são carregados pelo servidor a cada token
+ * (`auth-session.service`). Com as listas completas dentro, os dois cookies do
+ * maior usuário chegariam perto do limite de cabeçalho dos Apaches (GIPP-001).
+ * O `userRole` continua com os papéis, agora todos.
+ */
 async function createSession(res, payload) {
+  const claims = toTokenClaims(payload);
+
   res.cookie(
     'accessToken',
-    authService.generateAccessToken(payload),
+    authService.generateAccessToken(claims),
     cookieOpts(process.env.COOKIE_MAX_AGE_ACCESS)
   );
 
   res.cookie(
     'refreshToken',
-    authService.generateRefreshToken(payload),
+    authService.generateRefreshToken(claims),
     cookieOpts(process.env.COOKIE_MAX_AGE_REFRESH)
   );
 

@@ -9,6 +9,10 @@ const { User } = require('../../domain/user.entity');
 const { verifyPassword, hashPassword } = require('../../domain/auth/password.utils');
 const { generateTemporaryPassword } = require('../../domain/auth/temporary-password');
 const { mapUserWithOrganization } = require('../../domain/auth/login-payload.mapper');
+const { LOAD_MOMENT, logLoadFailure } = require('./session-authorization.use-cases');
+
+/** Mesma mensagem da recusa da procedure (RN16): sem papel ou sem aplicação não entra. */
+const NO_PERMISSION_ASSIGNED_MESSAGE = 'O usuário não possui permissão atribuída.';
 
 class AuthUseCases {
     /**
@@ -16,12 +20,14 @@ class AuthUseCases {
      *   repository: import('./ports/auth-repository.port').AuthRepositoryPort,
      *   protheusRepository: import('./ports/protheus-employee-repository.port').ProtheusEmployeeRepositoryPort,
      *   ldapAuthenticator: import('./ports/ldap-authenticator.port').LdapAuthenticatorPort,
+     *   sessionAuthorization: import('./session-authorization.use-cases').SessionAuthorizationUseCases,
      * }} deps
      */
-    constructor({ repository, protheusRepository, ldapAuthenticator }) {
+    constructor({ repository, protheusRepository, ldapAuthenticator, sessionAuthorization }) {
         this.repository = repository;
         this.protheusRepository = protheusRepository;
         this.ldapAuthenticator = ldapAuthenticator;
+        this.sessionAuthorization = sessionAuthorization;
     }
 
     /**
@@ -246,6 +252,7 @@ class AuthUseCases {
                 code: 'SESSION_IDENTITY_MISMATCH',
             });
         }
+        const lists = await this._loadSessionLists(userId, userData.user);
         // A filial vai junto porque a matrícula não é única entre empresas: sem
         // ela a busca no Protheus pode devolver o vínculo de outra pessoa, e a
         // sessão herdaria empresa e centro de custo errados.
@@ -253,7 +260,47 @@ class AuthUseCases {
             userData.registration,
             userData.branch_code,
         );
-        return mapUserWithOrganization(userData, orgData);
+        return mapUserWithOrganization(userData, orgData, lists);
+    }
+
+    /**
+     * Papéis, permissões e aplicações completos, lidos por linhas (GIPP-001).
+     *
+     * As colunas de mesmo nome da `sp_get_user_authorization` vêm de
+     * `GROUP_CONCAT` e cortam em 1.024 bytes sem erro; não são usadas.
+     * - Falha do banco: login recusado com 503 `AUTH_PERMISSIONS_UNAVAILABLE`,
+     *   nunca sessão com lista parcial ou vazia (RN07), e a causa vai para o
+     *   log (RN08). Nenhum cookie é emitido: o erro sai antes do `createSession`.
+     * - Sem papel ou sem aplicação (retirada no mesmo instante, entre a
+     *   procedure e esta leitura): a mesma recusa da procedure (RN16).
+     *
+     * @private
+     * @param {number} userId
+     * @param {string} username - só para o log.
+     */
+    async _loadSessionLists(userId, username) {
+        let lists;
+        try {
+            lists = await this.sessionAuthorization.loadLists(userId);
+        } catch (error) {
+            logLoadFailure({ momento: LOAD_MOMENT.LOGIN, userId: Number(userId), username, error });
+            throw new AppError(
+                'Não foi possível carregar suas permissões. Tente novamente; se continuar, procure a TI.',
+                503,
+                { code: 'AUTH_PERMISSIONS_UNAVAILABLE' },
+            );
+        }
+        if (lists.roles.length === 0 || lists.application_ids.length === 0) {
+            console.warn('[auth] Login recusado: sem papel ou sem aplicação na leitura das listas', {
+                momento: LOAD_MOMENT.LOGIN,
+                user_id: Number(userId),
+                username,
+                papeis: lists.roles.length,
+                aplicacoes: lists.application_ids.length,
+            });
+            throw new AppError(NO_PERMISSION_ASSIGNED_MESSAGE);
+        }
+        return lists;
     }
 }
 

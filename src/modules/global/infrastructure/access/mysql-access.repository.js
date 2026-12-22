@@ -11,15 +11,21 @@
 const { poolGlobal } = require('../../../../config/mysql');
 const { AppError } = require('../../../../errors/app.error');
 const { AccessRepositoryPort } = require('../../application/access/ports/access-repository.port');
+const { groupAsText, attachListText, listAsText } = require('../../domain/access/access-list.rules');
 const {
     sqlGetUsers,
+    sqlGetUserRolePairs,
     sqlGetUserById,
+    sqlGetUserRoleNames,
+    sqlGetUserPermissionCodes,
     sqlInsertUser,
     sqlUpdateUser,
     sqlPatchUser,
     sqlDeactivateUser,
     sqlGetRoles,
+    sqlGetRolePermissionPairs,
     sqlGetRoleById,
+    sqlGetRolePermissionPairsByRole,
     sqlInsertRole,
     sqlInsertRoleWithId,
     sqlUpdateRole,
@@ -71,6 +77,29 @@ class MysqlAccessRepository extends AccessRepositoryPort {
         }
     }
 
+    /**
+     * @private Várias leituras na MESMA conexão, uma depois da outra (linha
+     * principal + pares da lista). Mesma tradução de erro do `_execute`; a
+     * conexão volta ao pool no `finally`.
+     * @param {(run: (sql: string, params?: any[]) => Promise<any>) => Promise<any>} work
+     */
+    async _read(work) {
+        const conn = await poolGlobal.getConnection();
+        try {
+            return await work(async (sql, params = []) => {
+                const [rows] = await conn.execute(sql, params);
+                return rows;
+            });
+        } catch (error) {
+            throw new AppError('Erro ao acessar o banco de dados', 500, {
+                code: error.code || 'MYSQL_ERROR',
+                details: error,
+            });
+        } finally {
+            conn.release();
+        }
+    }
+
     /** @private Executa múltiplas queries dentro de uma transação, com rollback automático. */
     async _transaction(queries) {
         const conn = await poolGlobal.getConnection();
@@ -93,14 +122,33 @@ class MysqlAccessRepository extends AccessRepositoryPort {
 
     // ─── Usuários ───────────────────────────────────────────────────────────
 
+    /** Usuários com `roles` em texto separado por vírgula (`null` sem papel). */
     async findUsers(filters) {
         const { sql, params } = sqlGetUsers(filters);
-        return this._execute(sql, params);
+        return this._read(async run => {
+            const users = await run(sql, params);
+            const roles = groupAsText(await run(sqlGetUserRolePairs()), 'user_id', 'name');
+            return attachListText(users, roles, 'roles');
+        });
     }
 
+    /**
+     * Usuário com `roles` e `permissions` em texto, completos. É a lista que
+     * a trava de dono (`assertCanManageUser`) lê do alvo: cortada, um dono
+     * com muitas permissões deixaria de ser reconhecido como dono.
+     */
     async findUserById(id) {
-        const rows = await this._execute(sqlGetUserById(), [id]);
-        return rows[0] ?? null;
+        return this._read(async run => {
+            const [user] = await run(sqlGetUserById(), [id]);
+            if (!user) return null;
+            const roleRows = await run(sqlGetUserRoleNames(), [id]);
+            const permissionRows = await run(sqlGetUserPermissionCodes(), [id]);
+            return {
+                ...user,
+                roles: listAsText(roleRows.map(row => row.name)),
+                permissions: listAsText(permissionRows.map(row => row.code)),
+            };
+        });
     }
 
     async insertUser(data, createdBy) {
@@ -174,13 +222,23 @@ class MysqlAccessRepository extends AccessRepositoryPort {
 
     // ─── Papéis (Roles) ─────────────────────────────────────────────────────
 
+    /** Papéis (fora o de dono) com `permissions` em texto, completo. */
     async findRoles() {
-        return this._execute(sqlGetRoles());
+        return this._read(async run => {
+            const roles = await run(sqlGetRoles());
+            const permissions = groupAsText(await run(sqlGetRolePermissionPairs()), 'role_id', 'code');
+            return attachListText(roles, permissions, 'permissions');
+        });
     }
 
     async findRoleById(id) {
-        const rows = await this._execute(sqlGetRoleById(), [id]);
-        return rows[0] ?? null;
+        return this._read(async run => {
+            const [role] = await run(sqlGetRoleById(), [id]);
+            if (!role) return null;
+            const permissions = groupAsText(await run(sqlGetRolePermissionPairsByRole(), [id]), 'role_id', 'code');
+            const [withPermissions] = attachListText([role], permissions, 'permissions');
+            return withPermissions;
+        });
     }
 
     async insertRole(data) {
