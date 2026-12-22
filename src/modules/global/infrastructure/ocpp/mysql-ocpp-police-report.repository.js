@@ -25,6 +25,8 @@ function shape(row) {
         branch_code: row.branch_code,
         representative_branch_code: row.representative_branch_code,
         representative_mat: row.representative_mat,
+        representative_legacy_code: row.representative_legacy_code,
+        representative_legacy_name: row.representative_legacy_name,
         file_id_fk: toId(row.file_id_fk),
         file_name: row.file_name ?? null,
         file_type: row.file_type ?? null,

@@ -16,7 +16,7 @@ const REPORT_COLUMNS = `
     r.id, r.occurrence_id_fk, o.title AS occurrence_title, o.status AS occurrence_status,
     r.nature_id_fk, n.title AS nature_title,
     r.report_number, ${localDateTime('r.report_date')}, r.branch_code,
-    r.representative_branch_code, r.representative_mat, r.representative_legacy_name,
+    r.representative_branch_code, r.representative_mat, r.representative_legacy_code, r.representative_legacy_name,
     r.file_id_fk, f.file_name, f.file_type,
     r.created_by, cu.name AS created_by_name, r.updated_by, uu.name AS updated_by_name,
     ${localDateTime('r.created_at')}, ${localDateTime('r.updated_at')}
@@ -68,6 +68,7 @@ function addRepresentativeName(add, { representative_keys: keys, representative_
 
 function sqlListReports(filters, { limit, offset }) {
     const { where, params } = buildReportWhere(filters);
+    console.log(REPORT_COLUMNS)
     return {
         sql: `
             SELECT ${REPORT_COLUMNS}
