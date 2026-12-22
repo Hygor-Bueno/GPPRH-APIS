@@ -22,6 +22,10 @@ const { AppError }    = require('../../../errors/app.error');
  * não existisse — e só é servido pela rota do próprio módulo, com permissão
  * (`GET /cppp/adjustments/:id/attachment`).
  *
+ * `OCPP`: PDF de boletim de ocorrência (dados pessoais) e anexos das
+ * ocorrências — saem só por `GET /ocpp/police-reports/:id/file` e
+ * `GET /ocpp/occurrences/:id/updates/:updateId/file`, com permissão.
+ * 
  * `ACPP`: planilha e PDF das análises de Lucratividade trazem margem e custo,
  * que são do comercial. Saem só por `GET /acpp/reports/:id/{xlsx,pdf}`, com
  * `ACPP_USE`.
@@ -34,7 +38,7 @@ const { AppError }    = require('../../../errors/app.error');
  * enviados por outro módulo, o registro é o antigo e não fica restrito — mas
  * aí o conteúdo já estava exposto antes.
  */
-const RESTRICTED_MODULES = new Set(['CPPP', 'ACPP', 'MAIL']);
+const RESTRICTED_MODULES = new Set(['CPPP', 'OCPP','ACPP', 'MAIL']);
 
 function assertServableHere(record) {
     const module = /^storage\/uploads\/([A-Z]{2,8})\//.exec(String(record?.file_path ?? ''))?.[1];
