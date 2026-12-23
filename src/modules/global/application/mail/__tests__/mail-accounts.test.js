@@ -92,7 +92,7 @@ describe('MailSenderRunner — caixa do colaborador', () => {
         expect(message.html).toContain('<p>oi</p>');
         expect(message.html).toContain('Analista');
         expect(message.html).toContain('www.pegpese.test');
-        expect(message.attachments).toEqual([expect.objectContaining({ cid: LOGO_CID })]);
+        expect(message.attachments).toContainEqual(expect.objectContaining({ cid: LOGO_CID }));
     });
 
     it('grava a cópia em Enviados com a mensagem crua e anota a pasta', async () => {
@@ -219,8 +219,13 @@ describe('MailAccountUseCases.resolveSender', () => {
         const out = await useCases.resolveSender(USER, undefined);
         expect(out).toEqual({
             accountId: 5, fromAddress: 'bi@pegpese.test', fromName: 'Ana Souza · B.I.',
-            signature: { name: 'Ana Souza', job_title: 'Analista', department: 'B.I.', email: 'bi@pegpese.test', phone: 'r. 21' },
+            signature: { name: 'Ana Souza', job_title: 'Analista', department: 'B.I.', email: 'bi@pegpese.test', whatsapp: null, phone: 'r. 21' },
         });
+    });
+
+    it('celular da pessoa vira WhatsApp e aparece junto com o telefone da caixa', async () => {
+        const { useCases } = setupUseCases({ senders: [sender({ user_phone: '11 9 1234-5678' })] });
+        expect((await useCases.resolveSender(USER, 5)).signature).toMatchObject({ whatsapp: '11 9 1234-5678', phone: '3333' });
     });
 
     it('telefone: ramal da pessoa vence o da caixa; caixa pessoal não mostra departamento', async () => {

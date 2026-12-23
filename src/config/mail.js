@@ -42,6 +42,7 @@ const DEFAULT_IMAP_POLL_SECONDS = 120;
 const DEFAULT_IMAP_BATCH = 50;
 const DEFAULT_IMAP_MAX_MESSAGE_MB = 25;
 const DEFAULT_IMAP_ACCOUNTS_DAYS = 30;
+const DEFAULT_SIGNATURE_SITE = 'www.pegpese.com.br';
 const DEFAULT_SIGNATURE_NOTICE = 'Esta mensagem pode conter informações confidenciais. Se você a recebeu por engano, avise o remetente e apague-a.';
 
 /** Variáveis sem as quais não dá para enviar. */
@@ -149,8 +150,8 @@ function loadMailConfig(env = process.env) {
         // Assinatura dos e-mails enviados por caixa de colaborador.
         signature: Object.freeze({
             enabled: flag(env.MAIL_SIGNATURE_ENABLED, true),
-            site: text(env.MAIL_SIGNATURE_SITE),
-            // Ausente = aviso padrão; presente e vazio = sem aviso.
+            // Ausente = valor padrão; presente e vazio = sem site / sem aviso.
+            site: env.MAIL_SIGNATURE_SITE === undefined ? DEFAULT_SIGNATURE_SITE : text(env.MAIL_SIGNATURE_SITE),
             notice: env.MAIL_SIGNATURE_NOTICE === undefined ? DEFAULT_SIGNATURE_NOTICE : text(env.MAIL_SIGNATURE_NOTICE),
         }),
     });

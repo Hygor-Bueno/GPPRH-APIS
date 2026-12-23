@@ -344,9 +344,13 @@ lá). Quem não tem caixa ligada continua saindo pela caixa do sistema.
   `_user` não muda.
 - **Caixa compartilhada** (departamento: `bi@`, `suporte.ti@`): o "De:" sai
   como `Pessoa · Caixa` e a assinatura mostra o departamento.
-- **Assinatura Peg Pese** (tabelas e estilos inline, logo embutido por
-  `cid:`) com nome, cargo, departamento, telefone, e-mail e site. Telefone:
-  ramal da pessoa, senão o da caixa. Só nos envios por caixa de colaborador.
+- **Assinatura Peg Pese** (modelo do Hygor, 23/12/2026; tabelas e estilos inline,
+  imagens embutidas por `cid:`, 13 KB) com faixa, logo, nome, cargo, departamento,
+  WhatsApp, telefone, e-mail, site e o rodapé fixo da empresa (redes, LinkedIn e
+  endereço, em `COMPANY`). O número da pessoa vence o da caixa; **celular** (DDD + 9
+  dígitos) sai com o ícone do WhatsApp, junto com o telefone da caixa. Fonte: Century
+  Gothic (a Montserrat do modelo não existe nos programas de e-mail). Só nos envios
+  por caixa de colaborador.
 - **Escolha no envio:** `GET /mail/settings` devolve `senders` (as caixas da
   pessoa, a padrão primeiro). `POST /mail` aceita `account_id`: ausente = a
   padrão (se fora do ar, outra dela que esteja no ar); caixa que não é dela =
@@ -413,7 +417,7 @@ lá). Quem não tem caixa ligada continua saindo pela caixa do sistema.
 | `infrastructure/mail/mysql-mail-account.repository.js` | adapter MySQL |
 | `application/mail/mail-account.use-cases.js` | gestão (TI), teste de conexão, escolha do remetente |
 | `infra/mail/mail-credentials.cipher.js` | AES-256-GCM da senha |
-| `infra/mail/mail-signature.js` + `assets/logo-pegpese-assinatura.png` | assinatura HTML/texto |
+| `infra/mail/mail-signature.js` + `assets/*.png` | assinatura HTML/texto |
 | `infra/mail/mail.service.js` | `send(msg, {account, keepCopy})`, `verifyAccount` |
 | `infra/mail/mail-imap.client.js` | `findSentFolder`, `appendSent` |
 | `docs/mail-assinatura/` | prévia e logo originais da assinatura |

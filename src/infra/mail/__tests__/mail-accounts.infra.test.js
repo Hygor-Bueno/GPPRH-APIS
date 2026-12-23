@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { loadMailConfig } = require('../../../config/mail');
 const { MailCredentialsCipher, MAX_PASSWORD_LENGTH } = require('../mail-credentials.cipher');
 const {
-    renderSignature, applySignature, senderDisplayName, previewSignature, textToHtml, LOGO_CID,
+    renderSignature, applySignature, senderDisplayName, previewSignature, textToHtml, isMobile, LOGO_CID,
 } = require('../mail-signature');
 const { MailService } = require('../mail.service');
 
@@ -91,12 +91,42 @@ describe('assinatura', () => {
         expect(html).not.toContain('null');
     });
 
-    it('applySignature: entra antes do </body> e leva o logo como anexo inline', () => {
+    it('modelo: celular com WhatsApp, telefone, e-mail e rodapé da empresa', () => {
+        const { html, text } = renderSignature({ ...DATA, whatsapp: '11 9 1234-5678', phone: '11 3333-0000' }, { site: 'www.pegpese.com.br' });
+        expect(html).toContain('href="https://wa.me/5511912345678"');
+        expect(html).toContain('href="tel:1133330000"');
+        expect(html).toContain('company/pegpesehortifruti');
+        expect(html).toContain('Av. Interlagos');
+        expect(text).toContain('WhatsApp: 11 9 1234-5678');
+    });
+
+    it('nome todo em maiúsculas sai em caixa normal; o resto fica como está', () => {
+        const nameOf = (name) => renderSignature({ name, email: 'a@pegpese.test' }).text.split('\n')[1];
+        expect(nameOf('ANA MARIA DOS SANTOS')).toBe('Ana Maria dos Santos');
+        expect(nameOf('JOÃO D\'ÁVILA')).toBe('João D\'Ávila');
+        expect(nameOf('Ana McDonald')).toBe('Ana McDonald');
+    });
+
+    it('celular é reconhecido pelo número, com ou sem código do país', () => {
+        expect(['11 9 1234-5678', '(11) 91234-5678', '+55 11 91234-5678', '011 91234-5678'].every(isMobile)).toBe(true);
+        expect(['11 3333-0000', '(16) 3333-0000 r. 21', 'r. 21', '91234-5678', '', null].some(isMobile)).toBe(false);
+    });
+
+    it('cada imagem citada no HTML vai anexada, e só elas', () => {
+        const { html, attachments } = applySignature({ html: '<p>Oi</p>' }, DATA, { site: 'www.pegpese.com.br' });
+        const cited = [...html.matchAll(/src="cid:([^"]+)"/g)].map((match) => match[1]);
+        expect(attachments.map((a) => a.cid).sort()).toEqual([...cited].sort());
+        expect(new Set(cited).size).toBe(cited.length);
+        expect(cited).not.toContain('whatsapp-pegpese@gipp');
+        expect(attachments.reduce((total, a) => total + a.content.length, 0)).toBeLessThan(20 * 1024);
+    });
+
+    it('applySignature: entra antes do </body> e leva as imagens como anexo inline', () => {
         const out = applySignature({ html: '<html><body><p>Oi</p></body></html>', text: 'Oi' }, DATA, {});
         expect(out.html.indexOf('Oi')).toBeLessThan(out.html.indexOf('Ana &lt;Souza&gt;'));
         expect(out.html.trim().endsWith('</html>')).toBe(true);
         expect(out.text.startsWith('Oi')).toBe(true);
-        expect(out.attachments).toEqual([expect.objectContaining({ cid: LOGO_CID, contentType: 'image/png', content: expect.any(Buffer) })]);
+        expect(out.attachments).toContainEqual(expect.objectContaining({ cid: LOGO_CID, contentType: 'image/png', content: expect.any(Buffer) }));
     });
 
     it('corpo só texto vira HTML escapado para levar a assinatura', () => {
@@ -108,6 +138,7 @@ describe('assinatura', () => {
 
     it('prévia usa data: no lugar do cid', () => {
         expect(previewSignature(DATA, {}).html).toContain('data:image/png;base64,');
+        expect(previewSignature(DATA, {}).html).not.toContain('cid:');
     });
 
     it('De: na caixa compartilhada mostra "Pessoa · Caixa"', () => {

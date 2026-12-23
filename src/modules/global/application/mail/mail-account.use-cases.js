@@ -22,7 +22,7 @@
 const { AppError } = require('../../../../errors/app.error');
 const { isValidEmail } = require('../../../../infra/mail/mail.service');
 const { classifyMailError } = require('../../../../infra/mail/mail.errors');
-const { senderDisplayName, previewSignature } = require('../../../../infra/mail/mail-signature');
+const { senderDisplayName, previewSignature, isMobile } = require('../../../../infra/mail/mail-signature');
 const { formatJobTitle } = require('../../domain/mail/job-title.rules');
 
 const notFound = () => new AppError('Caixa de e-mail não encontrada.', 404, { code: 'MAIL_ACCOUNT_NOT_FOUND' });
@@ -291,7 +291,7 @@ class MailAccountUseCases {
         return this.signaturePreview(Number(accountId), user.id);
     }
 
-    /** Prévia da assinatura de uma pessoa nesta caixa (logo em `data:`). */
+    /** Prévia da assinatura de uma pessoa nesta caixa (imagens em `data:`). */
     async signaturePreview(accountId, userId) {
         const account = await this.repository.findById(accountId);
         if (!account) throw notFound();
@@ -307,13 +307,20 @@ class MailAccountUseCases {
 
     // ─── envio ───────────────────────────────────────────────────────────────
 
+    /**
+     * Celular sai com o ícone do WhatsApp; o outro número, com o de telefone. O
+     * da pessoa vence o da caixa: ramal substitui o telefone do setor, e celular
+     * aparece junto com ele.
+     */
     signatureData(account, link, personName) {
+        const phones = [link.phone || link.user_phone, account.phone || account.account_phone].filter(Boolean);
         return {
             name: personName,
             job_title: link.job_title ?? null,
             department: account.shared ? account.display_name : null,
             email: account.address,
-            phone: link.phone || link.user_phone || account.phone || account.account_phone || null,
+            whatsapp: phones.find((phone) => isMobile(phone)) ?? null,
+            phone: phones.find((phone) => !isMobile(phone)) ?? null,
         };
     }
 

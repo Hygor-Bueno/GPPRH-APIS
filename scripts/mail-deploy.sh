@@ -57,7 +57,8 @@ for f in src/workers/mail-sender.js src/modules/global/mail.routes.js \
          src/infra/mail/mail.service.js ecosystem.docker.config.js \
          src/workers/mail-receiver.js src/infra/mail/mail-imap.client.js \
          src/infra/mail/mail-inbox.parser.js src/infra/mail/mail-credentials.cipher.js \
-         src/infra/mail/mail-signature.js src/infra/mail/assets/logo-pegpese-assinatura.png; do
+         src/infra/mail/mail-signature.js src/infra/mail/assets/logo-pegpese-assinatura.png \
+         src/infra/mail/assets/assinatura-faixa.png src/infra/mail/assets/assinatura-redes.png; do
     [ -f "$f" ] || abort "$f não existe — o código das Fases 2/4/5 não está nesta pasta"
 done
 grep -q '"mail-sender"' ecosystem.docker.config.js || abort "mail-sender não está no ecosystem.docker.config.js"

@@ -2,14 +2,14 @@
 
 /**
  * @fileoverview Assinatura Peg Pese dos e-mails enviados por caixa de
- * colaborador (Fase 5). Visual aprovado em 09/12/2026:
+ * colaborador (Fase 5). Modelo definido pelo Hygor em 23/12/2026; prévia em
  * `docs/mail-assinatura/assinatura-previa.html`.
  *
  * Montada pelo WORKER na hora do envio, com os dados guardados no pedido
  * (`mail_queue.signature`) — ninguém edita a própria. Regras de HTML de
  * e-mail: só tabela + estilo inline (o Outlook ignora <style>, flex e grid),
- * fonte de sistema, e o logo EMBUTIDO na mensagem (`cid:`), nunca link para
- * imagem de fora (Gmail/Outlook bloqueiam por padrão).
+ * fonte de sistema, e as imagens EMBUTIDAS na mensagem (`cid:`), nunca link
+ * para imagem de fora (Gmail/Outlook bloqueiam por padrão).
  *
  * @module infra/mail/mail-signature
  */
@@ -17,34 +17,71 @@
 const fs = require('fs');
 const path = require('path');
 
-const LOGO_CID = 'logo-pegpese@gipp';
-const LOGO_FILE = path.join(__dirname, 'assets', 'logo-pegpese-assinatura.png');
+const ASSETS = path.join(__dirname, 'assets');
 
-const BRAND = Object.freeze({
-    green: '#78B848',
-    greenDark: '#4F7A3C',
-    orange: '#D9573A',
-    text: '#333333',
-    muted: '#666666',
-    faint: '#8A8A8A',
+/** Imagens do modelo: 13 KB no total. Os ícones têm 3x o tamanho exibido. */
+const IMAGES = Object.freeze({
+    logo: 'logo-pegpese-assinatura.png',
+    faixa: 'assinatura-faixa.png',
+    whatsapp: 'assinatura-whatsapp.png',
+    telefone: 'assinatura-telefone.png',
+    email: 'assinatura-email.png',
+    redes: 'assinatura-redes.png',
+    linkedin: 'assinatura-linkedin.png',
+    endereco: 'assinatura-endereco.png',
+    site: 'assinatura-site.png',
+});
+const imageCid = (key) => `${key}-pegpese@gipp`;
+const LOGO_CID = imageCid('logo');
+
+/** Rodapé do modelo, igual para todo mundo. */
+const COMPANY = Object.freeze({
+    social: 'pegpese',
+    linkedin: 'company/pegpesehortifruti',
+    address: 'Av. Interlagos Nº5.220 - São Paulo - SP',
 });
 
-const FONT = 'font-family:Arial,Helvetica,sans-serif;';
+const BRAND = Object.freeze({
+    name: '#4D6E22',
+    subtitle: '#5F8F1F',
+    text: '#6B7150',
+    band: '#2B3C12',
+    divider: '#C4C8B8',
+    faint: '#767676',
+});
 
-let logoCache = null;
-/** Lido uma vez (6,5 KB). */
-function logoContent() {
-    if (!logoCache) logoCache = fs.readFileSync(LOGO_FILE);
-    return logoCache;
+// O modelo usa Montserrat, que não vem instalada e não dá para embutir. A Century
+// Gothic (vem com o Office) é a mais parecida e vai primeiro: com uma fonte que
+// não existe na frente, o Outlook cai na Times New Roman.
+const FONT = "font-family:'Century Gothic',Montserrat,Arial,Helvetica,sans-serif;";
+
+const imageCache = new Map();
+/** Cada arquivo é lido uma vez. */
+function imageContent(key) {
+    if (!imageCache.has(key)) imageCache.set(key, fs.readFileSync(path.join(ASSETS, IMAGES[key])));
+    return imageCache.get(key);
 }
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const oneLine = (v, max) => String(v ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, max);
 const bareSite = (site) => String(site ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 
-function contactRow(label, content) {
-    return `<tr><td style="${FONT}font-size:13px;line-height:20px;color:${BRAND.text};padding:0;">`
-        + `<span style="color:${BRAND.orange};font-weight:bold;">${label}</span>&nbsp;&nbsp;${content}</td></tr>`;
+const NAME_PARTICLES = new Set(['da', 'das', 'de', 'do', 'dos', 'e']);
+
+/** Nome do cadastro todo em maiúsculas → "Ana Maria dos Santos". Já em caixa normal, não muda. */
+function displayName(value) {
+    const name = oneLine(value, 150);
+    if (name !== name.toLocaleUpperCase('pt-BR')) return name;
+    return name.toLocaleLowerCase('pt-BR').split(/\s+/)
+        .map((word, index) => (index > 0 && NAME_PARTICLES.has(word)
+            ? word
+            : word.replace(/(^|[-'])(\p{L})/gu, (_match, before, letter) => before + letter.toLocaleUpperCase('pt-BR'))))
+        .join(' ');
+}
+
+/** Celular brasileiro (com DDD): é o número que aparece com o ícone do WhatsApp. */
+function isMobile(phone) {
+    return /^(55)?0?[1-9]{2}9\d{8}$/.test(String(phone ?? '').replace(/\D/g, ''));
 }
 
 /**
@@ -53,47 +90,73 @@ function contactRow(label, content) {
  * @property {string|null} [job_title]
  * @property {string|null} [department]
  * @property {string} email
+ * @property {string|null} [whatsapp] celular (pedidos antigos na fila não têm)
  * @property {string|null} [phone]
  */
 
 /**
  * @param {SignatureData} data
- * @param {{site?: string, notice?: string, logoSrc?: string}} [options]
- *   `logoSrc`: `cid:` no envio (padrão); `data:` na prévia da tela.
- * @returns {{html: string, text: string}}
+ * @param {{site?: string, notice?: string, imageSrc?: (key: string) => string}} [options]
+ *   `imageSrc`: `cid:` no envio (padrão); `data:` na prévia da tela.
+ * @returns {{html: string, text: string, images: string[]}} `images`: as que o HTML usa
  */
-function renderSignature(data, { site = '', notice = '', logoSrc = `cid:${LOGO_CID}` } = {}) {
-    const name = oneLine(data.name, 150);
+function renderSignature(data, { site = '', notice = '', imageSrc = (key) => `cid:${imageCid(key)}` } = {}) {
+    const name = displayName(data.name);
     const email = oneLine(data.email, 254);
+    const whatsapp = oneLine(data.whatsapp, 30);
     const phone = oneLine(data.phone, 30);
     const web = bareSite(site);
     const subtitle = [data.job_title, data.department].map((v) => oneLine(v, 100)).filter(Boolean);
-    const link = (href, label) => `<a href="${esc(href)}" style="color:${BRAND.text};text-decoration:none;">${esc(label)}</a>`;
+    const images = [];
 
-    const rows = [
-        phone && contactRow('T', link(`tel:${phone.replace(/[^\d+]/g, '')}`, phone)),
-        email && contactRow('E', link(`mailto:${email}`, email)),
-        web && contactRow('W', link(`https://${web}`, web)),
+    const img = (key, width, height, alt = '') => {
+        images.push(key);
+        return `<img src="${esc(imageSrc(key))}" width="${width}" height="${height}" alt="${esc(alt)}" `
+            + `style="display:block;border:0;outline:none;width:${width}px;height:${height}px;">`;
+    };
+    const table = (rows) => `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">${rows}</table>`;
+    const link = (href, label) => `<a href="${esc(href)}" style="color:${BRAND.text};text-decoration:none;">${esc(label)}</a>`;
+    /** Uma linha "ícone + texto" (tabela própria: a largura do ícone varia). */
+    const line = (icon, content, size, height) => table(`<tr><td valign="middle" style="padding:0;">${icon}</td>`
+        + `<td valign="middle" style="${FONT}font-size:${size}px;line-height:${height}px;color:${BRAND.text};padding:0 0 0 4px;white-space:nowrap;">${content}</td></tr>`);
+
+    const contacts = [
+        whatsapp && line(img('whatsapp', 14, 14, 'WhatsApp:'), link(`https://wa.me/${whatsappNumber(whatsapp)}`, whatsapp), 13, 17),
+        phone && line(img('telefone', 14, 14, 'Telefone:'), link(`tel:${phone.replace(/[^\d+]/g, '')}`, phone), 13, 17),
+        email && line(img('email', 14, 14, 'E-mail:'), link(`mailto:${email}`, email), 13, 17),
     ].filter(Boolean).join('');
 
+    const company = [
+        line(img('redes', 48, 14, 'Facebook, Instagram e Twitter:'), esc(COMPANY.social), 12, 17),
+        line(img('linkedin', 14, 14, 'LinkedIn:'), esc(COMPANY.linkedin), 12, 17),
+        line(img('endereco', 14, 14, 'Endereço:'), esc(COMPANY.address), 12, 17),
+    ].join('');
+
     const html = [
-        '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin-top:16px;">',
+        '<table role="presentation" width="531" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="border-collapse:collapse;margin-top:16px;width:531px;table-layout:fixed;background-color:#ffffff;">',
         '<tr>',
-        '<td valign="middle" style="padding:0 8px 0 0;">',
-        `<img src="${esc(logoSrc)}" width="104" height="98" alt="Peg Pese Hortifruti" style="display:block;border:0;outline:none;width:104px;height:98px;">`,
-        '</td>',
-        `<td valign="middle" style="border-left:3px solid ${BRAND.green};padding:2px 0 2px 16px;">`,
-        '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">',
-        `<tr><td style="${FONT}font-size:16px;line-height:21px;font-weight:bold;color:${BRAND.greenDark};padding:0;">${esc(name)}</td></tr>`,
+        // A cor de fundo continua a faixa quando o conteúdo passa da altura dela.
+        `<td rowspan="2" width="37" valign="top" bgcolor="${BRAND.band}" style="width:37px;padding:0;background-color:${BRAND.band};">${img('faixa', 37, 186)}</td>`,
+        `<td width="140" valign="top" style="width:130px;padding:16px 0 0 10px;">${img('logo', 109, 99, 'Peg Pese Hortifruti')}</td>`,
+        '<td width="354" valign="top" style="width:354px;padding:15px 0 0 0;">',
+        `<div style="${FONT}font-size:20px;line-height:26px;font-weight:bold;color:${BRAND.name};">${esc(name)}</div>`,
         subtitle.length
-            ? `<tr><td style="${FONT}font-size:13px;line-height:18px;color:${BRAND.muted};padding:0 0 8px 0;">${subtitle.map(esc).join(' &middot; ')}</td></tr>`
+            ? `<div style="${FONT}font-size:13px;line-height:17px;color:${BRAND.subtitle};">${subtitle.map(esc).join(' &middot; ')}</div>`
             : '',
-        rows,
-        '</table>',
+        `<div style="font-size:0;line-height:0;height:9px;">&nbsp;</div>${contacts}`,
         '</td>',
         '</tr>',
+        '<tr><td colspan="2" valign="bottom" style="padding:10px 0 4px 10px;">',
+        '<table role="presentation" width="484" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;width:484px;"><tr>',
+        `<td valign="top" style="padding:0;">${company}</td>`,
+        web
+            ? `<td valign="top" align="right" style="padding:0 28px 0 0;">${table(`<tr><td valign="top" style="padding:1px 5px 0 0;">${img('site', 14, 14, 'Site:')}</td>`
+                + `<td valign="top" height="30" style="${FONT}height:30px;font-size:12px;line-height:17px;border-left:1px solid ${BRAND.divider};padding:0 0 0 5px;white-space:nowrap;">${link(`https://${web}`, web)}</td></tr>`)}</td>`
+            : '',
+        '</tr></table>',
+        '</td></tr>',
         notice
-            ? `<tr><td colspan="2" style="${FONT}font-size:11px;line-height:15px;color:${BRAND.faint};padding:14px 0 0 0;max-width:520px;">${esc(notice)}</td></tr>`
+            ? `<tr><td colspan="3" style="${FONT}font-size:10px;line-height:14px;color:${BRAND.faint};padding:10px 0 0 0;">${esc(notice)}</td></tr>`
             : '',
         '</table>',
     ].join('');
@@ -103,13 +166,21 @@ function renderSignature(data, { site = '', notice = '', logoSrc = `cid:${LOGO_C
         name,
         subtitle.join(' · '),
         'Peg Pese Hortifruti',
+        whatsapp && `WhatsApp: ${whatsapp}`,
         phone && `Tel.: ${phone}`,
         email && `E-mail: ${email}`,
+        COMPANY.address,
         web,
         notice && `\n${notice}`,
     ].filter(Boolean).join('\n');
 
-    return { html, text };
+    return { html, text, images };
+}
+
+/** Número no formato do `wa.me`: só dígitos, com o código do país. */
+function whatsappNumber(phone) {
+    const digits = String(phone).replace(/\D/g, '');
+    return digits.length > 11 && digits.startsWith('55') ? digits : `55${digits.replace(/^0/, '')}`;
 }
 
 /** Texto puro → HTML de e-mail (escapado, quebras de linha preservadas). */
@@ -119,7 +190,7 @@ function textToHtml(text) {
 
 /**
  * Acrescenta a assinatura ao corpo. Corpo só em texto ganha também uma versão
- * HTML (a assinatura tem logo); corpo em HTML recebe a assinatura antes do
+ * HTML (a assinatura tem imagens); corpo em HTML recebe a assinatura antes do
  * `</body>`, se houver, senão no fim.
  *
  * @param {{html?: string, text?: string}} body
@@ -137,12 +208,12 @@ function applySignature(body, data, options = {}) {
     return {
         html,
         text,
-        attachments: [{
-            filename: 'logo-pegpese.png',
-            content: logoContent(),
+        attachments: signature.images.map((key) => ({
+            filename: IMAGES[key],
+            content: imageContent(key),
             contentType: 'image/png',
-            cid: LOGO_CID,
-        }],
+            cid: imageCid(key),
+        })),
     };
 }
 
@@ -156,9 +227,9 @@ function senderDisplayName({ personName, accountName, shared }) {
     return (shared && person ? `${person} · ${account}` : account || person).slice(0, 200);
 }
 
-/** Prévia para a tela: logo em `data:` (a tela não tem o `cid:`). */
+/** Prévia para a tela: imagens em `data:` (a tela não tem o `cid:`). */
 function previewSignature(data, options = {}) {
-    return renderSignature(data, { ...options, logoSrc: `data:image/png;base64,${logoContent().toString('base64')}` });
+    return renderSignature(data, { ...options, imageSrc: (key) => `data:image/png;base64,${imageContent(key).toString('base64')}` });
 }
 
-module.exports = { renderSignature, applySignature, senderDisplayName, previewSignature, textToHtml, LOGO_CID, BRAND };
+module.exports = { renderSignature, applySignature, senderDisplayName, previewSignature, textToHtml, isMobile, LOGO_CID };
