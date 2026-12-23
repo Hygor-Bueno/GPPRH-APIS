@@ -23,6 +23,7 @@ const authController = require('./controllers/auth.controller');
 const employeeController = require('./controllers/employee.controller');
 const gippRhController = require('./controllers/gipp-rh.controller');
 const gippRhBirthdayController = require('./controllers/gipp-rh-birthday.controller');
+const gippRhGippEmployeeController = require('./controllers/gipp-rh-gipp-employee.controller');
 const payeeController = require('./controllers/payee.controller');
 const accessController = require('./controllers/access.controller');
 const chatController = require('./controllers/chat.controller');
@@ -339,6 +340,34 @@ router.get('/gipp-rh/employees-paginated',
     authMiddleware,
     canAll(['GIPPRH_VIEW_EMPLOYEE']),
     asyncHandler(gippRhController.getEmployeesPaginated));
+
+/**
+ * @route GET /gipp-rh/gipp-employees-paginated
+ * @description Colaboradores cadastrados no GIPP (`GIPP.dbo.gipp_rh_employees`:
+ * estagiários migrados e, no futuro, os demais). Mesmas colunas de
+ * `/gipp-rh/employees-paginated` (Protheus): EmployeeID, EmployeeName,
+ * EmployeeAdmiss, EmployeeDemiss, CostCenterCode, CostCenterDescription,
+ * BranchCode, BranchName, CompanyName, CompanyCNPJ, CurrentPage, TotalPages,
+ * TotalRecords.
+ * Query: page, pageSize (máx. 200), name, costCenter, branch, cnpj,
+ * status ('A' ativos | 'D' desligados), type (ex.: 'ESTAGIARIO').
+ * @access Requer `GIPPRH_VIEW_EMPLOYEE`
+ */
+router.get('/gipp-rh/gipp-employees-paginated',
+    authMiddleware,
+    canAll(['GIPPRH_VIEW_EMPLOYEE']),
+    asyncHandler(gippRhGippEmployeeController.getGippEmployeesPaginated));
+
+/**
+ * @route GET /gipp-rh/gipp-employees/:branchCode/:employeeId
+ * @description Um colaborador do GIPP pela filial (4 dígitos) + matrícula.
+ * Mesmas colunas da lista, sem as de paginação. 404 se não existir.
+ * @access Requer `GIPPRH_VIEW_EMPLOYEE`
+ */
+router.get('/gipp-rh/gipp-employees/:branchCode/:employeeId',
+    authMiddleware,
+    canAll(['GIPPRH_VIEW_EMPLOYEE']),
+    asyncHandler(gippRhGippEmployeeController.getGippEmployee));
 
 /**
  * @route GET /gipp-rh/event-codes
