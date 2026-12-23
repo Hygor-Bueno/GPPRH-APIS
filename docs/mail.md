@@ -338,7 +338,7 @@ já foi copiado continua no banco.
 Cada pessoa (ou departamento) envia pela **própria caixa da Locaweb**: o
 "De:" é a caixa dela, as respostas voltam para ela, e uma cópia fica na pasta
 **Enviados** dessa caixa (aparece no webmail como se tivesse sido enviada de
-lá). Quem não tem caixa ligada continua saindo pela caixa do sistema.
+lá). Quem não tem caixa ligada **não envia pela tela** (ver Fase 7).
 
 - **TI cadastra** a caixa (`mail_accounts`): endereço, nome do "De:",
   compartilhada ou não, telefone do setor e a senha. Liga as pessoas
@@ -561,11 +561,16 @@ mensagens pessoais a quem tem `MAIL_MANAGE`. Antes, siga o rollback no fim do
 
 ### O que faz
 
-A **caixa do sistema** (por onde sai o e-mail de quem não tem caixa própria) passa a
+A **caixa do sistema** (por onde saem os e-mails automáticos do GIPP) passa a
 ser uma das caixas de `mail_accounts`, marcada com `is_system = 1`. Trocar a senha
 ou a caixa é na tela Caixas e vale no e-mail seguinte (envio) e no ciclo seguinte
 (leitura), sem `.env` nem reinício.
 
+- **Pessoa não usa a caixa do sistema.** Da tela, sem caixa ligada em Caixas >
+  Pessoas, o envio é recusado: 403 `MAIL_ACCOUNT_NOT_LINKED`, e `GET /settings` traz
+  `account_required: true` (a tela avisa no lugar da folha). Vale também para gestor e
+  dono do sistema. Só outro módulo (`source` ≠ `API`) sai por ela; hoje nenhum manda.
+  Apagar o login do `.env` **não** bloqueia nada: com uma marcada, ele já é ignorado.
 - **Uma por vez**, garantido pelo índice único: `1` = a do sistema, `NULL` = as
   outras (nunca `0`).
 - **Sem nenhuma marcada, vale o `.env`** (`MAIL_USER`/`MAIL_PASSWORD`): o deploy
@@ -575,8 +580,7 @@ ou a caixa é na tela Caixas e vale no e-mail seguinte (envio) e no ciclo seguin
 - **Marcar testa o login antes** (`POST /accounts/:id/system`). Recusado → 409, nada muda.
 - **Não dá para desativar** a caixa do sistema: escolha outra antes.
 - **Senha recusada:** os e-mails sem caixa ficam na fila, sem gastar tentativa, e
-  saem quando a senha for trocada ou outra caixa for escolhida. Na tela, quem envia
-  por ela é avisado e não consegue enviar.
+  saem quando a senha for trocada ou outra caixa for escolhida.
 - **Sem assinatura e sem cópia em Enviados** nos envios do sistema, como antes (o
   envio de uma pessoa não aparece na pasta Enviados de quem usa a caixa).
 - A troca grava `system_set` em `mail_account_events` (quem e quando).

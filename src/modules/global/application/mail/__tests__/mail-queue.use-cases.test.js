@@ -57,15 +57,21 @@ describe('caixa do sistema no banco', () => {
     const NO_LOGIN = { MAIL_USER: '', MAIL_PASSWORD: '', MAIL_IMAP_ENABLED: 'true' };
     const senders = ({ status = 'active', own = [], system = true } = {}) => ({
         sendersFor: jest.fn(async () => own),
-        resolveSender: jest.fn(async () => (own.length
-            ? { accountId: 7, fromAddress: 'ana@x.test', fromName: 'Ana', signature: {} } : null)),
+        resolveSender: jest.fn(async () => {
+            if (!own.length) throw Object.assign(new Error('sem caixa'), { statusCode: 403, code: 'MAIL_ACCOUNT_NOT_LINKED' });
+            return { accountId: 7, fromAddress: 'ana@x.test', fromName: 'Ana', signature: {} };
+        }),
         systemMailbox: jest.fn(async () => (system ? { address: 'gipp@x.test', display_name: 'GIPP', status } : null)),
     });
 
-    it('sem login no .env, envia e mostra a caixa marcada', async () => {
+    it('quem não tem caixa não envia pela do sistema; outro módulo envia', async () => {
         const { useCases, getStored } = setup(NO_LOGIN, {}, senders());
-        expect(await useCases.getSettings(SENDER)).toMatchObject({ enabled: true, inbox_enabled: true, from: 'gipp@x.test', from_name: 'GIPP' });
-        await useCases.enqueue(INPUT, SENDER);
+        expect(await useCases.getSettings(SENDER)).toMatchObject({
+            enabled: true, account_required: true, inbox_enabled: true, from: 'gipp@x.test', from_name: 'GIPP',
+        });
+        await expect(useCases.enqueue(INPUT, SENDER)).rejects.toMatchObject({ statusCode: 403, code: 'MAIL_ACCOUNT_NOT_LINKED' });
+        expect(getStored()).toBeNull();
+        await useCases.enqueue(INPUT, SENDER, [], { source: 'CPPP' });
         expect(getStored()).toMatchObject({ accountId: null, fromAddress: null });
     });
 
@@ -74,22 +80,19 @@ describe('caixa do sistema no banco', () => {
         expect(await setup({}, {}, senders({ system: false })).useCases.getSettings(SENDER)).toMatchObject({ enabled: true, from: 'sistema@exemplo.test' });
     });
 
-    it('senha recusada: a tela avisa; outro módulo entra na fila e espera', async () => {
+    it('senha recusada: outro módulo entra na fila e espera', async () => {
         const { useCases, repository } = setup({}, {}, senders({ status: 'invalid_credentials' }));
-        expect(await useCases.getSettings(SENDER)).toMatchObject({ enabled: false, inbox_enabled: false });
-        await expect(useCases.enqueue(INPUT, SENDER)).rejects.toMatchObject({ statusCode: 409, code: 'MAIL_ACCOUNT_INVALID' });
-        expect(repository.create).not.toHaveBeenCalled();
+        expect(await useCases.getSettings(SENDER)).toMatchObject({ inbox_enabled: false });
         await useCases.enqueue(INPUT, SENDER, [], { source: 'CPPP' });
         expect(repository.create).toHaveBeenCalledTimes(1);
     });
 
     it('nem banco nem .env: só quem tem caixa própria envia', async () => {
         const without = setup(NO_LOGIN, {}, senders({ system: false }));
-        expect((await without.useCases.getSettings(SENDER)).enabled).toBe(false);
-        await expect(without.useCases.enqueue(INPUT, SENDER)).rejects.toMatchObject({ code: 'MAIL_CONFIG_MISSING' });
+        await expect(without.useCases.enqueue(INPUT, SENDER, [], { source: 'CPPP' })).rejects.toMatchObject({ code: 'MAIL_CONFIG_MISSING' });
 
         const own = setup(NO_LOGIN, {}, senders({ system: false, own: [{ id: 7 }] }));
-        expect((await own.useCases.getSettings(SENDER)).enabled).toBe(true);
+        expect(await own.useCases.getSettings(SENDER)).toMatchObject({ enabled: true, account_required: false });
         await own.useCases.enqueue(INPUT, SENDER);
         expect(own.getStored()).toMatchObject({ accountId: 7 });
     });

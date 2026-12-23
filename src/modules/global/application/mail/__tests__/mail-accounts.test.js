@@ -326,9 +326,10 @@ describe('MailAccountUseCases.resolveSender', () => {
         expect(out.signature).toMatchObject({ phone: '3333', department: null });
     });
 
-    it('sem caixa ligada → caixa do sistema (pedir caixa → 403)', async () => {
-        expect(await setupUseCases().useCases.resolveSender(USER, undefined)).toBeNull();
-        expect(await setupUseCases().useCases.resolveSender(USER, '0')).toBeNull();
+    it('sem caixa ligada → 403, com ou sem escolha', async () => {
+        const notLinked = { statusCode: 403, code: 'MAIL_ACCOUNT_NOT_LINKED' };
+        await expect(setupUseCases().useCases.resolveSender(USER, undefined)).rejects.toMatchObject(notLinked);
+        await expect(setupUseCases().useCases.resolveSender(USER, '0')).rejects.toMatchObject(notLinked);
         await expect(setupUseCases().useCases.resolveSender(USER, 5)).rejects.toMatchObject({ statusCode: 403 });
     });
 

@@ -116,10 +116,12 @@ class MailQueueUseCases {
         const sentByUser = await this.repository.countUserLastHour(user.id);
         const manager = canManageAll(user);
         const system = await this.systemSender();
-        // "Enviar como": caixas da pessoa (Fase 5). Vazio = só a do sistema.
+        // "Enviar como": caixas da pessoa (Fase 5). Vazio = não envia pela tela.
         const senders = this.senders ? await this.senders.sendersFor(user) : [];
         return {
-            enabled: this.config.enabled && this.config.serverMissing.length === 0 && (senders.length > 0 || system.ready),
+            enabled: this.config.enabled && this.config.serverMissing.length === 0,
+            // Sem caixa vinculada: a tela avisa em vez de abrir a folha de escrever.
+            account_required: senders.length === 0,
             test_mode: Boolean(this.config.redirectTo),
             // Recebimento (Fase 4) ligado? A tela "Recebidos" avisa quando não está.
             inbox_enabled: Boolean(this.config.imap?.enabled && system.readable),
@@ -173,7 +175,7 @@ class MailQueueUseCases {
      * @param {string} [input.html]
      * @param {string} [input.text]
      * @param {number|string} [input.account_id] caixa de envio (Fase 5): ausente = a
-     *   padrão da pessoa; 0 = a do sistema
+     *   padrão da pessoa. Da tela, sem caixa vinculada, é recusado (403)
      * @param {{id: number, name?: string}} user quem pede (sempre da sessão)
      * @param {Array<{buffer: Buffer, originalname: string, mimetype?: string, size?: number}>} [files] anexos do multer (memória)
      * @param {{source?: string}} [options]
@@ -263,19 +265,14 @@ class MailQueueUseCases {
 
         const thread = source === 'API' ? await this.replyThread(input?.reply_inbox_id, user) : null;
 
-        // Remetente: a caixa escolhida/padrão da pessoa, ou a do sistema. Só a
-        // tela (source API) escolhe caixa; outros módulos saem pelo sistema.
+        // Remetente: da tela (source API), só uma caixa vinculada à pessoa —
+        // sem nenhuma, `resolveSender` recusa. Outros módulos saem pela do sistema.
         const sender = this.senders && source === 'API' ? await this.senders.resolveSender(user, input?.account_id) : null;
 
         if (!sender) {
             const system = await this.systemSender();
             if (!system.ready && !system.inBank) throw notConfigured(this.config.missing);
-            // De outro módulo entra na fila e espera a senha nova; da tela, avisa quem escreve.
-            if (!system.ready && source === 'API') {
-                throw new AppError(`A senha da caixa do sistema (${system.address}) foi recusada pela Locaweb. A TI precisa atualizar antes de enviar.`, 409, {
-                    code: 'MAIL_ACCOUNT_INVALID',
-                });
-            }
+            // Marcada em Caixas com a senha recusada: entra na fila e espera a senha nova.
         }
 
         const sentByUser = await this.repository.countUserLastHour(user.id);

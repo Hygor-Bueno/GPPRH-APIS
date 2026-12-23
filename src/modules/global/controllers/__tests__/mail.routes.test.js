@@ -149,7 +149,14 @@ beforeEach(() => {
     mockStore.rows.clear();
     mockStore.nextId = 1;
     mockInbox.rows = [];
+    // Da tela só envia quem tem caixa vinculada: cada um com a sua.
     mockAccounts.senders.clear();
+    for (const [userId, id] of [[2, 102], [10, 110], [20, 120], [99, 199]]) {
+        mockAccounts.senders.set(userId, [{
+            id, address: `p${userId}@pegpese.test`, display_name: `Pessoa ${userId}`, shared: false, status: 'active',
+            is_default: true, job_title: null, user_phone: null, account_phone: null,
+        }]);
+    }
 });
 
 describe('/mail', () => {
@@ -160,7 +167,10 @@ describe('/mail', () => {
 
     it('GET /settings mostra ligado e limites', async () => {
         const res = await request(app).get('/mail/settings').set('x-test-user', SENDER).expect(200);
-        expect(res.body.data).toMatchObject({ enabled: true, test_mode: false, max_attachment_files: 2 });
+        expect(res.body.data).toMatchObject({ enabled: true, account_required: false, test_mode: false, max_attachment_files: 2 });
+        mockAccounts.senders.delete(10);
+        const none = await request(app).get('/mail/settings').set('x-test-user', SENDER).expect(200);
+        expect(none.body.data).toMatchObject({ enabled: true, account_required: true, senders: [] });
     });
 
     it('POST JSON enfileira e responde 202', async () => {
@@ -395,9 +405,14 @@ describe('/mail — caixas por colaborador (Fase 5)', () => {
     });
 
     it('quem tem caixa não sai pela do sistema; caixa de outro → 403; fora do ar → 409', async () => {
-        const sys = await request(app).post('/mail').set('x-test-user', SENDER)
-            .send({ to: 'a@x.com', subject: 'S', text: 'x', account_id: 0 }).expect(202);
-        expect(sys.body.data.account_id).toBeNull(); // sem caixa ligada: a do sistema
+        // Sem caixa vinculada não envia, nem pedindo a do sistema.
+        mockAccounts.senders.delete(10);
+        for (const extra of [{}, { account_id: 0 }]) {
+            const none = await request(app).post('/mail').set('x-test-user', SENDER)
+                .send({ to: 'a@x.com', subject: 'S', text: 'x', ...extra }).expect(403);
+            expect(none.body.code).toBe('MAIL_ACCOUNT_NOT_LINKED');
+        }
+        expect(mockStore.rows.size).toBe(0);
 
         mockAccounts.senders.set(10, [box(), box({ id: 6, address: 'ti@pegpese.test', is_default: false, status: 'invalid_credentials' })]);
         const locked = await request(app).post('/mail').set('x-test-user', SENDER)

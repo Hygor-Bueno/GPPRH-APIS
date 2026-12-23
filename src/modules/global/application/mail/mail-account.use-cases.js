@@ -17,8 +17,8 @@
  * como "credencial inválida" na hora (não insistir: bloqueia a caixa).
  *
  * ─── Caixa do sistema ────────────────────────────────────────────────────────
- * Uma das caixas pode ser marcada como a do SISTEMA: por ela sai o e-mail de
- * quem não tem caixa própria. O login é testado antes de marcar, e ela não pode
+ * Uma das caixas pode ser marcada como a do SISTEMA: por ela saem os e-mails
+ * automáticos; pessoa sem caixa vinculada não envia. O login é testado antes de marcar, e ela não pode
  * ser desativada enquanto outra não assumir. Sem nenhuma marcada, valem
  * `MAIL_USER`/`MAIL_PASSWORD` do .env.
  *
@@ -401,7 +401,10 @@ class MailAccountUseCases {
 
         if (!rows.length) {
             if (asked) throw new AppError('Você não pode enviar por esta caixa.', 403, { code: 'MAIL_ACCOUNT_FORBIDDEN' });
-            return null;
+            // A caixa do sistema é só dos e-mails automáticos, nunca de uma pessoa.
+            throw new AppError('Você ainda não tem caixa de e-mail no GIPP. Peça à TI para vincular a sua.', 403, {
+                code: 'MAIL_ACCOUNT_NOT_LINKED',
+            });
         }
         if (asked === 0) {
             throw new AppError('Você tem caixa de e-mail própria: o envio sai por ela, não pela caixa do sistema.', 403, {
