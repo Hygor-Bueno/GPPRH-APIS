@@ -9,6 +9,10 @@
  * invalida todos os UIDs) o worker só ANOTA onde a caixa está e não importa
  * nada: ligar o recebimento não despeja o histórico da caixa no banco.
  *
+ * Exceção: com `config.firstRunDays` (caixas de colaborador), o primeiro ponto
+ * fica antes das mensagens dos últimos N dias, e elas entram nos ciclos
+ * seguintes. Vale só na primeira vez; troca de UIDVALIDITY nunca reimporta.
+ *
  * ─── Sem perder, sem duplicar ────────────────────────────────────────────────
  * O ponto de parada (`last_uid`) é salvo depois de CADA mensagem. Se o worker
  * morrer no meio, a próxima rodada recomeça da mensagem seguinte à última
@@ -32,7 +36,12 @@ class MailReceiverRunner {
      * @param {import('../../infrastructure/mail/mysql-mail-inbox.repository').MysqlMailInboxRepository} deps.repository
      * @param {{save: Function}} deps.attachments storage de anexos (FileService, módulo MAIL)
      * @param {() => import('../../../../infra/mail/mail-imap.client').MailImapClient} deps.createImap
-     * @param {ReturnType<import('../../../../config/mail').loadMailConfig>['imap']} deps.config
+     * @param {ReturnType<import('../../../../config/mail').loadMailConfig>['imap'] & {
+     *   accountId?: number, mailboxKey?: string, stateKey?: string, firstRunDays?: number}} deps.config
+     *   `accountId`: caixa de colaborador (ausente = a do sistema). `mailboxKey`:
+     *   como a caixa é gravada — todas têm a pasta INBOX, e o UID só é único
+     *   dentro de cada uma. `stateKey`: onde o ponto de leitura é guardado, se
+     *   não for a própria `mailboxKey`.
      * @param {{maxBodyBytes: number}} deps.limits
      * @param {{log: Function, warn: Function}} [deps.logger]
      * @param {() => boolean} [deps.shouldStop]
@@ -53,20 +62,21 @@ class MailReceiverRunner {
      * @returns {Promise<{baseline: boolean, imported: number, replies: number, bounces: number, duplicates: number, pending: boolean}>}
      */
     async runCycle() {
-        const mailbox = this.config.mailbox;
+        const mailbox = this.config.mailboxKey ?? this.config.mailbox;
+        const stateKey = this.config.stateKey ?? mailbox;
         const result = { baseline: false, imported: 0, replies: 0, bounces: 0, duplicates: 0, pending: false };
         const imap = this.createImap();
 
         try {
             await imap.connect();
-            const box = await imap.openReadOnly(mailbox);
-            const state = await this.repository.getState(mailbox);
+            const box = await imap.openReadOnly(this.config.mailbox);
+            const state = await this.repository.getState(stateKey);
 
             if (!state || state.uidValidity !== box.uidValidity) {
-                const lastUid = Math.max(0, box.uidNext - 1);
-                await this.repository.saveState(mailbox, { uidValidity: box.uidValidity, lastUid });
+                const lastUid = state ? currentPoint(box) : await this.startingPoint(imap, box);
+                await this.repository.saveState(stateKey, { uidValidity: box.uidValidity, lastUid });
                 if (state) {
-                    this.logger.warn(`[mail:receiver] UIDVALIDITY de ${mailbox} mudou (${state.uidValidity} → ${box.uidValidity}); `
+                    this.logger.warn(`[mail:receiver] UIDVALIDITY de ${stateKey} mudou (${state.uidValidity} → ${box.uidValidity}); `
                         + 'recomeçando do ponto atual da caixa, sem reimportar.');
                 }
                 result.baseline = true;
@@ -81,7 +91,7 @@ class MailReceiverRunner {
                 if (this.shouldStop()) break;
                 const outcome = await this.processOne(imap, mailbox, box.uidValidity, uid);
                 lastUid = uid;
-                await this.repository.saveState(mailbox, { uidValidity: box.uidValidity, lastUid });
+                await this.repository.saveState(stateKey, { uidValidity: box.uidValidity, lastUid });
                 if (outcome === 'duplicate') result.duplicates += 1;
                 else if (outcome) {
                     result.imported += 1;
@@ -89,17 +99,26 @@ class MailReceiverRunner {
                     if (outcome === 'bounce') result.bounces += 1;
                 }
             }
-            if (!uids.length) await this.repository.noteRun(mailbox, null);
+            if (!uids.length) await this.repository.noteRun(stateKey, null);
             return result;
         } finally {
             await imap.close();
         }
     }
 
+    /** Primeiro ponto da caixa: o atual ou, com `firstRunDays`, antes das mensagens recentes. */
+    async startingPoint(imap, box) {
+        const days = this.config.firstRunDays;
+        if (!days) return currentPoint(box);
+        const firstUid = await imap.firstUidSince(new Date(Date.now() - days * 24 * 60 * 60 * 1000));
+        return firstUid === null ? currentPoint(box) : Math.max(0, firstUid - 1);
+    }
+
     /**
      * @returns {Promise<'reply'|'bounce'|'auto_reply'|'message'|'duplicate'|null>} null = sumiu da caixa entre a busca e a leitura
      */
     async processOne(imap, mailbox, uidValidity, uid) {
+        if (await this.repository.exists(mailbox, uidValidity, uid)) return 'duplicate';
         const fetched = await imap.fetchMessage(uid, this.config.maxMessageBytes);
         if (!fetched) return null;
 
@@ -130,6 +149,7 @@ class MailReceiverRunner {
         const attachments = await this.storeAttachments(parsed.attachments, related?.requestedBy ?? this.config.filesUserId);
 
         const id = await this.repository.insert({
+            accountId: this.config.accountId ?? null,
             mailbox,
             uidValidity,
             uid,
@@ -205,6 +225,9 @@ class MailReceiverRunner {
         return out;
     }
 }
+
+/** Último UID que a caixa já deu: daqui para a frente é tudo novo. */
+const currentPoint = (box) => Math.max(0, box.uidNext - 1);
 
 /** Mensagem acima do teto: só o cabeçalho, para lista e vínculo. */
 async function headersOnly(imap, uid) {

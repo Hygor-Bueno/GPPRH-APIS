@@ -19,6 +19,7 @@ const { AppError } = require('../../../../errors/app.error');
 const { MailError, invalidMail } = require('../../../../infra/mail/mail.errors');
 const { sanitizeMailHtml } = require('../../../../infra/mail/mail-html');
 const { canSeeInbox } = require('./mail-inbox.use-cases');
+const { accountsReceivingBlockers } = require('../../../../config/mail');
 const { messageIdList, normalizeMessageId } = require('../../domain/mail/mail-inbox.rules');
 
 /** Quantos envios recentes da pessoa entram nas sugestões de destinatário. */
@@ -39,9 +40,10 @@ function userName(user) {
  * O que a tela vê. `error_detail` (técnico) nunca sai; corpo só no detalhe.
  *
  * @param {object} row linha do repositório
- * @param {{withBody?: boolean}} [options]
+ * @param {{withBody?: boolean, restricted?: boolean}} [options] `restricted`: quem vê
+ *   administra os envios, mas não usa a caixa — o corpo fica de fora
  */
-function toPublic(row, { withBody = false } = {}) {
+function toPublic(row, { withBody = false, restricted = false } = {}) {
     const view = {
         id: row.id,
         source: row.source,
@@ -75,8 +77,9 @@ function toPublic(row, { withBody = false } = {}) {
     };
     if (withBody) {
         view.reply_to = row.reply_to;
-        view.html = row.body_html;
-        view.text = row.body_text;
+        view.html = restricted ? null : row.body_html;
+        view.text = restricted ? null : row.body_text;
+        view.body_restricted = restricted;
         view.smtp_message_id = row.smtp_message_id;
         view.accepted = row.accepted ?? [];
         view.rejected = row.rejected ?? [];
@@ -113,6 +116,8 @@ class MailQueueUseCases {
             test_mode: Boolean(this.config.redirectTo),
             // Recebimento (Fase 4) ligado? A tela "Recebidos" avisa quando não está.
             inbox_enabled: Boolean(this.config.imap?.enabled && !this.config.imap?.missing?.length),
+            // Idem para as caixas de colaborador (as da lista `senders`).
+            inbox_accounts_enabled: accountsReceivingBlockers(this.config).length === 0,
             // Para onde vai no modo de teste — só quem administra vê.
             redirect_to: manager ? (this.config.redirectTo || null) : null,
             from: this.config.from || null,
@@ -185,7 +190,7 @@ class MailQueueUseCases {
         const id = Number(replyInboxId);
         const missing = () => new AppError('Mensagem a responder não encontrada.', 404, { code: 'MAIL_REPLY_NOT_FOUND' });
         if (!Number.isInteger(id) || id <= 0 || !this.inbox) throw missing();
-        const row = await this.inbox.findById(id);
+        const row = await this.inbox.findById(id, user.id);
         if (!row || !canSeeInbox(user, row)) throw missing();
         const inReplyTo = normalizeMessageId(row.message_id);
         const references = messageIdList([...(row.thread_ids ?? []), inReplyTo ?? '']);
@@ -306,7 +311,21 @@ class MailQueueUseCases {
     async get(id, user) {
         const row = await this.repository.findById(id);
         if (!row || !canSee(user, row)) throw notFound();
-        return toPublic(row, { withBody: true });
+        return toPublic(row, { withBody: true, restricted: await this.isBodyRestricted(row, user) });
+    }
+
+    /**
+     * O corpo de uma resposta cita a mensagem que chegou. Se ela (ou o próprio
+     * envio) é de uma caixa de colaborador, `MAIL_MANAGE` e dono veem o envio,
+     * mas não o corpo: o conteúdo da caixa é só de quem está ligado a ela. Na
+     * dúvida (mensagem original não encontrada), não mostra.
+     */
+    async isBodyRestricted(row, user) {
+        if (Number(row.requested_by) === Number(user.id)) return false;
+        if (row.account_id != null && !(await this.senders?.isLinked(row.account_id, user.id))) return true;
+        if (row.reply_inbox_id == null) return false;
+        const original = await this.inbox?.findById(row.reply_inbox_id, user.id);
+        return !original || !canSeeInbox(user, original);
     }
 
     /** Cancela o que ainda não saiu (inclusive o que espera nova tentativa). */

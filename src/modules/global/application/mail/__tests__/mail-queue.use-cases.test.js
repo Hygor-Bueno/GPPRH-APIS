@@ -183,6 +183,35 @@ describe('MailQueueUseCases.get / cancel', () => {
         expect(repository.cancel).toHaveBeenCalledWith(1, 'Cancelado por Gestor.');
     });
 
+    describe('envio de caixa de colaborador: o corpo cita mensagem pessoal', () => {
+        const build = ({ mail, linked = [], original = null }) => {
+            const { useCases } = setup({}, { findById: jest.fn(async () => row(mail)) });
+            useCases.senders = { isLinked: async (accountId, userId) => linked.includes(userId) };
+            useCases.inbox = { findById: async () => original };
+            return useCases;
+        };
+        const HIDDEN = { html: null, text: null, body_restricted: true, subject: 'Oi' };
+
+        it('MAIL_MANAGE e dono veem o envio sem o corpo; autor e ligado à caixa veem tudo', async () => {
+            const useCases = build({ mail: { account_id: 5 }, linked: [31] });
+            expect(await useCases.get(1, MANAGER)).toMatchObject(HIDDEN);
+            expect(await useCases.get(1, OWNER)).toMatchObject(HIDDEN);
+            expect(await useCases.get(1, SENDER)).toMatchObject({ html: '<p>oi</p>', body_restricted: false });
+            expect(await useCases.get(1, { ...MANAGER, id: 31 })).toMatchObject({ html: '<p>oi</p>', body_restricted: false });
+        });
+
+        it('resposta enviada pela caixa do sistema a uma mensagem pessoal também esconde o corpo', async () => {
+            const mail = { account_id: null, reply_inbox_id: 8 };
+            expect(await build({ mail, original: { account_id: 5, viewer_linked: false } }).get(1, MANAGER)).toMatchObject(HIDDEN);
+            expect(await build({ mail, original: null }).get(1, MANAGER)).toMatchObject(HIDDEN);
+            expect(await build({ mail, original: { account_id: null } }).get(1, MANAGER)).toMatchObject({ body_restricted: false });
+        });
+
+        it('envio comum da caixa do sistema continua visível a MAIL_MANAGE', async () => {
+            expect(await build({ mail: { account_id: null } }).get(1, MANAGER)).toMatchObject({ html: '<p>oi</p>', body_restricted: false });
+        });
+    });
+
     it('só cancela o que está na fila', async () => {
         const { useCases } = setup({}, { findById: jest.fn(async () => row({ status: 'sent' })) });
         await expect(useCases.cancel(1, SENDER)).rejects.toMatchObject({ statusCode: 409, code: 'MAIL_NOT_CANCELLABLE' });

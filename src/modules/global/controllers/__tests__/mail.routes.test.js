@@ -92,18 +92,26 @@ jest.mock('../../infrastructure/mail/mysql-mail-account.repository', () => ({
 }));
 
 // Recebidos: linhas como o repositório devolve (já com o dono do envio ligado).
+// `linked` = quem está ligado à caixa de colaborador em que a mensagem chegou.
 const mockInbox = { rows: [] };
+const mockLinked = (row, userId) => row.account_id != null && (row.linked ?? []).includes(userId);
+// `fromSystem` = responde a envio que saiu pela caixa do sistema.
+const mockRequested = (row, userId) => Boolean(row.fromSystem) && row.related_requested_by === userId;
 
 jest.mock('../../infrastructure/mail/mysql-mail-inbox.repository', () => ({
     MysqlMailInboxRepository: class {
-        async list({ userId, kind }) {
+        async list({ userId, manageAll, kind, limit }) {
+            mockInbox.lastLimit = limit;
             return mockInbox.rows
-                .filter((r) => userId === null || r.related_requested_by === userId)
+                .filter((r) => mockLinked(r, userId) || mockRequested(r, userId) || (r.account_id == null && (manageAll || r.related_requested_by === userId)))
                 .filter((r) => !kind || r.kind === kind);
         }
-        async findById(id) { return mockInbox.rows.find((r) => r.id === id) ?? null; }
-        async listForMail(mailId) {
-            return mockInbox.rows.filter((r) => r.related_mail_id === mailId)
+        async findById(id, userId) {
+            const row = mockInbox.rows.find((r) => r.id === id);
+            return row ? { ...row, viewer_linked: mockLinked(row, userId), viewer_requested: mockRequested(row, userId) } : null;
+        }
+        async listForMail(mailId, userId) {
+            return mockInbox.rows.filter((r) => r.related_mail_id === mailId && (r.account_id == null || mockLinked(r, userId)))
                 .map(({ id, kind, from_address, subject }) => ({ id, kind, from_address, subject }));
         }
     },
@@ -281,6 +289,59 @@ describe('/mail/inbox', () => {
         await request(app).post('/mail').set('x-test-user', SENDER).send({ to: 'a@x.com', subject: 'S', text: 'x' }).expect(202);
         const res = await request(app).get('/mail/1').set('x-test-user', SENDER).expect(200);
         expect(res.body.data.replies.map((r) => r.id)).toEqual([1]);
+    });
+
+    it('`limit` acima do padrão vale até 500 (para ver as antigas)', async () => {
+        await request(app).get('/mail/inbox?limit=300').set('x-test-user', SENDER).expect(200);
+        expect(mockInbox.lastLimit).toBe(300);
+        await request(app).get('/mail/inbox?limit=999').set('x-test-user', SENDER).expect(200);
+        expect(mockInbox.lastLimit).toBe(500);
+        await request(app).get('/mail/inbox').set('x-test-user', SENDER).expect(200);
+        expect(mockInbox.lastLimit).toBe(100);
+    });
+});
+
+describe('/mail/inbox — caixa de colaborador: só quem está ligado a ela vê', () => {
+    const LINKED = OTHER; // id 20
+    const MANAGER = JSON.stringify({ id: 99, name: 'Gestor', permissions: ['MAIL_MANAGE'] });
+    const OWNER = JSON.stringify({ id: 98, name: 'Dono', permissions: ['SYSTEM_OWNER', 'MAIL_MANAGE'] });
+
+    beforeEach(() => {
+        // Resposta ao envio #1 (do usuário 10) que chegou na caixa do usuário 20.
+        mockInbox.rows = [inboxRow({ id: 7, account_id: 5, account_address: 'bi@pegpese.test', account_name: 'B.I.', linked: [20] })];
+    });
+
+    it('ligado vê a lista (com a caixa), o detalhe e o anexo', async () => {
+        const list = await request(app).get('/mail/inbox').set('x-test-user', LINKED).expect(200);
+        expect(list.body.data).toHaveLength(1);
+        expect(list.body.data[0].account).toEqual({ id: 5, address: 'bi@pegpese.test', display_name: 'B.I.' });
+        expect(list.body.data[0]).not.toHaveProperty('viewer_linked');
+        await request(app).get('/mail/inbox/7').set('x-test-user', LINKED).expect(200);
+        await request(app).get('/mail/inbox/7/attachments/0').set('x-test-user', LINKED).expect(200);
+    });
+
+    it.each([['MAIL_MANAGE', MANAGER], ['dono do sistema', OWNER], ['quem fez o envio original', SENDER]])(
+        '%s sem vínculo: some da lista e responde 404 em detalhe, anexo e resposta', async (_who, user) => {
+            const list = await request(app).get('/mail/inbox').set('x-test-user', user).expect(200);
+            expect(list.body.data).toEqual([]);
+            await request(app).get('/mail/inbox/7').set('x-test-user', user).expect(404);
+            await request(app).get('/mail/inbox/7/attachments/0').set('x-test-user', user).expect(404);
+            await request(app).post('/mail').set('x-test-user', user)
+                .send({ to: 'x@fora.com', subject: 'Re', text: 'ok', reply_inbox_id: 7 }).expect(404);
+        },
+    );
+
+    it('caixa do sistema que também é de colaborador: quem enviou pelo sistema vê a resposta; MAIL_MANAGE não', async () => {
+        mockInbox.rows[0].fromSystem = true;
+        const res = await request(app).get('/mail/inbox/7').set('x-test-user', SENDER).expect(200);
+        expect(res.body.data).not.toHaveProperty('viewer_requested');
+        await request(app).get('/mail/inbox/7').set('x-test-user', MANAGER).expect(404);
+    });
+
+    it('detalhe do envio não mostra a MAIL_MANAGE a resposta da caixa alheia', async () => {
+        await request(app).post('/mail').set('x-test-user', SENDER).send({ to: 'a@x.com', subject: 'S', text: 'x' }).expect(202);
+        const res = await request(app).get('/mail/1').set('x-test-user', MANAGER).expect(200);
+        expect(res.body.data.replies).toEqual([]);
     });
 });
 

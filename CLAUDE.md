@@ -334,7 +334,7 @@ DDL: `GIPP-SQL/access-requests-deploy.sql`, depois
 - **Recebidos (Fase 4):** worker `mail-receiver` (PM2, `instances: 1`,
   `GET_LOCK('mail_receiver')`) lê a caixa por IMAP em **somente leitura**
   (`readOnly`/`BODY.PEEK`) — nunca marcar como lido, mover ou apagar. Desligado
-  por padrão (`MAIL_IMAP_ENABLED`); ligar só na caixa DEDICADA, nunca em caixa
+  por padrão (`MAIL_IMAP_ENABLED`); essa flag é só da caixa DEDICADA, nunca de caixa
   pessoal. Na primeira vez só anota o ponto (sem histórico). Resposta liga ao
   envio pelo Message-ID (`replied_at`), devolução vira `bounced`. `MAIL_SEND`
   vê só o que responde a envio seu; mensagem solta é de `MAIL_MANAGE`. Anexo
@@ -360,6 +360,18 @@ DDL: `GIPP-SQL/access-requests-deploy.sql`, depois
   `in_reply_to`/`reply_references` (Message-ID validado, máx. 20). Sugestão de
   destinatário só dos envios da própria pessoa. DDL: `mail-reply.sql` (ANTES
   do deploy).
+- **Recebidos das caixas de colaborador (Fase 6):** flag própria
+  `MAIL_IMAP_ACCOUNTS_ENABLED`; o `mail-receiver` lê as caixas ativas com alguém
+  ligado (primeira vez: últimos 30 dias). `mail_inbox.account_id` preenchido =
+  **só quem está em `mail_account_users` vê, nem `MAIL_MANAGE` nem dono**. Toda
+  consulta nova em `mail_inbox` tem de aplicar essa regra
+  (`LINKED_TO_ACCOUNT`/`canSeeInbox`). A caixa do sistema que também está em
+  Caixas segue a mesma regra (`systemMailboxConfig`). O corpo do envio também: a
+  resposta cita a mensagem recebida, então quem não usa a caixa recebe
+  `body_restricted` sem corpo (`isBodyRestricted`). Ligar e desligar pessoas grava
+  em `mail_account_events`, só inclusão (DDL ANTES do deploy). Login recusado no IMAP só invalida a caixa
+  se o SMTP confirmar. Antes de voltar a versão anterior, apagar as cópias
+  (rollback no `mail-accounts-inbox.sql`): ela as mostraria a `MAIL_MANAGE`.
 
 Detalhes e fases: [`docs/mail.md`](docs/mail.md).
 

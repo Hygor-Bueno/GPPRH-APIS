@@ -5,10 +5,16 @@
  * leitura). Quem grava é o worker `mail-receiver`.
  *
  * ─── Quem vê ─────────────────────────────────────────────────────────────────
+ * Caixa do SISTEMA:
  * - `MAIL_MANAGE` / dono: tudo o que chegou na caixa.
  * - `MAIL_SEND`: só o que se refere a um envio SEU (resposta, devolução,
  *   resposta automática). Mensagem solta na caixa não é de ninguém em
  *   particular — fica para quem administra.
+ * Caixa de COLABORADOR (`account_id`): só quem está ligado a ela, sem exceção
+ * para `MAIL_MANAGE` nem dono (decisão de 23/12/2026, LGPD: é a correspondência
+ * da pessoa). Desligou da caixa, deixou de ver.
+ * Caixa do sistema cadastrada TAMBÉM em Caixas: vale a regra da caixa de
+ * colaborador, e quem enviou pelo sistema continua vendo a resposta ao envio seu.
  * Fora do alcance responde 404, como na fila (não confirma que existe).
  *
  * ─── Conteúdo de fora ────────────────────────────────────────────────────────
@@ -28,7 +34,11 @@ const notFound = () => new AppError('Mensagem não encontrada.', 404, { code: 'M
 /** Tipos que o navegador pode receber com o tipo real (o front só baixa ou mostra no visualizador). */
 const SAFE_DOWNLOAD_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain', 'text/csv']);
 
+/** Teto de uma consulta: a tela pede mais, em passos, para ver as antigas. */
+const MAX_LIST = 500;
+
 function canSeeInbox(user, row) {
+    if (row.account_id != null) return row.viewer_linked === true || row.viewer_requested === true;
     return canManageAll(user) || (row.related_requested_by != null && Number(row.related_requested_by) === Number(user?.id));
 }
 
@@ -41,6 +51,10 @@ function canSeeInbox(user, row) {
 function toPublicInbox(row, { withBody = false } = {}) {
     const view = {
         id: row.id,
+        // Caixa de colaborador em que chegou; null = caixa do sistema.
+        account: row.account_id == null ? null : {
+            id: row.account_id, address: row.account_address ?? null, display_name: row.account_name ?? null,
+        },
         kind: row.kind,
         related_mail_id: row.related_mail_id,
         related_subject: row.related_subject ?? null,
@@ -102,10 +116,11 @@ class MailInboxUseCases {
         }
         const linkedOnly = filter.linked === true || filter.linked === '1' || filter.linked === 'true';
         const requested = Number(filter.limit);
-        const limit = Number.isFinite(requested) && requested > 0 ? Math.min(requested, this.config.listLimit) : this.config.listLimit;
+        const limit = Number.isFinite(requested) && requested > 0 ? Math.min(requested, MAX_LIST) : this.config.listLimit;
 
         const rows = await this.repository.list({
-            userId: canManageAll(user) ? null : user.id,
+            userId: user.id,
+            manageAll: canManageAll(user),
             kind,
             linkedOnly,
             limit,
@@ -114,24 +129,25 @@ class MailInboxUseCases {
     }
 
     async get(id, user) {
-        const row = await this.repository.findById(id);
+        const row = await this.repository.findById(id, user.id);
         if (!row || !canSeeInbox(user, row)) throw notFound();
         return toPublicInbox(row, { withBody: true });
     }
 
     /**
      * Mensagens ligadas a um envio — para o detalhe em "Envios". Quem chama
-     * já conferiu que a pessoa enxerga o envio.
+     * já conferiu que a pessoa enxerga o envio; a resposta que chegou na caixa
+     * de um colaborador continua só dele.
      */
-    async listForMail(mailId) {
-        return this.repository.listForMail(mailId);
+    async listForMail(mailId, user) {
+        return this.repository.listForMail(mailId, user.id);
     }
 
     /**
      * @returns {Promise<{filename: string, contentType: string, content: Buffer}>}
      */
     async attachment(id, index, user) {
-        const row = await this.repository.findById(id);
+        const row = await this.repository.findById(id, user.id);
         if (!row || !canSeeInbox(user, row)) throw notFound();
         const item = (row.attachments || [])[index];
         if (!item) throw new AppError('Anexo não encontrado.', 404, { code: 'MAIL_INBOX_ATTACHMENT_NOT_FOUND' });
@@ -150,4 +166,4 @@ class MailInboxUseCases {
     }
 }
 
-module.exports = { MailInboxUseCases, toPublicInbox, canSeeInbox };
+module.exports = { MailInboxUseCases, toPublicInbox, canSeeInbox, MAX_LIST };

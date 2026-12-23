@@ -32,6 +32,7 @@ function fakeRepo({ state = { uidValidity: '7', lastUid: 10 }, related = {} } = 
         getState: jest.fn(async () => repo.state),
         saveState: jest.fn(async (mailbox, s) => { repo.state = { uidValidity: s.uidValidity, lastUid: s.lastUid }; }),
         noteRun: jest.fn(async () => {}),
+        exists: jest.fn(async (_mailbox, _validity, uid) => repo.inserted.some((r) => r.uid === uid)),
         insert: jest.fn(async (row) => {
             if (repo.inserted.some((r) => r.uid === row.uid)) return null;
             repo.inserted.push(row);
@@ -91,6 +92,55 @@ describe('MailReceiverRunner', () => {
         expect(r.baseline).toBe(true);
         expect(repo.state).toEqual({ uidValidity: '8', lastUid: 20 });
         expect(repo.insert).not.toHaveBeenCalled();
+    });
+
+    it('caixa de colaborador, primeira vez: parte de antes das mensagens recentes, com a chave da caixa', async () => {
+        const config = { ...CONFIG, accountId: 5, mailboxKey: 'conta:5:INBOX', firstRunDays: 30 };
+        const imap = fakeImap({ uidNext: 501, messages: { 480: {}, 490: {} } });
+        imap.firstUidSince = jest.fn(async () => 480);
+        const repo = fakeRepo({ state: null });
+        const make = () => runner({ imap, repo, parse: fakeParse({}), config });
+
+        expect((await make().runCycle()).baseline).toBe(true);
+        expect(imap.openReadOnly).toHaveBeenCalledWith('INBOX');
+        expect(repo.saveState).toHaveBeenCalledWith('conta:5:INBOX', { uidValidity: '7', lastUid: 479 });
+        const days = (Date.now() - imap.firstUidSince.mock.calls[0][0].getTime()) / 86_400_000;
+        expect(days).toBeCloseTo(30, 2);
+
+        expect((await make().runCycle()).imported).toBe(2);
+        expect(repo.inserted.map((r) => [r.accountId, r.mailbox, r.uid])).toEqual([[5, 'conta:5:INBOX', 480], [5, 'conta:5:INBOX', 490]]);
+    });
+
+    it('caixa do sistema que também é de colaborador: ponto de leitura próprio, linhas na chave de sempre, sem baixar repetida', async () => {
+        const config = { ...CONFIG, accountId: 5, stateKey: 'conta:5:INBOX', firstRunDays: 30 };
+        const imap = fakeImap({ uidNext: 501, messages: { 480: {}, 490: {} } });
+        imap.firstUidSince = jest.fn(async () => 480);
+        const repo = fakeRepo({ state: null });
+        repo.inserted.push({ uid: 490 }); // já copiada pela leitura antiga
+        const make = () => runner({ imap, repo, parse: fakeParse({}), config });
+
+        await make().runCycle();
+        expect(repo.getState).toHaveBeenCalledWith('conta:5:INBOX');
+        expect(await make().runCycle()).toMatchObject({ imported: 1, duplicates: 1 });
+        expect(repo.exists).toHaveBeenCalledWith('INBOX', '7', 490);
+        expect(repo.inserted[1]).toMatchObject({ accountId: 5, mailbox: 'INBOX', uid: 480 });
+        expect(imap.fetchMessage).toHaveBeenCalledTimes(1);
+        expect(repo.saveState.mock.calls.every(([key]) => key === 'conta:5:INBOX')).toBe(true);
+    });
+
+    it('caixa de colaborador sem mensagem recente parte do ponto atual; UIDVALIDITY trocado não reimporta', async () => {
+        const config = { ...CONFIG, accountId: 5, mailboxKey: 'conta:5:INBOX', firstRunDays: 30 };
+        const imap = fakeImap({ uidNext: 501 });
+        imap.firstUidSince = jest.fn(async () => null);
+        const repo = fakeRepo({ state: null });
+        await runner({ imap, repo, parse: fakeParse({}), config }).runCycle();
+        expect(repo.state.lastUid).toBe(500);
+
+        imap.firstUidSince.mockClear();
+        const moved = fakeRepo({ state: { uidValidity: '6', lastUid: 3 } });
+        await runner({ imap, repo: moved, parse: fakeParse({}), config }).runCycle();
+        expect(imap.firstUidSince).not.toHaveBeenCalled();
+        expect(moved.state.lastUid).toBe(500);
     });
 
     it('lê só as novas, em ordem, e salva o ponto depois de CADA uma', async () => {

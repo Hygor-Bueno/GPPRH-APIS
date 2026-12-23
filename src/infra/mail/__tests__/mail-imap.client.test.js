@@ -3,7 +3,7 @@
  * leitura, sem log de comandos, filtro de UID e teto de tamanho.
  */
 
-const { loadMailConfig, describeMailConfig } = require('../../../config/mail');
+const { loadMailConfig, describeMailConfig, accountsReceivingBlockers } = require('../../../config/mail');
 const { MailImapClient } = require('../mail-imap.client');
 
 describe('config do recebimento (MAIL_IMAP_*)', () => {
@@ -28,6 +28,19 @@ describe('config do recebimento (MAIL_IMAP_*)', () => {
             MAIL_IMAP_PASSWORD: 'outra', MAIL_IMAP_FILES_USER_ID: '12', MAIL_IMAP_BATCH: '9999',
         });
         expect(imap).toMatchObject({ host: 'imap.x.com', port: 143, secure: false, user: 'outro@x.com', password: 'outra', filesUserId: 12, batch: 500 });
+    });
+
+    it('caixas de colaborador: flag própria, 30 dias, e só com servidor e chave', () => {
+        const key = 'a'.repeat(64);
+        expect(accountsReceivingBlockers(loadMailConfig({ ...base, MAIL_IMAP_ENABLED: 'true', MAIL_ACCOUNTS_KEY: key })))
+            .toEqual(['MAIL_IMAP_ACCOUNTS_ENABLED']);
+        expect(accountsReceivingBlockers(loadMailConfig({ ...base, MAIL_IMAP_ACCOUNTS_ENABLED: 'true' }))).toEqual(['MAIL_ACCOUNTS_KEY']);
+        // Não depende da leitura da caixa do sistema.
+        const on = loadMailConfig({ ...base, MAIL_IMAP_ACCOUNTS_ENABLED: 'true', MAIL_ACCOUNTS_KEY: key });
+        expect(accountsReceivingBlockers(on)).toEqual([]);
+        expect(on.imap.enabled).toBe(false);
+        expect(on.imap.accounts.days).toBe(30);
+        expect(loadMailConfig({ ...base, MAIL_IMAP_ACCOUNTS_DAYS: '9999' }).imap.accounts.days).toBe(365);
     });
 
     it('aponta o que falta e nunca descreve a senha', () => {
@@ -79,6 +92,19 @@ describe('MailImapClient', () => {
         await client.connect();
         expect(await client.listUidsAfter(10, 2)).toEqual([12, 13]);
         expect(flow.search).toHaveBeenCalledWith({ uid: '11:*' }, { uid: true });
+    });
+
+    it('primeiro UID desde uma data: o menor; nenhuma → null; busca que falhou → erro', async () => {
+        const flow = fakeFlow({ uids: [44, 41, 50] });
+        const client = new MailImapClient({ config, createClient: () => flow });
+        await client.connect();
+        const since = new Date('2026-11-23T12:00:00Z');
+        expect(await client.firstUidSince(since)).toBe(41);
+        expect(flow.search).toHaveBeenCalledWith({ since }, { uid: true });
+        flow.search.mockResolvedValueOnce([]);
+        expect(await client.firstUidSince(since)).toBeNull();
+        flow.search.mockResolvedValueOnce(false);
+        await expect(client.firstUidSince(since)).rejects.toThrow('busca por data');
     });
 
     it('mensagem acima do teto não é baixada', async () => {

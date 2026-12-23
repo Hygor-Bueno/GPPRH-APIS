@@ -3,7 +3,7 @@
 /**
  * @fileoverview Adapter MySQL do recebimento (`mail_inbox`, `mail_inbox_state`)
  * e das marcas que ele deixa na `mail_queue` (respondido, devolvido).
- * DDL: `repositories/mysql/mail-inbox.sql`.
+ * DDL: `repositories/mysql/mail-inbox.sql` e `mail-accounts-inbox.sql`.
  *
  * @module modules/global/infrastructure/mail/mysql-mail-inbox.repository
  */
@@ -53,6 +53,9 @@ function mapRow(row) {
     return {
         ...row,
         id: Number(row.id),
+        account_id: row.account_id == null ? null : Number(row.account_id),
+        ...(row.viewer_linked !== undefined ? { viewer_linked: Boolean(Number(row.viewer_linked)) } : {}),
+        ...(row.viewer_requested !== undefined ? { viewer_requested: Boolean(Number(row.viewer_requested)) } : {}),
         related_mail_id: row.related_mail_id == null ? null : Number(row.related_mail_id),
         related_requested_by: row.related_requested_by == null ? null : Number(row.related_requested_by),
         to_addresses: parseJson(row.to_addresses, []),
@@ -76,26 +79,33 @@ class MysqlMailInboxRepository {
     // ─── tela ────────────────────────────────────────────────────────────────
 
     /**
-     * @param {{userId: number|null, kind?: string|null, linkedOnly?: boolean, limit: number}} filter
-     *   `userId` null = todos (quem administra).
+     * @param {{userId: number, manageAll?: boolean, kind?: string|null, linkedOnly?: boolean, limit: number}} filter
+     *   `manageAll` = vê toda a caixa do SISTEMA. Caixa de colaborador é sempre
+     *   só de quem está ligado a ela.
      */
-    async list({ userId, kind = null, linkedOnly = false, limit }) {
+    async list({ userId, manageAll = false, kind = null, linkedOnly = false, limit }) {
         const params = [];
         if (kind) params.push(kind);
-        if (userId != null) params.push(userId);
-        params.push(limit);
-        const rows = await query(Q.buildListSql({ kind, linkedOnly, userId }), params);
+        if (!manageAll) params.push(userId);
+        params.push(userId, userId, limit);
+        const rows = await query(Q.buildListSql({ kind, linkedOnly, manageAll }), params);
         return rows.map(mapRow);
     }
 
-    async findById(id) {
-        const rows = await query(Q.SQL_FIND, [id]);
+    /**
+     * @param {number} id
+     * @param {number} userId quem pergunta: preenche `viewer_linked` (está ligado
+     *   à caixa da mensagem?) e `viewer_requested` (é resposta a envio dele pelo
+     *   sistema?), que `canSeeInbox` usa
+     */
+    async findById(id, userId) {
+        const rows = await query(Q.SQL_FIND, [userId, userId, id]);
         return mapRow(rows[0]);
     }
 
     /** Mensagens ligadas a um envio (resposta, devolução, resposta automática). */
-    async listForMail(mailId) {
-        const rows = await query(Q.SQL_LIST_FOR_MAIL, [mailId]);
+    async listForMail(mailId, userId) {
+        const rows = await query(Q.SQL_LIST_FOR_MAIL, [mailId, userId, userId]);
         return rows.map((row) => ({ ...row, id: Number(row.id) }));
     }
 
@@ -116,12 +126,22 @@ class MysqlMailInboxRepository {
         await query(Q.SQL_NOTE_RUN, [cut(error, 500), mailbox]);
     }
 
+    /** A mensagem já foi copiada? Evita baixar de novo e deixar anexo repetido no `_files`. */
+    async exists(mailbox, uidValidity, uid) {
+        return (await query(Q.SQL_EXISTS, [mailbox, String(uidValidity), uid])).length > 0;
+    }
+
+    /** @returns {Promise<number>} quantas mensagens passaram para a caixa */
+    async assignMailbox(mailbox, accountId) {
+        return Number((await query(Q.SQL_ASSIGN_MAILBOX, [accountId, mailbox])).affectedRows);
+    }
+
     /**
      * @returns {Promise<number|null>} id criado; null se a mensagem já estava gravada
      */
     async insert(row) {
         const result = await query(Q.SQL_INSERT, [
-            cut(row.mailbox, 100), String(row.uidValidity), row.uid,
+            row.accountId ?? null, cut(row.mailbox, 100), String(row.uidValidity), row.uid,
             cut(row.messageId, 255), cut(row.inReplyTo, 255), jsonOrNull(row.threadIds),
             row.kind, row.relatedMailId ?? null,
             cut(row.fromAddress, 254), cut(row.fromName, 200),

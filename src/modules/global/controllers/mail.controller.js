@@ -121,7 +121,7 @@ async function listMails(req, res) {
  */
 async function getMail(req, res) {
     const mail = await useCases.get(Number(req.params.id), req.user);
-    mail.replies = await inboxUseCases.listForMail(mail.id);
+    mail.replies = await inboxUseCases.listForMail(mail.id, req.user);
     return respond.ok(res, mail);
 }
 
@@ -214,7 +214,7 @@ async function linkAccountUser(req, res) {
 
 /** DELETE /mail/accounts/:id/users/:userId */
 async function unlinkAccountUser(req, res) {
-    return respond.ok(res, await accountUseCases.unlinkUser(Number(req.params.id), Number(req.params.userId)));
+    return respond.ok(res, await accountUseCases.unlinkUser(Number(req.params.id), Number(req.params.userId), req.user));
 }
 
 /** GET /mail/accounts/:id/users/:userId/signature — prévia da assinatura. */

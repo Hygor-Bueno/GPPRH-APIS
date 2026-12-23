@@ -61,6 +61,31 @@ const SQL_MARK_VERIFIED = `
 
 const SQL_MARK_USED = `UPDATE mail_accounts SET last_used_at = NOW(), sent_folder = COALESCE(?, sent_folder) WHERE id = ?`;
 
+/**
+ * Caixas que o `mail-receiver` lê: ativas, com senha e com alguém ligado.
+ * `owner_id` é quem consta como dono dos anexos no `_files` (a pessoa que tem a
+ * caixa como padrão, senão a primeira ligada). A senha não sai aqui.
+ */
+const SQL_LIST_RECEIVABLE = `
+    SELECT a.id, a.address,
+           COALESCE(MIN(CASE WHEN l.is_default = 1 THEN l.user_id END), MIN(l.user_id)) AS owner_id
+      FROM mail_accounts a
+      JOIN mail_account_users l ON l.account_id = a.id
+     WHERE a.status = 'active' AND a.password_enc IS NOT NULL
+     GROUP BY a.id, a.address
+     ORDER BY a.id`;
+
+/**
+ * A caixa com este endereço, em QUALQUER situação: desativada, com senha
+ * recusada ou sem ninguém ligado (`owner_id` NULL), continua sendo uma caixa.
+ */
+const SQL_FIND_OWNED_BY_ADDRESS = `
+    SELECT a.id, COALESCE(MIN(CASE WHEN l.is_default = 1 THEN l.user_id END), MIN(l.user_id)) AS owner_id
+      FROM mail_accounts a
+      LEFT JOIN mail_account_users l ON l.account_id = a.id
+     WHERE a.address = ?
+     GROUP BY a.id`;
+
 // ─── vínculos ────────────────────────────────────────────────────────────────
 
 const SQL_LIST_USERS = `
@@ -86,6 +111,10 @@ const SQL_CLEAR_OTHER_DEFAULTS = `
     UPDATE mail_account_users SET is_default = 0 WHERE user_id = ? AND account_id <> ?`;
 
 const SQL_DELETE_LINK = `DELETE FROM mail_account_users WHERE account_id = ? AND user_id = ?`;
+
+/** Histórico só de inclusão (`mail-account-events.sql`): não existe UPDATE nem DELETE aqui. */
+const SQL_INSERT_EVENT = `
+    INSERT INTO mail_account_events (account_id, action, user_id, actor_id) VALUES (?, ?, ?, ?)`;
 
 /** "Enviar como": as caixas da pessoa, a padrão primeiro. */
 const SQL_SENDERS_FOR_USER = `
@@ -120,11 +149,14 @@ module.exports = {
     SQL_MARK_INVALID,
     SQL_MARK_VERIFIED,
     SQL_MARK_USED,
+    SQL_LIST_RECEIVABLE,
+    SQL_FIND_OWNED_BY_ADDRESS,
     SQL_LIST_USERS,
     SQL_FIND_LINK,
     SQL_UPSERT_LINK,
     SQL_CLEAR_OTHER_DEFAULTS,
     SQL_DELETE_LINK,
+    SQL_INSERT_EVENT,
     SQL_SENDERS_FOR_USER,
     SQL_FIND_USER,
     SQL_SEARCH_USERS,

@@ -236,9 +236,14 @@ class MailAccountUseCases {
         return this.repository.listUsers(accountId);
     }
 
-    async unlinkUser(accountId, userId) {
+    /** A pessoa usa esta caixa? (decide quem lê o conteúdo dela) */
+    async isLinked(accountId, userId) {
+        return (await this.repository.findLink(accountId, userId)) !== null;
+    }
+
+    async unlinkUser(accountId, userId, user) {
         if (!(await this.repository.findById(accountId))) throw notFound();
-        if (!(await this.repository.deleteLink(accountId, userId))) {
+        if (!(await this.repository.deleteLink(accountId, userId, user.id))) {
             throw new AppError('Esta pessoa não está ligada à caixa.', 404, { code: 'MAIL_ACCOUNT_LINK_NOT_FOUND' });
         }
         return this.repository.listUsers(accountId);

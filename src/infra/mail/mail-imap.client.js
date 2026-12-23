@@ -79,6 +79,21 @@ class MailImapClient {
     }
 
     /**
+     * O menor UID entre as mensagens que chegaram desde `date` (o IMAP compara
+     * só o dia). `null` = nenhuma.
+     *
+     * @param {Date} date
+     * @returns {Promise<number|null>}
+     */
+    async firstUidSince(date) {
+        const found = await this.client.search({ since: date }, { uid: true });
+        // `false` é busca que falhou, não "nenhuma": tratar como vazia pularia
+        // o histórico para sempre.
+        if (!Array.isArray(found)) throw new Error('a busca por data na caixa falhou');
+        return found.length ? found.reduce((min, uid) => Math.min(min, Number(uid)), Infinity) : null;
+    }
+
+    /**
      * Tamanho e data de chegada; a mensagem inteira só se couber no teto.
      *
      * @returns {Promise<{uid: number, size: number, internalDate: Date|null, source: Buffer|null}|null>}

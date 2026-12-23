@@ -41,6 +41,7 @@ const DEFAULT_IMAP_PORT = 993;
 const DEFAULT_IMAP_POLL_SECONDS = 120;
 const DEFAULT_IMAP_BATCH = 50;
 const DEFAULT_IMAP_MAX_MESSAGE_MB = 25;
+const DEFAULT_IMAP_ACCOUNTS_DAYS = 30;
 const DEFAULT_SIGNATURE_NOTICE = 'Esta mensagem pode conter informações confidenciais. Se você a recebeu por engano, avise o remetente e apague-a.';
 
 /** Variáveis sem as quais não dá para enviar. */
@@ -185,6 +186,10 @@ function parseAccountsKey(value) {
  * Usuário e senha são os do envio, a não ser que `MAIL_IMAP_USER`/
  * `MAIL_IMAP_PASSWORD` digam outra coisa (é a mesma caixa).
  *
+ * As caixas de COLABORADOR (`mail_accounts`) têm uma segunda flag própria,
+ * `MAIL_IMAP_ACCOUNTS_ENABLED`: usam o mesmo servidor, mas o endereço e a senha
+ * de cada caixa vêm do banco, e só quem está ligado à caixa vê o que chega nela.
+ *
  * @param {NodeJS.ProcessEnv} env
  */
 function loadImapConfig(env) {
@@ -213,12 +218,32 @@ function loadImapConfig(env) {
         filesUserId: filesUserId || null,
         timeoutMs: positiveNumber(env.MAIL_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS) * 1000,
         verifyTls: flag(env.MAIL_VERIFY_TLS, true),
+        accounts: Object.freeze({
+            enabled: flag(env.MAIL_IMAP_ACCOUNTS_ENABLED, false),
+            // Na primeira leitura de cada caixa, quantos dias para trás importar.
+            days: Math.min(365, Math.max(1, Math.floor(positiveNumber(env.MAIL_IMAP_ACCOUNTS_DAYS, DEFAULT_IMAP_ACCOUNTS_DAYS)))),
+        }),
         missing: [
             !host && 'MAIL_IMAP_HOST (ou MAIL_HOST)',
             !user && 'MAIL_IMAP_USER (ou MAIL_USER)',
             !password && 'MAIL_IMAP_PASSWORD (ou MAIL_PASSWORD)',
         ].filter(Boolean),
     });
+}
+
+/**
+ * Por que as caixas de colaborador não são lidas — `[]` = são. Só nomes de
+ * variáveis, nunca valores.
+ *
+ * @param {ReturnType<typeof loadMailConfig>} config
+ * @returns {string[]}
+ */
+function accountsReceivingBlockers(config) {
+    return [
+        !config.imap?.accounts?.enabled && 'MAIL_IMAP_ACCOUNTS_ENABLED',
+        !config.imap?.host && 'MAIL_IMAP_HOST (ou MAIL_HOST)',
+        !config.accountsKey?.key && 'MAIL_ACCOUNTS_KEY',
+    ].filter(Boolean);
 }
 
 /**
@@ -265,10 +290,12 @@ function describeMailConfig(config) {
             filesUserId: config.imap.filesUserId,
             passwordSet: Boolean(config.imap.password),
             missing: config.imap.missing,
+            accountsEnabled: accountsReceivingBlockers(config).length === 0,
+            accountsDays: config.imap.accounts.days,
         },
     };
 }
 
 const mailConfig = loadMailConfig();
 
-module.exports = { mailConfig, loadMailConfig, describeMailConfig, REQUIRED_VARIABLES };
+module.exports = { mailConfig, loadMailConfig, describeMailConfig, accountsReceivingBlockers, REQUIRED_VARIABLES };

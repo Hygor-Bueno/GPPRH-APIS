@@ -20,6 +20,8 @@
 #   - mail-queue.sql, mail-permissions.sql e mail-inbox.sql rodados no banco global
 #     (mail-inbox.sql ANTES deste deploy: a lista de envios já lê replied_at/bounced_at)
 #   - mail-accounts.sql rodado (Fase 5: a fila já grava account_id/signature)
+#   - mail-accounts-inbox.sql rodado (GIPP-003: a lista de Recebidos lê account_id)
+#   - mail-account-events.sql rodado (GIPP-003: histórico de quem é ligado às caixas)
 #   - MAIL_HOST, MAIL_USER, MAIL_PASSWORD no .env
 #   - MAIL_ACCOUNTS_KEY no .env (só avisa se faltar: o envio pela caixa do sistema segue)
 #
@@ -79,6 +81,15 @@ echo "MAIL_REDIRECT_TO=${redirect:-<vazio = envio real>}"
 [ -n "$redirect" ] && echo "  → MODO DE TESTE: todo e-mail vai só para $redirect"
 imap=$(grep -E '^MAIL_IMAP_ENABLED=' .env | tail -1 | cut -d= -f2- | tr -d '"' || true)
 echo "MAIL_IMAP_ENABLED=${imap:-<vazio = recebimento desligado>}"
+imap_accounts=$(grep -E '^MAIL_IMAP_ACCOUNTS_ENABLED=' .env | tail -1 | cut -d= -f2- | sed 's/#.*$//' | tr -d "\"'" || true)
+echo "MAIL_IMAP_ACCOUNTS_ENABLED=${imap_accounts:-<vazio = caixas de colaborador não são lidas>}"
+# O rollback automático volta para uma imagem que não conhece mail_inbox.account_id
+# e mostraria a MAIL_MANAGE o que já tivesse sido copiado das caixas pessoais.
+case "$(echo "${imap_accounts:-}" | tr 'A-Z' 'a-z' | tr -d '\r ')" in
+    true|1|yes|sim|on)
+        docker exec "$SERVICE" test -f /app/src/modules/global/application/mail/mail-accounts-receiver.runner.js \
+            || abort "MAIL_IMAP_ACCOUNTS_ENABLED ligada, mas a versão no ar não conhece as caixas: um rollback mostraria mensagens pessoais. Deixe false neste deploy e ligue depois (docs/mail.md)" ;;
+esac
 # Só o TAMANHO da chave, nunca o valor.
 key_len=$(grep -E '^MAIL_ACCOUNTS_KEY=' .env | tail -1 | cut -d= -f2- | tr -d '"' | tr -d '\r' | wc -c || true)
 if [ "${key_len:-0}" -le 1 ]; then
@@ -98,12 +109,14 @@ const { poolGlobal } = require('/app/src/config/mysql');
   const [i] = await poolGlobal.query(\"SHOW TABLES LIKE 'mail_inbox%'\");
   const [c] = await poolGlobal.query(\"SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_queue' AND COLUMN_NAME IN ('status','replied_at','bounced_at')\");
   const bounced = c.some(r => r.COLUMN_NAME === 'status' && String(r.COLUMN_TYPE).includes('bounced'));
-  const [a] = await poolGlobal.query(\"SHOW TABLES LIKE 'mail_account%'\");
+  const [a] = await poolGlobal.query(\"SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('mail_accounts','mail_account_users')\");
   const [q] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_queue' AND COLUMN_NAME IN ('account_id','from_address','from_name','signature','sent_copy')\");
   const [ap] = await poolGlobal.query(\"SELECT code FROM _permissions WHERE code = 'MAIL_ACCOUNTS_MANAGE'\");
   const [rc] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_queue' AND COLUMN_NAME IN ('reply_inbox_id','in_reply_to','reply_references')\");
+  const [ia] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_inbox' AND COLUMN_NAME = 'account_id'\");
+  const [ev] = await poolGlobal.query(\"SHOW TABLES LIKE 'mail_account_events'\");
   console.log('RESULT table=' + t.length + ' perms=' + p.length + ' inbox=' + i.length + ' cols=' + (c.length - 1) + ' bounced=' + (bounced ? 1 : 0)
-    + ' accounts=' + a.length + ' qcols=' + q.length + ' aperm=' + ap.length + ' rcols=' + rc.length);
+    + ' accounts=' + a.length + ' qcols=' + q.length + ' aperm=' + ap.length + ' rcols=' + rc.length + ' iacc=' + ia.length + ' events=' + ev.length);
   process.exit(0);
 })().catch(e => { console.log('RESULT erro=' + e.message); process.exit(1); });
 " 2>/dev/null | grep '^RESULT' || echo "RESULT erro=sem resposta do container")
@@ -117,6 +130,8 @@ echo "$db_check" | grep -q 'accounts=2' || abort "tabelas mail_accounts/mail_acc
 echo "$db_check" | grep -q 'qcols=5'    || abort "mail_queue sem as colunas da Fase 5 — rode o ALTER do mail-accounts.sql"
 echo "$db_check" | grep -q 'aperm=1'    || abort "permissão MAIL_ACCOUNTS_MANAGE não existe — rode o INSERT do mail-accounts.sql"
 echo "$db_check" | grep -q 'rcols=3'    || abort "mail_queue sem as colunas de resposta — rode src/modules/global/repositories/mysql/mail-reply.sql no banco global"
+echo "$db_check" | grep -q 'iacc=1'     || abort "mail_inbox sem account_id — rode src/modules/global/repositories/mysql/mail-accounts-inbox.sql no banco global"
+echo "$db_check" | grep -q 'events=1'   || abort "tabela mail_account_events não existe — rode src/modules/global/repositories/mysql/mail-account-events.sql no banco global"
 
 # =============================================================================
 step "3. O que mais vai junto neste build"

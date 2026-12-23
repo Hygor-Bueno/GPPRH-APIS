@@ -12,6 +12,7 @@ autenticado.
 | 3 | Tela no front (`features/mail`) e envio a partir de outros módulos | tela pronta e validada |
 | 4 | Recebidos: worker `mail-receiver` (IMAP, só leitura), `mail_inbox`, respostas/devoluções ligadas ao envio, rotas `/global/mail/inbox` | no ar desde 09/12/2026 16:23, **recebimento desligado** até existir a caixa dedicada |
 | 5 | Caixas por colaborador: `mail_accounts` (senha cifrada), "Enviar como", assinatura Peg Pese, cópia em Enviados, rotas `/global/mail/accounts` | **código pronto, aguardando `mail-accounts.sql`, `MAIL_ACCOUNTS_KEY` e deploy** |
+| 6 | Recebidos das caixas de colaborador (GIPP-003): o `mail-receiver` lê também as caixas de `mail_accounts`; só quem está ligado à caixa vê | **código pronto, aguardando `mail-account-events.sql`, deploy e `MAIL_IMAP_ACCOUNTS_ENABLED`** |
 
 Fases 1–3 no ar desde 09/12/2026 (modo de teste desligado às 14:54).
 
@@ -460,8 +461,8 @@ lá). Quem não tem caixa ligada continua saindo pela caixa do sistema.
   a todos" no recebido (`?tab=compose&reply=<id>&all=1`).
 
 ⚠️ A resposta a um e-mail enviado pela caixa de um colaborador chega **na
-caixa dele**, não na do sistema — o `mail-receiver` não lê caixas de
-colaborador.
+caixa dele**, não na do sistema. Ela só aparece em Recebidos com a leitura das
+caixas de colaborador ligada (Fase 6).
 
 ### Ligar (ordem)
 
@@ -469,6 +470,85 @@ colaborador.
    deploy: a fila passa a gravar `reply_inbox_id`, `in_reply_to`,
    `reply_references`).
 2. `bash scripts/mail-deploy.sh` (confere as 3 colunas) e `--executar`.
+
+## Fase 6 — recebidos das caixas de colaborador (GIPP-003, 23/12/2026)
+
+### O que faz
+
+Depois da caixa do sistema, o mesmo worker `mail-receiver` passa por cada caixa
+de `mail_accounts` **ativa, com senha e com alguém ligado**, e copia o que chegou
+para `mail_inbox` com `account_id` preenchido. Vale para mensagem nova, resposta
+e devolução; resposta e devolução continuam marcando o envio original.
+
+- **Independe de a pessoa estar com o GIPP aberto:** quem lê é o servidor, a cada
+  `MAIL_IMAP_POLL_SECONDS`.
+- **Primeira leitura:** importa os últimos `MAIL_IMAP_ACCOUNTS_DAYS` dias (30), em
+  lotes de `MAIL_IMAP_BATCH` por ciclo. Troca de `UIDVALIDITY` não reimporta.
+- **Só a `INBOX`:** mensagem que um filtro move para outra pasta não entra.
+- **Continua somente leitura:** nada é marcado como lido, movido ou apagado.
+- **Caixa do sistema cadastrada também em Caixas** (mesmo sem ninguém ligado): é lida uma
+  vez só, com as regras de caixa de colaborador. As mensagens já copiadas passam a
+  ter `account_id`, entram os últimos `MAIL_IMAP_ACCOUNTS_DAYS` dias (as repetidas
+  são ignoradas) e **`MAIL_MANAGE` deixa de ver a caixa**. Quem enviou pelo sistema
+  continua vendo a resposta ao próprio envio. Log: "a caixa do sistema é também a
+  caixa #N". Se não quiser isso, não cadastre o endereço do sistema em Caixas.
+  A regra segue só a flag: uma `MAIL_ACCOUNTS_KEY` inválida não a desliga.
+  **Desligar a flag** volta à regra antiga para as mensagens **novas** dessa caixa
+  (`MAIL_MANAGE` as vê até a flag ser religada). `MAIL_IMAP_USER` tem de ser igual ao
+  endereço cadastrado: com um apelido, a caixa seria lida duas vezes.
+
+### Quem vê (decisão do Hygor, 23/12/2026)
+
+| Mensagem | Quem vê |
+|---|---|
+| Caixa do sistema também cadastrada em Caixas | quem está ligado a ela; e quem enviou pelo sistema vê a resposta ao próprio envio |
+| Caixa do sistema (`account_id` NULL) | como antes: `MAIL_MANAGE`/dono tudo; `MAIL_SEND` o que responde a envio seu |
+| Caixa de colaborador | **só quem está em `mail_account_users`** — `MAIL_MANAGE` e dono **não** veem |
+
+A regra vale na lista, no detalhe, no anexo, em "Responder" e em "Chegou de
+volta" no detalhe do envio. Ligar alguém a uma caixa dá acesso a **tudo** o que
+já foi copiado dela; desligar tira na hora.
+
+**O corpo do envio segue a caixa:** a resposta cita a mensagem que chegou. Em
+"Envios", `MAIL_MANAGE` e dono continuam vendo assunto, destinatários e situação de
+todos, mas `GET /mail/:id` volta sem `html` e `text` (`body_restricted: true`) quando o
+envio saiu de uma caixa que a pessoa não usa, ou responde a mensagem que ela não vê.
+
+**Histórico:** ligar, desligar, cadastrar caixa e trocar senha gravam em
+`mail_account_events` (quem, para quem, quando), na mesma transação. O código só
+inclui; a consulta pronta está em `mail-account-events.sql`.
+
+### Falhas
+
+- Erro numa caixa vai para `mail_inbox_state.last_error` (chave
+  `conta:<id>:INBOX`) e para o log; as outras seguem.
+- **Login recusado no IMAP** é confirmado uma vez no SMTP. Os dois recusam →
+  `invalid_credentials`, como no envio. Só o IMAP recusa → a leitura daquela
+  caixa espera 1 h e o envio não é afetado (instabilidade não pode parar envio).
+
+### Ligar (ordem)
+
+1. Rodar `repositories/mysql/mail-accounts-inbox.sql` no banco global (**antes** do
+   deploy: a lista lê `mail_inbox.account_id`) e `mail-account-events.sql` (ligar e
+   desligar pessoas grava nela).
+2. `bash scripts/mail-deploy.sh` (confere) e `--executar`, com
+   `MAIL_IMAP_ACCOUNTS_ENABLED` ainda desligada. Assim um rollback automático não
+   encontra mensagem pessoal no banco.
+3. Publicar o frontend.
+4. `MAIL_IMAP_ACCOUNTS_ENABLED=true` no `.env` e
+   `docker compose up -d --no-deps --force-recreate api-gipp-enterprises`.
+5. Conferir em `logs/mail-receiver-out.log`: "caixas de colaborador: LIGADO", depois
+   "caixa #N: ponto de partida anotado" e, 2 minutos depois, "N nova(s)".
+
+⚠️ **Voltar para uma versão anterior:** ela não conhece `account_id` e mostraria as
+mensagens pessoais a quem tem `MAIL_MANAGE`. Antes, siga o rollback no fim do
+`mail-accounts-inbox.sql` (desligar, apagar as cópias, só então trocar a imagem).
+
+### Lista
+
+`GET /mail/inbox?limit=` aceita até 500 (padrão `MAIL_LIST_LIMIT`); a tela pede de
+100 em 100. Cada item traz `account` (`{id, address, display_name}` ou `null`), e
+`GET /mail/settings` traz `inbox_accounts_enabled`.
 
 ## Dependência
 

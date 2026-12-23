@@ -41,6 +41,25 @@ function mapAccount(row) {
     };
 }
 
+/** Roda `work` numa transação: a mudança e o registro dela entram juntos, ou nenhum. */
+async function transaction(work) {
+    const conn = await poolGlobal.getConnection();
+    try {
+        await conn.beginTransaction();
+        const result = await work(conn);
+        await conn.commit();
+        return result;
+    } catch (error) {
+        await conn.rollback().catch(() => {});
+        throw error;
+    } finally {
+        conn.release();
+    }
+}
+
+/** @param {'created'|'password_changed'|'linked'|'unlinked'} action */
+const recordEvent = (conn, accountId, action, userId, actorId) => query(Q.SQL_INSERT_EVENT, [accountId, action, userId, actorId], conn);
+
 class MysqlMailAccountRepository {
     async list() {
         return (await query(Q.SQL_LIST)).map(mapAccount);
@@ -63,10 +82,14 @@ class MysqlMailAccountRepository {
 
     /** @returns {Promise<number>} */
     async create({ address, displayName, shared, phone, passwordEnc, saveToSent, userId }) {
-        const result = await query(Q.SQL_INSERT, [
-            address, cut(displayName, 100), shared ? 1 : 0, cut(phone, 30), passwordEnc, saveToSent ? 1 : 0, userId, userId,
-        ]);
-        return Number(result.insertId);
+        return transaction(async (conn) => {
+            const result = await query(Q.SQL_INSERT, [
+                address, cut(displayName, 100), shared ? 1 : 0, cut(phone, 30), passwordEnc, saveToSent ? 1 : 0, userId, userId,
+            ], conn);
+            const id = Number(result.insertId);
+            await recordEvent(conn, id, 'created', null, userId);
+            return id;
+        });
     }
 
     async update(id, { displayName, shared, phone, saveToSent, userId }) {
@@ -75,7 +98,11 @@ class MysqlMailAccountRepository {
 
     /** @returns {Promise<boolean>} false = caixa desativada (ative antes) */
     async setPassword(id, passwordEnc, userId) {
-        return (await query(Q.SQL_SET_PASSWORD, [passwordEnc, userId, id])).affectedRows > 0;
+        return transaction(async (conn) => {
+            const changed = (await query(Q.SQL_SET_PASSWORD, [passwordEnc, userId, id], conn)).affectedRows > 0;
+            if (changed) await recordEvent(conn, id, 'password_changed', null, userId);
+            return changed;
+        });
     }
 
     async setStatus(id, status, message, userId) {
@@ -93,6 +120,19 @@ class MysqlMailAccountRepository {
 
     async markUsed(id, sentFolder = null) {
         await query(Q.SQL_MARK_USED, [cut(sentFolder, 150), id]);
+    }
+
+    /** Caixas para o `mail-receiver` ler. @returns {Promise<Array<{id: number, address: string, ownerId: number}>>} */
+    async listReceivable() {
+        return (await query(Q.SQL_LIST_RECEIVABLE)).map((row) => ({
+            id: Number(row.id), address: String(row.address), ownerId: Number(row.owner_id),
+        }));
+    }
+
+    /** @returns {Promise<{id: number, ownerId: number|null}|null>} `ownerId` null = ninguém ligado */
+    async findOwnedByAddress(address) {
+        const [row] = await query(Q.SQL_FIND_OWNED_BY_ADDRESS, [address]);
+        return row ? { id: Number(row.id), ownerId: row.owner_id === null ? null : Number(row.owner_id) } : null;
     }
 
     // ─── vínculos ────────────────────────────────────────────────────────────
@@ -113,22 +153,21 @@ class MysqlMailAccountRepository {
 
     /** Grava o vínculo; marcar como padrão desmarca as outras caixas da pessoa (mesma transação). */
     async upsertLink(accountId, userId, { isDefault, jobTitle, phone }, createdBy) {
-        const conn = await poolGlobal.getConnection();
-        try {
-            await conn.beginTransaction();
+        await transaction(async (conn) => {
             if (isDefault) await query(Q.SQL_CLEAR_OTHER_DEFAULTS, [userId, accountId], conn);
+            const existing = await query(Q.SQL_FIND_LINK, [accountId, userId], conn);
             await query(Q.SQL_UPSERT_LINK, [accountId, userId, isDefault ? 1 : 0, cut(jobTitle, 100), cut(phone, 30), createdBy], conn);
-            await conn.commit();
-        } catch (error) {
-            await conn.rollback().catch(() => {});
-            throw error;
-        } finally {
-            conn.release();
-        }
+            // Editar cargo ou ramal não é acesso novo.
+            if (!existing.length) await recordEvent(conn, accountId, 'linked', userId, createdBy);
+        });
     }
 
-    async deleteLink(accountId, userId) {
-        return (await query(Q.SQL_DELETE_LINK, [accountId, userId])).affectedRows > 0;
+    async deleteLink(accountId, userId, actorId) {
+        return transaction(async (conn) => {
+            const removed = (await query(Q.SQL_DELETE_LINK, [accountId, userId], conn)).affectedRows > 0;
+            if (removed) await recordEvent(conn, accountId, 'unlinked', userId, actorId);
+            return removed;
+        });
     }
 
     async sendersForUser(userId) {
