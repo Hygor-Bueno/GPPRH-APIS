@@ -144,11 +144,11 @@ class MysqlMailQueueRepository {
     }
 
     async noteHeld(accountId, { message, errorCode }) {
-        await query(Q.SQL_NOTE_HELD, [cut(message, 500), cut(errorCode, 50), accountId]);
+        await query(Q.SQL_NOTE_HELD, [cut(message, 500), cut(errorCode, 50), accountId, accountId]);
     }
 
     async releaseHeld(accountId) {
-        return (await query(Q.SQL_RELEASE_HELD, [accountId])).affectedRows;
+        return (await query(Q.SQL_RELEASE_HELD, [accountId, accountId])).affectedRows;
     }
 
     /** @param {'saved'|'failed'|'skipped'} status */

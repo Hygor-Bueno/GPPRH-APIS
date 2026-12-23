@@ -75,7 +75,7 @@ const accountsRunner = new MailAccountsReceiverRunner({
     shouldStop: () => shuttingDown,
 });
 
-const systemOn = imapConfig.enabled && imapConfig.missing.length === 0;
+const systemOn = imapConfig.enabled && imapConfig.serverMissing.length === 0;
 const accountsBlockers = accountsReceivingBlockers(mailConfig);
 const accountsOn = accountsBlockers.length === 0;
 /**
@@ -87,7 +87,7 @@ const accountsRule = Boolean(imapConfig.accounts?.enabled);
 async function runOnce() {
     if (!systemOn && !accountsOn) {
         if (!disabledLogged) {
-            console.warn(`${TAG} recebimento desligado (MAIL_IMAP_ENABLED=false ou faltam variáveis: ${imapConfig.missing.join(', ') || '-'}; `
+            console.warn(`${TAG} recebimento desligado (MAIL_IMAP_ENABLED=false ou faltam variáveis: ${imapConfig.serverMissing.join(', ') || '-'}; `
                 + `caixas de colaborador: ${accountsBlockers.join(', ')}). Nada será lido.`);
             disabledLogged = true;
         }
@@ -103,8 +103,8 @@ async function runOnce() {
         }
         try {
             // A caixa do sistema fora do ar não impede a leitura das outras.
-            if (systemOn) await readSystemMailbox();
-            if (accountsOn) await accountsRunner.runCycle();
+            const systemId = systemOn ? await readSystemMailbox() : null;
+            if (accountsOn) await accountsRunner.runCycle({ systemId });
         } finally {
             await conn.query('SELECT RELEASE_LOCK(?)', [LOCK_NAME]);
         }
@@ -113,7 +113,37 @@ async function runOnce() {
     }
 }
 
+/** De onde vem o login da caixa do sistema — só vai para o log quando muda. */
+let systemSource = null;
+function noteSystemSource(source) {
+    if (source === systemSource) return;
+    systemSource = source;
+    console.log(`${TAG} caixa do sistema: ${source}.`);
+}
+
+/**
+ * A marcada em Caixas ou, sem nenhuma, a do .env. Banco fora do ar encerra o
+ * ciclo (sem saber qual é, não se lê nenhuma).
+ *
+ * @returns {Promise<number|null>} id da caixa marcada no banco
+ */
 async function readSystemMailbox() {
+    const account = await accountsRunner.systemAccount();
+    if (account) {
+        noteSystemSource(`#${account.id}, com a senha do banco`);
+        await accountsRunner.readSystem(account);
+        return account.id;
+    }
+    if (imapConfig.missing.length) {
+        noteSystemSource(`nenhuma escolhida em Caixas, e faltam no .env: ${imapConfig.missing.join(', ')}`);
+        return null;
+    }
+    noteSystemSource('login do .env (nenhuma escolhida em Caixas)');
+    await readEnvMailbox();
+    return null;
+}
+
+async function readEnvMailbox() {
     let config = imapConfig;
     try {
         if (accountsRule) config = await accountsRunner.systemMailboxConfig();

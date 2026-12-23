@@ -16,6 +16,12 @@
  * requisição — como o "testar conexão" do CPPP. Senha recusada marca a caixa
  * como "credencial inválida" na hora (não insistir: bloqueia a caixa).
  *
+ * ─── Caixa do sistema ────────────────────────────────────────────────────────
+ * Uma das caixas pode ser marcada como a do SISTEMA: por ela sai o e-mail de
+ * quem não tem caixa própria. O login é testado antes de marcar, e ela não pode
+ * ser desativada enquanto outra não assumir. Sem nenhuma marcada, valem
+ * `MAIL_USER`/`MAIL_PASSWORD` do .env.
+ *
  * @module modules/global/application/mail/mail-account.use-cases
  */
 
@@ -39,6 +45,7 @@ function toPublicAccount(row) {
         address: row.address,
         display_name: row.display_name,
         shared: row.shared,
+        is_system: row.is_system === true,
         phone: row.phone ?? null,
         status: row.status,
         status_message: row.status_message ?? null,
@@ -154,6 +161,10 @@ class MailAccountUseCases {
                 await this.repository.setStatus(id, 'active', null, user.id);
                 await this.queue.releaseHeld(id);
             }
+        } else if (account.is_system) {
+            throw new AppError('Esta é a caixa do sistema. Escolha outra caixa para o sistema antes de desativar esta.', 409, {
+                code: 'MAIL_ACCOUNT_IS_SYSTEM',
+            });
         } else if (account.status !== 'disabled') {
             await this.repository.setStatus(id, 'disabled', `Desativada por ${oneLine(user.name || user.username || `#${user.id}`, 100)}.`, user.id);
             await this.queue.noteHeld(id, { message: MSG_HELD_DISABLED(account.address), errorCode: 'MAIL_ACCOUNT_DISABLED' });
@@ -210,6 +221,39 @@ class MailAccountUseCases {
             await this.queue.releaseHeld(id);
         }
         return { ok: smtp.ok, smtp, imap, account: toPublicAccount(await this.repository.findById(id)) };
+    }
+
+    /**
+     * Passa a caixa do sistema para esta. O login é testado na hora: marcar uma
+     * caixa que a Locaweb recusa pararia o e-mail de todo mundo sem caixa própria.
+     */
+    async setSystem(id, user) {
+        const account = await this.repository.findById(id);
+        if (!account) throw notFound();
+        if (account.is_system) return this.get(id);
+        if (account.status === 'disabled') {
+            throw new AppError('Ative a caixa antes de usá-la no sistema.', 409, { code: 'MAIL_ACCOUNT_DISABLED' });
+        }
+        const { ok, smtp } = await this.test(id);
+        if (!ok) {
+            throw new AppError(`A caixa do sistema não mudou: o teste de ${account.address} falhou. ${smtp.message}`, 409, {
+                code: 'MAIL_ACCOUNT_TEST_FAILED',
+            });
+        }
+        if (!(await this.repository.setSystem(id, user.id))) {
+            throw new AppError('A caixa do sistema não mudou: esta caixa deixou de estar ativa. Atualize a tela.', 409, {
+                code: 'MAIL_ACCOUNT_NOT_ACTIVE',
+            });
+        }
+        // Os que estavam parados pela caixa do sistema anterior saem por esta.
+        await this.queue.releaseHeld(id);
+        return this.get(id);
+    }
+
+    /** A caixa do sistema marcada no banco; null = nenhuma (vale o .env). */
+    async systemMailbox() {
+        const account = await this.repository.findSystem();
+        return account && { address: account.address, display_name: account.display_name, status: account.status };
     }
 
     async searchUsers(term) {

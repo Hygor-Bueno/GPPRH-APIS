@@ -1,6 +1,6 @@
 /**
  * @fileoverview SQL das caixas de e-mail por colaborador (Fase 5).
- * DDL: `mail-accounts.sql`.
+ * DDL: `mail-accounts.sql` e `mail-system-account.sql` (`is_system`).
  *
  * `password_enc` só sai em `SQL_FIND_SECRET` (worker e "Testar conexão");
  * listas e telas nunca leem a coluna.
@@ -11,7 +11,7 @@
 const DT = (column, alias = column.split('.').pop()) => `DATE_FORMAT(${column}, '%Y-%m-%dT%H:%i:%s') AS ${alias}`;
 
 const PUBLIC_COLUMNS = `
-    a.id, a.address, a.display_name, a.shared, a.phone, a.status, a.status_message, a.save_to_sent, a.sent_folder,
+    a.id, a.address, a.display_name, a.shared, a.is_system, a.phone, a.status, a.status_message, a.save_to_sent, a.sent_folder,
     (a.password_enc IS NOT NULL) AS has_password,
     ${DT('a.password_set_at')}, ${DT('a.last_verified_at')}, ${DT('a.last_used_at')},
     ${DT('a.created_at')}, ${DT('a.updated_at')}`;
@@ -86,6 +86,25 @@ const SQL_FIND_OWNED_BY_ADDRESS = `
      WHERE a.address = ?
      GROUP BY a.id`;
 
+/**
+ * A caixa do sistema, em QUALQUER situação (com a senha recusada ela continua
+ * sendo a do sistema: o .env não volta a valer). Sem a senha: quem abre a caixa
+ * usa `SQL_FIND_SECRET`.
+ */
+const SQL_FIND_SYSTEM = `
+    SELECT ${PUBLIC_COLUMNS},
+           (SELECT COALESCE(MIN(CASE WHEN l.is_default = 1 THEN l.user_id END), MIN(l.user_id))
+              FROM mail_account_users l WHERE l.account_id = a.id) AS owner_id
+      FROM mail_accounts a
+     WHERE a.is_system = 1`;
+
+/** Uma caixa do sistema por vez: solta a atual antes de marcar a nova (mesma transação). */
+const SQL_CLEAR_SYSTEM = `UPDATE mail_accounts SET is_system = NULL WHERE is_system = 1`;
+
+const SQL_SET_SYSTEM = `
+    UPDATE mail_accounts SET is_system = 1, updated_by = ?
+     WHERE id = ? AND status = 'active' AND password_enc IS NOT NULL`;
+
 // ─── vínculos ────────────────────────────────────────────────────────────────
 
 const SQL_LIST_USERS = `
@@ -151,6 +170,9 @@ module.exports = {
     SQL_MARK_USED,
     SQL_LIST_RECEIVABLE,
     SQL_FIND_OWNED_BY_ADDRESS,
+    SQL_FIND_SYSTEM,
+    SQL_CLEAR_SYSTEM,
+    SQL_SET_SYSTEM,
     SQL_LIST_USERS,
     SQL_FIND_LINK,
     SQL_UPSERT_LINK,

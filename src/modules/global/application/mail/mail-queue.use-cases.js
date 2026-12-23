@@ -87,6 +87,10 @@ function toPublic(row, { withBody = false, restricted = false } = {}) {
     return view;
 }
 
+const notConfigured = (missing) => new MailError('O envio de e-mail não está configurado no servidor.', {
+    code: 'MAIL_CONFIG_MISSING', statusCode: 503, details: { missing },
+});
+
 class MailQueueUseCases {
     /**
      * @param {object} deps
@@ -111,17 +115,20 @@ class MailQueueUseCases {
     async getSettings(user) {
         const sentByUser = await this.repository.countUserLastHour(user.id);
         const manager = canManageAll(user);
+        const system = await this.systemSender();
+        // "Enviar como": caixas da pessoa (Fase 5). Vazio = só a do sistema.
+        const senders = this.senders ? await this.senders.sendersFor(user) : [];
         return {
-            enabled: this.config.enabled && this.config.missing.length === 0,
+            enabled: this.config.enabled && this.config.serverMissing.length === 0 && (senders.length > 0 || system.ready),
             test_mode: Boolean(this.config.redirectTo),
             // Recebimento (Fase 4) ligado? A tela "Recebidos" avisa quando não está.
-            inbox_enabled: Boolean(this.config.imap?.enabled && !this.config.imap?.missing?.length),
+            inbox_enabled: Boolean(this.config.imap?.enabled && system.readable),
             // Idem para as caixas de colaborador (as da lista `senders`).
             inbox_accounts_enabled: accountsReceivingBlockers(this.config).length === 0,
             // Para onde vai no modo de teste — só quem administra vê.
             redirect_to: manager ? (this.config.redirectTo || null) : null,
-            from: this.config.from || null,
-            from_name: this.config.fromName || null,
+            from: system.address,
+            from_name: system.name,
             max_recipients: this.config.maxRecipients,
             max_attachment_files: this.config.maxAttachmentFiles,
             max_attachments_mb: this.config.maxAttachmentBytes / 1024 / 1024,
@@ -129,8 +136,28 @@ class MailQueueUseCases {
             user_max_per_hour: this.config.userMaxPerHour,
             user_remaining_this_hour: Math.max(0, this.config.userMaxPerHour - sentByUser),
             can_manage_all: manager,
-            // "Enviar como": caixas da pessoa (Fase 5). Vazio = só a do sistema.
-            senders: this.senders ? await this.senders.sendersFor(user) : [],
+            senders,
+        };
+    }
+
+    /**
+     * A caixa do sistema: a marcada em Caixas ou, sem nenhuma, a do .env.
+     * Marcada e com a senha recusada NÃO volta para o .env (`ready` false).
+     *
+     * @returns {Promise<{address: string|null, name: string|null, ready: boolean, readable: boolean, inBank: boolean}>}
+     */
+    async systemSender() {
+        const account = this.senders ? await this.senders.systemMailbox() : null;
+        if (account) {
+            const ready = account.status === 'active';
+            return {
+                address: account.address, name: account.display_name, inBank: true,
+                ready, readable: ready && this.config.imap?.serverMissing?.length === 0,
+            };
+        }
+        return {
+            address: this.config.from || null, name: this.config.fromName || null, inBank: false,
+            ready: this.config.missing.length === 0, readable: this.config.imap?.missing?.length === 0,
         };
     }
 
@@ -201,11 +228,7 @@ class MailQueueUseCases {
         if (!this.config.enabled) {
             throw new MailError('O envio de e-mail está desligado no servidor.', { code: 'MAIL_DISABLED', statusCode: 503 });
         }
-        if (this.config.missing.length > 0) {
-            throw new MailError('O envio de e-mail não está configurado no servidor.', {
-                code: 'MAIL_CONFIG_MISSING', statusCode: 503, details: { missing: this.config.missing },
-            });
-        }
+        if (this.config.serverMissing.length > 0) throw notConfigured(this.config.serverMissing);
         if (!SOURCE_PATTERN.test(source)) throw new AppError('Origem do e-mail inválida.', 500, { code: 'MAIL_INVALID_SOURCE' });
 
         const fileList = Array.isArray(files) ? files : [];
@@ -243,6 +266,17 @@ class MailQueueUseCases {
         // Remetente: a caixa escolhida/padrão da pessoa, ou a do sistema. Só a
         // tela (source API) escolhe caixa; outros módulos saem pelo sistema.
         const sender = this.senders && source === 'API' ? await this.senders.resolveSender(user, input?.account_id) : null;
+
+        if (!sender) {
+            const system = await this.systemSender();
+            if (!system.ready && !system.inBank) throw notConfigured(this.config.missing);
+            // De outro módulo entra na fila e espera a senha nova; da tela, avisa quem escreve.
+            if (!system.ready && source === 'API') {
+                throw new AppError(`A senha da caixa do sistema (${system.address}) foi recusada pela Locaweb. A TI precisa atualizar antes de enviar.`, 409, {
+                    code: 'MAIL_ACCOUNT_INVALID',
+                });
+            }
+        }
 
         const sentByUser = await this.repository.countUserLastHour(user.id);
         if (sentByUser >= this.config.userMaxPerHour) {

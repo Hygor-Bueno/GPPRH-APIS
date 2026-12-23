@@ -67,6 +67,38 @@ describe('MailAccountsReceiverRunner', () => {
         expect(off.deps.createRunner).toHaveBeenCalledTimes(1);
     });
 
+    it('caixa do sistema marcada no banco: senha do banco, visível a quem enviou, sem reimportar', async () => {
+        const boxes = [{ id: 5, address: 'novo@x.com', ownerId: 20 }, { id: 6, address: 'sistema@x.com', ownerId: 30 }];
+        const { runner, deps } = setup({ boxes });
+        await runner.readSystem({ id: 5, address: 'novo@x.com', ownerId: null });
+        expect(deps.createRunner.mock.calls[0]).toEqual([
+            { address: 'novo@x.com', password: 'senha-de-cifra-5' },
+            // Gravada fora de `conta:` (quem enviou vê a resposta); ponto de leitura é o da caixa.
+            expect.objectContaining({ accountId: 5, mailboxKey: 'sistema:5:INBOX', stateKey: 'conta:5:INBOX', filesUserId: 1 }),
+        ]);
+        expect(deps.inbox.assignMailbox).not.toHaveBeenCalled();
+
+        // Ela não é lida de novo, e a do .env passa a ser uma caixa como as outras.
+        await runner.runCycle({ systemId: 5 });
+        expect(deps.createRunner).toHaveBeenCalledTimes(2);
+        expect(deps.createRunner.mock.calls[1][1]).toMatchObject({ accountId: 6, mailboxKey: 'conta:6:INBOX', stateKey: 'conta:6:INBOX' });
+    });
+
+    it('a mesma caixa do .env marcada no banco: mantém a chave antiga, nada entra duas vezes', async () => {
+        const { runner, deps } = setup({ boxes: [{ id: 5, address: 'sistema@x.com', ownerId: 20 }] });
+        await runner.readSystem({ id: 5, address: 'Sistema@x.com', ownerId: 20 });
+        expect(deps.inbox.assignMailbox).toHaveBeenCalledWith('INBOX', 5);
+        expect(deps.createRunner.mock.calls[0][1]).toMatchObject({ mailboxKey: 'INBOX', stateKey: 'conta:5:INBOX', filesUserId: 20 });
+    });
+
+    it('senha da caixa do sistema recusada: marca, não insiste e as outras seguem', async () => {
+        const boxes = [{ id: 5, address: 'novo@x.com', ownerId: 20 }, { id: 6, address: 'ti@x.com', ownerId: 30 }];
+        const { runner, deps } = setup({ boxes, cycles: { 'novo@x.com': authError() }, smtp: new MailError('recusou', { code: 'MAIL_AUTH_FAILED' }) });
+        expect(await runner.readSystem(boxes[0])).toBeNull();
+        expect(deps.accounts.markInvalid).toHaveBeenCalledWith(5, expect.any(String));
+        expect(await runner.runCycle({ systemId: 5 })).toMatchObject({ read: 1, failed: 0 });
+    });
+
     it('caixa do sistema também cadastrada em Caixas: passa a ser de quem está ligado', async () => {
         const { runner, deps } = setup({ owned: { id: 5, ownerId: 20 }, config: { ...CONFIG, user: 'Sistema@x.com' } });
         expect(await runner.systemMailboxConfig()).toMatchObject({

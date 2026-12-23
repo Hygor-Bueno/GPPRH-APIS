@@ -40,7 +40,7 @@ function queuedRow(overrides = {}) {
     };
 }
 
-function setupRunner({ row = queuedRow(), acc = account(), sendError, copy = Buffer.from('raw'), imapError, sentFolder = 'INBOX.Sent', config = CONFIG } = {}) {
+function setupRunner({ row = queuedRow(), acc = account(), sendError, copy = Buffer.from('raw'), imapError, sentFolder = 'INBOX.Sent', config = CONFIG, system = null } = {}) {
     const queue = [row.id];
     const repository = {
         interruptSending: jest.fn(async () => 0),
@@ -57,6 +57,7 @@ function setupRunner({ row = queuedRow(), acc = account(), sendError, copy = Buf
     };
     const accounts = {
         findSecret: jest.fn(async () => acc),
+        findSystem: jest.fn(async () => system),
         markInvalid: jest.fn(async () => true),
         markUsed: jest.fn(async () => {}),
     };
@@ -178,13 +179,101 @@ describe('MailSenderRunner — caixa do colaborador', () => {
     });
 });
 
+describe('MailSenderRunner — caixa do sistema marcada no banco', () => {
+    const SYSTEM = { id: 5, address: 'bi@pegpese.test', display_name: 'B.I.', status: 'active', ownerId: 20 };
+    const row = () => queuedRow({ account_id: null, from_address: null, from_name: null, signature: null });
+    const noLogin = () => loadMailConfig({ ...CONFIG_ENV(), MAIL_USER: '', MAIL_PASSWORD: '' });
+
+    it('e-mail sem caixa sai com o login do banco, mesmo sem usuário e senha no .env', async () => {
+        const { runner, mailService, accounts, createImap, repository } = setupRunner({ row: row(), system: SYSTEM, config: noLogin() });
+        expect((await runner.runCycle()).sent).toBe(1);
+        expect(mailService.send.mock.calls[0][1]).toEqual({
+            account: { address: 'bi@pegpese.test', password: 'senha-da-caixa', fromName: 'B.I.' }, keepCopy: false,
+        });
+        expect(mailService.send.mock.calls[0][0].html).toBe('<p>oi</p>');
+        // Envio de outra pessoa não vai para a pasta Enviados de quem usa a caixa.
+        expect(createImap).not.toHaveBeenCalled();
+        expect(repository.setSentCopy).not.toHaveBeenCalled();
+        expect(accounts.markUsed).toHaveBeenCalledWith(5);
+    });
+
+    it('senha recusada: marca a caixa e segura o e-mail, sem tentar o login do .env', async () => {
+        const sendError = new MailError('recusou', { code: 'MAIL_AUTH_FAILED', retryable: false });
+        const { runner, repository, accounts, mailService } = setupRunner({ row: row(), system: SYSTEM, sendError });
+        expect((await runner.runCycle()).held).toBe(1);
+        expect(accounts.markInvalid).toHaveBeenCalledWith(5, expect.any(String));
+        expect(repository.noteHeld).toHaveBeenCalledWith(5, expect.objectContaining({ errorCode: 'MAIL_ACCOUNT_INVALID' }));
+        expect(repository.markFailed).not.toHaveBeenCalled();
+        expect(mailService.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('caixa parada: a mensagem diz qual é', async () => {
+        const { runner, repository, mailService } = setupRunner({ row: row(), system: SYSTEM, acc: account({ status: 'invalid_credentials' }) });
+        await runner.runCycle();
+        expect(mailService.send).not.toHaveBeenCalled();
+        expect(repository.hold).toHaveBeenCalledWith(1, expect.objectContaining({ message: expect.stringContaining('bi@pegpese.test') }));
+    });
+
+    it('nenhuma marcada e .env sem login: segura, não falha', async () => {
+        const { runner, repository, mailService } = setupRunner({ row: row(), config: noLogin() });
+        expect((await runner.runCycle()).held).toBe(1);
+        expect(mailService.send).not.toHaveBeenCalled();
+        expect(repository.hold).toHaveBeenCalledWith(1, expect.objectContaining({ errorCode: 'MAIL_CONFIG_MISSING', delayMinutes: 30 }));
+    });
+
+    it('quem tem caixa própria nem consulta a do sistema', async () => {
+        const { runner, accounts } = setupRunner({ system: { ...SYSTEM, id: 9 } });
+        await runner.runCycle();
+        expect(accounts.findSystem).not.toHaveBeenCalled();
+        expect(accounts.findSecret).toHaveBeenCalledWith(5);
+    });
+});
+
+describe('MailAccountUseCases — caixa do sistema', () => {
+    const TI = { id: 1, name: 'TI' };
+
+    it('testa o login, marca e solta os e-mails parados', async () => {
+        const { useCases, repository, queue, mailService } = setupUseCases();
+        await useCases.setSystem(5, TI);
+        expect(mailService.verifyAccount).toHaveBeenCalled();
+        expect(repository.setSystem).toHaveBeenCalledWith(5, 1);
+        expect(queue.releaseHeld).toHaveBeenLastCalledWith(5);
+    });
+
+    it.each([
+        ['senha recusada', { verifyError: new MailError('x', { code: 'MAIL_AUTH_FAILED' }) }, 'MAIL_ACCOUNT_TEST_FAILED'],
+        ['servidor fora', { verifyError: new MailError('x', { code: 'MAIL_CONNECTION_FAILED' }) }, 'MAIL_ACCOUNT_TEST_FAILED'],
+        ['caixa desativada', { acc: account({ status: 'disabled' }) }, 'MAIL_ACCOUNT_DISABLED'],
+        ['sem senha', { acc: account({ has_password: false, password_enc: null }) }, 'MAIL_ACCOUNT_NO_PASSWORD'],
+    ])('%s: não marca', async (_label, options, code) => {
+        const { useCases, repository } = setupUseCases(options);
+        await expect(useCases.setSystem(5, TI)).rejects.toMatchObject({ statusCode: 409, code });
+        expect(repository.setSystem).not.toHaveBeenCalled();
+    });
+
+    it('desativada por outra pessoa durante o teste: avisa que nada mudou', async () => {
+        const { useCases } = setupUseCases({ systemSaved: false });
+        await expect(useCases.setSystem(5, TI)).rejects.toMatchObject({ code: 'MAIL_ACCOUNT_NOT_ACTIVE' });
+    });
+
+    it('a do sistema não pode ser desativada; a lista diz qual é, sem senha nem cifra', async () => {
+        const { useCases, repository } = setupUseCases({ acc: account({ is_system: true }) });
+        await expect(useCases.setActive(5, false, TI)).rejects.toMatchObject({ code: 'MAIL_ACCOUNT_IS_SYSTEM' });
+        expect(repository.setStatus).not.toHaveBeenCalled();
+        const out = await useCases.setSystem(5, TI);
+        expect(out.is_system).toBe(true);
+        expect(JSON.stringify(out)).not.toMatch(/password_enc|v1:/);
+        expect(repository.setSystem).not.toHaveBeenCalled();
+    });
+});
+
 function CONFIG_ENV() {
     return { MAIL_ENABLED: 'true', MAIL_HOST: 'h.test', MAIL_USER: 's@x.com', MAIL_PASSWORD: 'p', MAIL_ACCOUNTS_KEY: KEY };
 }
 
 // ─── MailAccountUseCases ─────────────────────────────────────────────────────
 
-function setupUseCases({ senders = [], acc = account(), verifyError, imapFolder = 'Enviados' } = {}) {
+function setupUseCases({ senders = [], acc = account(), verifyError, imapFolder = 'Enviados', system = null, systemSaved = true } = {}) {
     const repository = {
         sendersForUser: jest.fn(async () => senders),
         findUser: jest.fn(async (id) => ({ id, name: 'Ana Souza', login: 'ana', active: true })),
@@ -198,6 +287,8 @@ function setupUseCases({ senders = [], acc = account(), verifyError, imapFolder 
         markInvalid: jest.fn(async () => true),
         markVerified: jest.fn(async () => {}),
         listUsers: jest.fn(async () => []),
+        findSystem: jest.fn(async () => system),
+        setSystem: jest.fn(async () => systemSaved),
     };
     const queue = { noteHeld: jest.fn(async () => {}), releaseHeld: jest.fn(async () => 0) };
     const mailService = { verifyAccount: jest.fn(async () => { if (verifyError) throw verifyError; return { ok: true }; }) };

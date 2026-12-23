@@ -17,6 +17,13 @@
  * ponto de leitura é outro: desligar a flag volta ao ponto antigo sem reimportar
  * nem expor o que já foi copiado.
  *
+ * ─── Caixa do sistema marcada no banco ───────────────────────────────────────
+ * Com `mail_accounts.is_system`, o .env não é mais usado para ler: `readSystem`
+ * lê a caixa marcada com a senha dela, mesmo sem ninguém ligado. As linhas são
+ * gravadas como `sistema:<id>:<pasta>` (não `conta:`) para que quem enviou pelo
+ * sistema continue vendo a resposta ao próprio envio; o ponto de leitura é o da
+ * caixa (`conta:<id>:<pasta>`), então marcar ou desmarcar não importa de novo.
+ *
  * ─── Uma caixa não derruba as outras ─────────────────────────────────────────
  * Erro numa caixa é registrado no estado dela e no log, e o ciclo segue.
  *
@@ -43,7 +50,7 @@ const mailboxKey = (accountId, folder) => `conta:${accountId}:${folder}`;
 class MailAccountsReceiverRunner {
     /**
      * @param {object} deps
-     * @param {{listReceivable: Function, findOwnedByAddress: Function, findSecret: Function, markInvalid: Function}} deps.accounts
+     * @param {{listReceivable: Function, findOwnedByAddress: Function, findSystem: Function, findSecret: Function, markInvalid: Function}} deps.accounts
      * @param {{noteHeld: Function}} deps.queue repositório da fila (e-mails da caixa ficam parados)
      * @param {{noteRun: Function, assignMailbox: Function}} deps.inbox repositório dos recebidos
      * @param {{decrypt: Function}} deps.cipher
@@ -73,7 +80,7 @@ class MailAccountsReceiverRunner {
     }
 
     /**
-     * Configuração para ler a caixa do SISTEMA. Se o endereço dela também está
+     * Configuração para ler a caixa do sistema com o login do .env. Se o endereço dela também está
      * em Caixas, vale a regra das caixas, mesmo sem ninguém ligado. Roda a cada
      * ciclo: o que entrou sem caixa (antes do cadastro, ou com a flag desligada)
      * passa para ela. Falha ao consultar interrompe a leitura (gravar sem dono deixaria
@@ -98,15 +105,39 @@ class MailAccountsReceiverRunner {
         };
     }
 
-    /** @returns {Promise<{read: number, imported: number, failed: number}>} */
-    async runCycle() {
+    /** A caixa do sistema marcada no banco; null = nenhuma (vale o .env). */
+    async systemAccount() {
+        return this.accounts.findSystem();
+    }
+
+    /**
+     * Lê a caixa do sistema marcada no banco. Se ela é a mesma do .env, segue com
+     * a chave antiga (`INBOX`): o que já foi copiado não entra de novo.
+     *
+     * @param {{id: number, address: string, ownerId: number|null}} system
+     */
+    async readSystem({ id, address, ownerId }) {
+        if ((this.pausedUntil.get(id) ?? 0) > this.now()) return null;
+        const { mailbox, user, filesUserId } = this.config;
+        const sameAsEnv = address.toLowerCase() === String(user ?? '').trim().toLowerCase();
+        // O que entrou sem caixa pelo .env fica com ela, e só os ligados veem.
+        if (sameAsEnv) await this.inbox.assignMailbox(mailbox, id);
+        return this.readOne(id, ownerId ?? filesUserId, sameAsEnv ? mailbox : `sistema:${id}:${mailbox}`);
+    }
+
+    /**
+     * @param {{systemId?: number|null}} [options] caixa do sistema marcada no banco (já lida por `readSystem`)
+     * @returns {Promise<{read: number, imported: number, failed: number}>}
+     */
+    async runCycle({ systemId = null } = {}) {
         const summary = { read: 0, imported: 0, failed: 0 };
         const systemAddress = String(this.config.user ?? '').toLowerCase();
 
         for (const { id, address, ownerId } of await this.accounts.listReceivable()) {
             if (this.shouldStop()) break;
-            // Já lida pela leitura do sistema, com `systemMailboxConfig`.
-            if (this.config.enabled && address.toLowerCase() === systemAddress) continue;
+            // Já lida pela leitura do sistema.
+            if (id === systemId) continue;
+            if (systemId === null && this.config.enabled && address.toLowerCase() === systemAddress) continue;
             if ((this.pausedUntil.get(id) ?? 0) > this.now()) continue;
 
             const result = await this.readOne(id, ownerId);
@@ -120,8 +151,11 @@ class MailAccountsReceiverRunner {
         return summary;
     }
 
-    /** @returns {Promise<object|null>} resultado do ciclo da caixa; null = não deu para ler */
-    async readOne(id, ownerId) {
+    /**
+     * @param {string} [savedAs] como as mensagens são gravadas, se não for a chave da caixa
+     * @returns {Promise<object|null>} resultado do ciclo da caixa; null = não deu para ler
+     */
+    async readOne(id, ownerId, savedAs) {
         const key = mailboxKey(id, this.config.mailbox);
         let credentials = null;
         try {
@@ -133,7 +167,8 @@ class MailAccountsReceiverRunner {
             const result = await this.createRunner(credentials, {
                 ...this.config,
                 accountId: id,
-                mailboxKey: key,
+                mailboxKey: savedAs ?? key,
+                stateKey: key,
                 firstRunDays: this.config.accounts.days,
                 // Dono do anexo no `_files`; quem baixa é decidido pela mensagem.
                 filesUserId: ownerId,

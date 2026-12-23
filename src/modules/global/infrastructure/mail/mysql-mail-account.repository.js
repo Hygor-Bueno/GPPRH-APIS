@@ -2,7 +2,7 @@
 
 /**
  * @fileoverview Adapter MySQL das caixas de e-mail por colaborador (Fase 5).
- * DDL: `repositories/mysql/mail-accounts.sql`.
+ * DDL: `repositories/mysql/mail-accounts.sql` e `mail-system-account.sql`.
  *
  * A senha entra e sai daqui só CIFRADA (`password_enc`); quem cifra/decifra é
  * o `MailCredentialsCipher`. Só `findSecret` lê a coluna.
@@ -19,6 +19,9 @@ async function query(sql, params = [], conn = poolGlobal) {
         const [result] = await conn.query(sql, params);
         return result;
     } catch (error) {
+        if (error?.code === 'ER_DUP_ENTRY' && String(error.message).includes('uq_mail_accounts_system')) {
+            throw new AppError('Outra pessoa escolheu a caixa do sistema agora mesmo. Atualize a tela.', 409, { code: 'MAIL_ACCOUNT_SYSTEM_CONFLICT' });
+        }
         if (error?.code === 'ER_DUP_ENTRY') {
             throw new AppError('Já existe uma caixa cadastrada com este endereço.', 409, { code: 'MAIL_ACCOUNT_DUPLICATE' });
         }
@@ -35,11 +38,15 @@ function mapAccount(row) {
         ...row,
         id: Number(row.id),
         shared: bool(row.shared),
+        is_system: bool(row.is_system),
         save_to_sent: bool(row.save_to_sent),
         has_password: bool(row.has_password),
         ...(row.user_count !== undefined ? { user_count: Number(row.user_count) } : {}),
     };
 }
+
+/** Desfaz a transação de `setSystem` sem virar erro de banco. */
+const NOT_ACTIVE = new Error('caixa não ativa');
 
 /** Roda `work` numa transação: a mudança e o registro dela entram juntos, ou nenhum. */
 async function transaction(work) {
@@ -57,7 +64,7 @@ async function transaction(work) {
     }
 }
 
-/** @param {'created'|'password_changed'|'linked'|'unlinked'} action */
+/** @param {'created'|'password_changed'|'linked'|'unlinked'|'system_set'} action */
 const recordEvent = (conn, accountId, action, userId, actorId) => query(Q.SQL_INSERT_EVENT, [accountId, action, userId, actorId], conn);
 
 class MysqlMailAccountRepository {
@@ -133,6 +140,26 @@ class MysqlMailAccountRepository {
     async findOwnedByAddress(address) {
         const [row] = await query(Q.SQL_FIND_OWNED_BY_ADDRESS, [address]);
         return row ? { id: Number(row.id), ownerId: row.owner_id === null ? null : Number(row.owner_id) } : null;
+    }
+
+    /** A caixa do sistema (sem a senha); null = nenhuma marcada, vale o .env. */
+    async findSystem() {
+        const [row] = await query(Q.SQL_FIND_SYSTEM);
+        if (!row) return null;
+        return { ...mapAccount(row), ownerId: row.owner_id === null ? null : Number(row.owner_id) };
+    }
+
+    /** @returns {Promise<boolean>} false = a caixa deixou de estar ativa; nada mudou */
+    async setSystem(id, userId) {
+        return transaction(async (conn) => {
+            await query(Q.SQL_CLEAR_SYSTEM, [], conn);
+            if (!(await query(Q.SQL_SET_SYSTEM, [userId, id], conn)).affectedRows) throw NOT_ACTIVE;
+            await recordEvent(conn, id, 'system_set', null, userId);
+            return true;
+        }).catch((error) => {
+            if (error === NOT_ACTIVE) return false;
+            throw error;
+        });
     }
 
     // ─── vínculos ────────────────────────────────────────────────────────────

@@ -195,6 +195,14 @@ router.post('/accounts/:id/activate', ...manageAccounts, validate(mailParamsSche
 router.post('/accounts/:id/deactivate', ...manageAccounts, validate(mailParamsSchema, 'params'),
     asyncHandler(controller.deactivateAccount));
 
+/**
+ * @route POST /mail/accounts/:id/system
+ * @description Passa a caixa do sistema (e-mail de quem não tem caixa própria)
+ * para esta. Testa o login antes (até ~30 s); recusado → 409 e nada muda.
+ */
+router.post('/accounts/:id/system', ...manageAccounts, validate(mailParamsSchema, 'params'),
+    asyncHandler(controller.setSystemAccount));
+
 router.put('/accounts/:id/users/:userId', ...manageAccounts, validate(mailAccountUserParamsSchema, 'params'),
     validate(mailAccountLinkSchema), asyncHandler(controller.linkAccountUser));
 

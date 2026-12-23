@@ -46,7 +46,7 @@ cd "$APP_DIR" || abort "pasta $APP_DIR não existe"
 [ -f .env ] || abort ".env não encontrado em $APP_DIR"
 
 for var in MAIL_HOST MAIL_USER MAIL_PASSWORD; do
-    grep -Eq "^${var}=.+" .env || abort "$var não está preenchida no .env (só o nome importa aqui; o valor não é exibido)"
+    grep -Eq "^${var}=.+" .env || abort "$var não está preenchida no .env (só o nome importa aqui; o valor não é exibido). Se a caixa do sistema já vem do banco, use 'Testar' na tela Caixas"
 done
 
 [ -f src/infra/mail/mail.service.js ] || abort "src/infra/mail/mail.service.js não existe — o código da Fase 1 não está nesta pasta"

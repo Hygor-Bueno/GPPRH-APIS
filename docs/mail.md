@@ -14,6 +14,8 @@ autenticado.
 | 5 | Caixas por colaborador: `mail_accounts` (senha cifrada), "Enviar como", assinatura Peg Pese, cópia em Enviados, rotas `/global/mail/accounts` | **código pronto, aguardando `mail-accounts.sql`, `MAIL_ACCOUNTS_KEY` e deploy** |
 | 6 | Recebidos das caixas de colaborador (GIPP-003): o `mail-receiver` lê também as caixas de `mail_accounts`; só quem está ligado à caixa vê | **código pronto, aguardando `mail-account-events.sql`, deploy e `MAIL_IMAP_ACCOUNTS_ENABLED`** |
 
+| 7 | Caixa do sistema escolhida na tela Caixas (`mail_accounts.is_system`), sem usuário e senha no `.env` | **código pronto, aguardando `mail-system-account.sql` e deploy** |
+
 Fases 1–3 no ar desde 09/12/2026 (modo de teste desligado às 14:54).
 
 A Fase 1 não exige rebuild. A Fase 2 exige: o deploy recria **só** o
@@ -403,6 +405,7 @@ lá). Quem não tem caixa ligada continua saindo pela caixa do sistema.
 | `GET /accounts/:id` | caixa + pessoas ligadas |
 | `PATCH /accounts/:id` | edita; `password` preenchido troca a senha |
 | `POST /accounts/:id/test` | login SMTP + IMAP, acha a pasta Enviados |
+| `POST /accounts/:id/system` | passa a ser a caixa do sistema (testa o login antes; Fase 7) |
 | `POST /accounts/:id/activate` / `deactivate` | liga/desliga (desligada segura os e-mails dela) |
 | `PUT /accounts/:id/users/:userId` | liga pessoa: `is_default`, `job_title`, `phone` |
 | `DELETE /accounts/:id/users/:userId` | desliga pessoa |
@@ -553,6 +556,56 @@ mensagens pessoais a quem tem `MAIL_MANAGE`. Antes, siga o rollback no fim do
 `GET /mail/inbox?limit=` aceita até 500 (padrão `MAIL_LIST_LIMIT`); a tela pede de
 100 em 100. Cada item traz `account` (`{id, address, display_name}` ou `null`), e
 `GET /mail/settings` traz `inbox_accounts_enabled`.
+
+## Fase 7 — caixa do sistema no banco (GIPP-003, 23/12/2026)
+
+### O que faz
+
+A **caixa do sistema** (por onde sai o e-mail de quem não tem caixa própria) passa a
+ser uma das caixas de `mail_accounts`, marcada com `is_system = 1`. Trocar a senha
+ou a caixa é na tela Caixas e vale no e-mail seguinte (envio) e no ciclo seguinte
+(leitura), sem `.env` nem reinício.
+
+- **Uma por vez**, garantido pelo índice único: `1` = a do sistema, `NULL` = as
+  outras (nunca `0`).
+- **Sem nenhuma marcada, vale o `.env`** (`MAIL_USER`/`MAIL_PASSWORD`): o deploy
+  sozinho não muda nada.
+- **Com uma marcada, o `.env` é ignorado**, mesmo com a senha dela recusada: voltar
+  sozinho para o login antigo esconderia o problema e insistiria numa senha velha.
+- **Marcar testa o login antes** (`POST /accounts/:id/system`). Recusado → 409, nada muda.
+- **Não dá para desativar** a caixa do sistema: escolha outra antes.
+- **Senha recusada:** os e-mails sem caixa ficam na fila, sem gastar tentativa, e
+  saem quando a senha for trocada ou outra caixa for escolhida. Na tela, quem envia
+  por ela é avisado e não consegue enviar.
+- **Sem assinatura e sem cópia em Enviados** nos envios do sistema, como antes (o
+  envio de uma pessoa não aparece na pasta Enviados de quem usa a caixa).
+- A troca grava `system_set` em `mail_account_events` (quem e quando).
+
+### Leitura
+
+Lida mesmo sem ninguém ligado e mesmo com `MAIL_IMAP_ACCOUNTS_ENABLED` desligada
+(depende só de `MAIL_IMAP_ENABLED`). As mensagens têm `account_id`: só os ligados à
+caixa veem, e quem enviou pelo sistema vê a resposta ao próprio envio. São gravadas
+como `sistema:<id>:INBOX`; o ponto de leitura é o da caixa (`conta:<id>:INBOX`),
+então marcar e desmarcar não importa de novo.
+
+Ao trocar para **outra** caixa, a resposta que ainda chegar na antiga é vista só por
+quem está ligado à antiga.
+
+### Ligar (ordem)
+
+1. Rodar `repositories/mysql/mail-system-account.sql` no banco global (**antes** do deploy).
+2. `bash scripts/mail-deploy.sh` (confere) e `--executar`. Publicar o frontend.
+3. Em Caixas, "Usar no sistema" na caixa escolhida.
+4. Conferir em `logs/mail-sender-out.log` e `logs/mail-receiver-out.log`:
+   "caixa do sistema: #N, com a senha do banco".
+5. Depois de alguns dias, apagar os valores de `MAIL_USER`, `MAIL_PASSWORD`,
+   `MAIL_IMAP_USER` e `MAIL_IMAP_PASSWORD` do `.env` e recriar o container.
+   `MAIL_HOST` e `MAIL_ACCOUNTS_KEY` ficam.
+
+⚠️ **Voltar para uma versão anterior** exige `MAIL_USER`/`MAIL_PASSWORD` no `.env`:
+ela não conhece `is_system`. O `mail-smoke.sh` também testa só o login do `.env`; para
+a caixa do banco, use "Testar" na tela.
 
 ## Dependência
 

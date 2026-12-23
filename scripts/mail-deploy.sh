@@ -22,7 +22,9 @@
 #   - mail-accounts.sql rodado (Fase 5: a fila já grava account_id/signature)
 #   - mail-accounts-inbox.sql rodado (GIPP-003: a lista de Recebidos lê account_id)
 #   - mail-account-events.sql rodado (GIPP-003: histórico de quem é ligado às caixas)
-#   - MAIL_HOST, MAIL_USER, MAIL_PASSWORD no .env
+#   - mail-system-account.sql rodado (caixa do sistema no banco: o envio lê is_system)
+#   - MAIL_HOST no .env; MAIL_USER e MAIL_PASSWORD só enquanto nenhuma caixa do
+#     sistema estiver marcada na tela Caixas
 #   - MAIL_ACCOUNTS_KEY no .env (só avisa se faltar: o envio pela caixa do sistema segue)
 #
 # Rollback manual, se um dia precisar:
@@ -72,8 +74,11 @@ grep -q 'node_modules/nodemailer' package-lock.json || abort "package-lock.json 
 echo "código: OK"
 
 [ -f .env ] || abort ".env não encontrado"
-for var in MAIL_HOST MAIL_USER MAIL_PASSWORD; do
-    grep -Eq "^${var}=.+" .env || abort "$var não está preenchida no .env"
+grep -Eq "^MAIL_HOST=.+" .env || abort "MAIL_HOST não está preenchida no .env"
+# Usuário e senha: conferidos depois do banco (podem vir da caixa marcada lá).
+env_login=1
+for var in MAIL_USER MAIL_PASSWORD; do
+    grep -Eq "^${var}=.+" .env || env_login=0
 done
 enabled=$(grep -E '^MAIL_ENABLED=' .env | tail -1 | cut -d= -f2- | tr -d '"' || true)
 redirect=$(grep -E '^MAIL_REDIRECT_TO=' .env | tail -1 | cut -d= -f2- | tr -d '"' || true)
@@ -116,8 +121,12 @@ const { poolGlobal } = require('/app/src/config/mysql');
   const [rc] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_queue' AND COLUMN_NAME IN ('reply_inbox_id','in_reply_to','reply_references')\");
   const [ia] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_inbox' AND COLUMN_NAME = 'account_id'\");
   const [ev] = await poolGlobal.query(\"SHOW TABLES LIKE 'mail_account_events'\");
+  const [sc] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_accounts' AND COLUMN_NAME = 'is_system'\");
+  const [se] = await poolGlobal.query(\"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_account_events' AND COLUMN_NAME = 'action' AND COLUMN_TYPE LIKE '%system_set%'\");
+  const [sm] = sc.length ? await poolGlobal.query('SELECT id FROM mail_accounts WHERE is_system = 1') : [[]];
   console.log('RESULT table=' + t.length + ' perms=' + p.length + ' inbox=' + i.length + ' cols=' + (c.length - 1) + ' bounced=' + (bounced ? 1 : 0)
-    + ' accounts=' + a.length + ' qcols=' + q.length + ' aperm=' + ap.length + ' rcols=' + rc.length + ' iacc=' + ia.length + ' events=' + ev.length);
+    + ' accounts=' + a.length + ' qcols=' + q.length + ' aperm=' + ap.length + ' rcols=' + rc.length + ' iacc=' + ia.length + ' events=' + ev.length
+    + ' syscol=' + sc.length + ' sysev=' + se.length + ' sistema=' + (sm.length ? '#' + sm[0].id : 'env'));
   process.exit(0);
 })().catch(e => { console.log('RESULT erro=' + e.message); process.exit(1); });
 " 2>/dev/null | grep '^RESULT' || echo "RESULT erro=sem resposta do container")
@@ -133,6 +142,19 @@ echo "$db_check" | grep -q 'aperm=1'    || abort "permissão MAIL_ACCOUNTS_MANAG
 echo "$db_check" | grep -q 'rcols=3'    || abort "mail_queue sem as colunas de resposta — rode src/modules/global/repositories/mysql/mail-reply.sql no banco global"
 echo "$db_check" | grep -q 'iacc=1'     || abort "mail_inbox sem account_id — rode src/modules/global/repositories/mysql/mail-accounts-inbox.sql no banco global"
 echo "$db_check" | grep -q 'events=1'   || abort "tabela mail_account_events não existe — rode src/modules/global/repositories/mysql/mail-account-events.sql no banco global"
+echo "$db_check" | grep -q 'syscol=1'   || abort "mail_accounts sem is_system — rode src/modules/global/repositories/mysql/mail-system-account.sql no banco global"
+echo "$db_check" | grep -q 'sysev=1'    || abort "mail_account_events sem 'system_set' — rode src/modules/global/repositories/mysql/mail-system-account.sql no banco global"
+if echo "$db_check" | grep -q 'sistema=env'; then
+    [ $env_login = 1 ] || abort "nenhuma caixa do sistema marcada em Caixas, e MAIL_USER/MAIL_PASSWORD não estão no .env"
+    echo "caixa do sistema: login do .env (nenhuma marcada na tela Caixas)"
+else
+    [ "${key_len:-0}" -gt 1 ] || abort "a caixa do sistema vem do banco, mas MAIL_ACCOUNTS_KEY está vazia: a senha não abre"
+    echo "caixa do sistema: marcada no banco ($(echo "$db_check" | grep -o 'sistema=#[0-9]*' | cut -d= -f2))"
+    # O rollback automático volta para uma imagem que pode só conhecer o login do .env.
+    if [ $env_login = 0 ] && ! docker exec "$SERVICE" grep -q is_system /app/src/modules/global/repositories/mysql/mail-accounts.queries.js; then
+        abort "MAIL_USER/MAIL_PASSWORD fora do .env, e a versão no ar ainda precisa delas: um rollback ficaria sem enviar"
+    fi
+fi
 
 # =============================================================================
 step "3. O que mais vai junto neste build"

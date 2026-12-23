@@ -54,6 +54,8 @@ let disabledLogged = false;
 
 const mailService = new MailService({ config: mailConfig });
 
+const accounts = new MysqlMailAccountRepository();
+
 const runner = new MailSenderRunner({
     repository: new MysqlMailQueueRepository(),
     attachments: new MailAttachmentStorage(),
@@ -61,21 +63,34 @@ const runner = new MailSenderRunner({
     config: mailConfig,
     shouldStop: () => shuttingDown,
     // Fase 5: caixas por colaborador (login, assinatura e cópia em Enviados).
-    accounts: new MysqlMailAccountRepository(),
+    accounts,
     cipher: new MailCredentialsCipher(mailConfig.accountsKey),
     createImap: ({ address, password }) => new MailImapClient({ config: { ...mailConfig.imap, user: address, password } }),
 });
 
+/** De onde vem o login da caixa do sistema — só vai para o log quando muda. */
+let systemSource = null;
+async function noteSystemSource() {
+    const system = await accounts.findSystem();
+    const source = system ? `#${system.id}, com a senha do banco`
+        : mailConfig.missing.length ? `nenhuma escolhida em Caixas, e faltam no .env: ${mailConfig.missing.join(', ')}`
+            : 'login do .env (nenhuma escolhida em Caixas)';
+    if (source === systemSource) return;
+    systemSource = source;
+    console.log(`${TAG} caixa do sistema: ${source}.`);
+}
+
 /** Um ciclo segurando a trava. A trava do MySQL pertence à sessão: mesma conexão do GET_LOCK ao RELEASE_LOCK. */
 async function runOnce() {
-    if (!mailConfig.enabled || mailConfig.missing.length > 0) {
+    if (!mailConfig.enabled || mailConfig.serverMissing.length > 0) {
         if (!disabledLogged) {
-            console.warn(`${TAG} envio desligado (MAIL_ENABLED=false ou faltam variáveis: ${mailConfig.missing.join(', ') || '-'}). Nada será enviado.`);
+            console.warn(`${TAG} envio desligado (MAIL_ENABLED=false ou faltam variáveis: ${mailConfig.serverMissing.join(', ') || '-'}). Nada será enviado.`);
             disabledLogged = true;
         }
         return;
     }
     disabledLogged = false;
+    await noteSystemSource();
 
     const conn = await poolGlobal.getConnection();
     try {

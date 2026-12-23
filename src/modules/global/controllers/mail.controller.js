@@ -192,6 +192,11 @@ async function deactivateAccount(req, res) {
     return respond.ok(res, await accountUseCases.setActive(Number(req.params.id), false, req.user));
 }
 
+/** POST /mail/accounts/:id/system — passa a ser a caixa do sistema (testa o login antes). */
+async function setSystemAccount(req, res) {
+    return respond.ok(res, await accountUseCases.setSystem(Number(req.params.id), req.user));
+}
+
 /** POST /mail/accounts/:id/test — login no SMTP e no IMAP, sem enviar. */
 async function testAccount(req, res) {
     return respond.ok(res, await accountUseCases.test(Number(req.params.id)));
@@ -225,7 +230,7 @@ async function previewAccountSignature(req, res) {
 module.exports = {
     getSettings, createMail, listMails, getMail, cancelMail,
     listInbox, getInbox, getInboxAttachment,
-    listAccounts, getAccount, createAccount, updateAccount, activateAccount, deactivateAccount, testAccount,
+    listAccounts, getAccount, createAccount, updateAccount, activateAccount, deactivateAccount, setSystemAccount, testAccount,
     searchAccountUsers, suggestJobTitle, linkAccountUser, suggestRecipients, senderSignature, unlinkAccountUser, previewAccountSignature,
     useCases, inboxUseCases, accountUseCases,
 };

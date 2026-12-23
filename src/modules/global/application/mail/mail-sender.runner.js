@@ -18,6 +18,11 @@
  * recusada marca a caixa como inválida e SEGURA o e-mail na fila sem gastar
  * tentativa — repetir senha errada bloqueia a caixa na Locaweb.
  *
+ * E-mail sem caixa sai pela do SISTEMA: a marcada em `mail_accounts` (mesmas
+ * regras de senha recusada, mas sem assinatura nem cópia em Enviados) ou, sem
+ * nenhuma marcada, o login do .env. Consultada a cada e-mail: trocar a caixa ou
+ * a senha na tela vale sem reiniciar o worker.
+ *
  * @module modules/global/application/mail/mail-sender.runner
  */
 
@@ -124,11 +129,20 @@ class MailSenderRunner {
 
         const row = await this.repository.findById(id);
 
-        // Caixa de colaborador: senha decifrada só agora, só para este envio.
+        // Senha decifrada só agora, só para este envio.
         let account = null;
-        if (row.account_id) {
-            account = await this.openAccount(id, row);
+        const system = row.account_id || !this.accounts ? null : await this.accounts.findSystem();
+        if (row.account_id || system) {
+            account = await this.openAccount(id, row.account_id ?? system.id, row.from_address ?? system?.address);
             if (!account) return 'held';
+        } else if (this.config.missing.length) {
+            await this.repository.hold(id, {
+                message: 'Parado: nenhuma caixa do sistema escolhida. Sai assim que a TI escolher uma em "Caixas de e-mail".',
+                errorCode: 'MAIL_CONFIG_MISSING',
+                errorDetail: `sem is_system; faltam ${this.config.missing.join(', ')}`,
+                delayMinutes: 30,
+            });
+            return 'held';
         }
 
         let message;
@@ -167,9 +181,10 @@ class MailSenderRunner {
         }
 
         try {
-            const keepCopy = Boolean(account?.save_to_sent && this.createImap);
+            const keepCopy = Boolean(!system && account?.save_to_sent && this.createImap);
+            const fromName = system ? system.display_name : row.from_name;
             const result = await this.mailService.send(message, account
-                ? { account: { address: account.address, password: account.password, fromName: row.from_name }, keepCopy }
+                ? { account: { address: account.address, password: account.password, fromName }, keepCopy }
                 : {});
             const rejected = result.rejected.length ? ` Recusados pelo servidor: ${result.rejected.join(', ')}.` : '';
             await this.repository.markSent(id, {
@@ -183,7 +198,8 @@ class MailSenderRunner {
                 redirectedTo: result.redirected ? this.config.redirectTo : null,
             });
             this.logger.log(`[mail:sender] #${id} enviado${result.redirected ? ' (modo de teste)' : ''}${account ? ` por ${account.address}` : ''}.`);
-            if (account) await this.afterAccountSend(id, account, result, keepCopy);
+            if (system) await this.accounts.markUsed(system.id).catch(() => {});
+            else if (account) await this.afterAccountSend(id, account, result, keepCopy);
             return 'sent';
         } catch (raw) {
             const error = classifyMailError(raw);
@@ -219,22 +235,22 @@ class MailSenderRunner {
 }
 
 /**
- * Fase 5 (caixa de colaborador). Fora do corpo principal para o caminho da
- * caixa do sistema continuar igual ao da Fase 2.
+ * Envio por caixa do banco. Fora do corpo principal para o caminho do login do
+ * .env continuar igual ao da Fase 2.
  */
 Object.assign(MailSenderRunner.prototype, {
     /**
      * Carrega a caixa e decifra a senha. Fora do ar ou senha ilegível: segura
      * o e-mail (sem gastar tentativa) e devolve `null`.
      */
-    async openAccount(id, row) {
-        const account = this.accounts ? await this.accounts.findSecret(row.account_id) : null;
+    async openAccount(id, accountId, address) {
+        const account = this.accounts ? await this.accounts.findSecret(accountId) : null;
         if (!account || account.status !== 'active' || !account.password_enc) {
             const disabled = account?.status === 'disabled';
             await this.repository.hold(id, {
                 message: disabled
-                    ? `Parado: a caixa ${row.from_address} está desativada.`
-                    : `Parado: a caixa ${row.from_address} está sem senha válida. Sai assim que a TI corrigir.`,
+                    ? `Parado: a caixa ${address} está desativada.`
+                    : `Parado: a caixa ${address} está sem senha válida. Sai assim que a TI corrigir.`,
                 errorCode: disabled ? 'MAIL_ACCOUNT_DISABLED' : 'MAIL_ACCOUNT_INVALID',
                 errorDetail: account ? `status=${account.status}` : 'caixa não encontrada',
                 delayMinutes: 30,

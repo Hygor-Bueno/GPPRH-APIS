@@ -45,8 +45,13 @@ const DEFAULT_IMAP_ACCOUNTS_DAYS = 30;
 const DEFAULT_SIGNATURE_SITE = 'www.pegpese.com.br';
 const DEFAULT_SIGNATURE_NOTICE = 'Esta mensagem pode conter informações confidenciais. Se você a recebeu por engano, avise o remetente e apague-a.';
 
-/** Variáveis sem as quais não dá para enviar. */
+/**
+ * Variáveis do envio. Só `MAIL_HOST` é sempre obrigatória: usuário e senha da
+ * caixa do sistema vêm do banco (`mail_accounts.is_system`), e os do .env valem
+ * apenas enquanto nenhuma caixa estiver marcada lá.
+ */
 const REQUIRED_VARIABLES = ['MAIL_HOST', 'MAIL_USER', 'MAIL_PASSWORD'];
+const SERVER_VARIABLES = ['MAIL_HOST'];
 
 /** @param {string|undefined} value @param {number} fallback @returns {number} */
 function positiveNumber(value, fallback) {
@@ -136,8 +141,11 @@ function loadMailConfig(env = process.env) {
         // Quantos envios a lista da tela mostra.
         listLimit: Math.min(500, Math.floor(positiveNumber(env.MAIL_LIST_LIMIT, DEFAULT_LIST_LIMIT))),
 
-        // Só NOMES de variáveis — nunca valores.
+        // Só NOMES de variáveis — nunca valores. `missing` = o que falta para
+        // enviar com o login do .env; `serverMissing` = o que falta para enviar
+        // por qualquer caixa.
         missing: REQUIRED_VARIABLES.filter((name) => !text(env[name])),
+        serverMissing: SERVER_VARIABLES.filter((name) => !text(env[name])),
 
         imap: loadImapConfig(env),
 
@@ -184,7 +192,8 @@ function parseAccountsKey(value) {
  * só na caixa dedicada do sistema — tudo o que chega nela vira registro em
  * `mail_inbox`, visível para quem tem `MAIL_MANAGE`.
  *
- * Usuário e senha são os do envio, a não ser que `MAIL_IMAP_USER`/
+ * A caixa do sistema é a marcada em `mail_accounts.is_system`. Sem nenhuma
+ * marcada, usuário e senha são os do envio, a não ser que `MAIL_IMAP_USER`/
  * `MAIL_IMAP_PASSWORD` digam outra coisa (é a mesma caixa).
  *
  * As caixas de COLABORADOR (`mail_accounts`) têm uma segunda flag própria,
@@ -229,6 +238,7 @@ function loadImapConfig(env) {
             !user && 'MAIL_IMAP_USER (ou MAIL_USER)',
             !password && 'MAIL_IMAP_PASSWORD (ou MAIL_PASSWORD)',
         ].filter(Boolean),
+        serverMissing: [!host && 'MAIL_IMAP_HOST (ou MAIL_HOST)'].filter(Boolean),
     });
 }
 

@@ -66,13 +66,16 @@ const SQL_SENT_LAST_HOUR = `
 
 /**
  * Caixa de colaborador fora do ar (senha recusada, desativada) segura os
- * e-mails dela na fila — os das outras caixas seguem.
+ * e-mails dela na fila — os das outras caixas seguem. E-mail sem caixa sai pela
+ * do sistema e segue a mesma regra (nenhuma marcada = login do .env).
  */
+const SYSTEM_DOWN = "EXISTS (SELECT 1 FROM mail_accounts s WHERE s.is_system = 1 AND s.status <> 'active')";
+
 const SQL_NEXT_DUE = `
     SELECT q.id FROM mail_queue q
       LEFT JOIN mail_accounts a ON a.id = q.account_id
      WHERE q.status = 'queued' AND q.next_attempt_at <= NOW()
-       AND (q.account_id IS NULL OR a.status = 'active')
+       AND (a.status = 'active' OR (q.account_id IS NULL AND NOT ${SYSTEM_DOWN}))
      ORDER BY q.next_attempt_at, q.id LIMIT 1`;
 
 const SQL_CLAIM = `
@@ -107,15 +110,20 @@ const SQL_HOLD = `
            next_attempt_at = NOW() + INTERVAL ? MINUTE
      WHERE id = ? AND status = 'sending'`;
 
+/** Os e-mails de uma caixa: os dela e, se for a do sistema, os sem caixa. Parâmetros: [id, id]. */
+const OF_ACCOUNT = `(account_id = ? OR (account_id IS NULL
+            AND EXISTS (SELECT 1 FROM mail_accounts s WHERE s.id = ? AND s.is_system = 1)))`;
+
 /** Aviso nos que esperam pela mesma caixa. */
 const SQL_NOTE_HELD = `
     UPDATE mail_queue SET message = ?, error_code = ?
-     WHERE account_id = ? AND status = 'queued'`;
+     WHERE status = 'queued' AND ${OF_ACCOUNT}`;
 
 /** Caixa corrigida: os parados voltam a dizer "Na fila." */
 const SQL_RELEASE_HELD = `
     UPDATE mail_queue SET message = 'Na fila.', error_code = NULL
-     WHERE account_id = ? AND status = 'queued' AND error_code IN ('MAIL_ACCOUNT_INVALID', 'MAIL_ACCOUNT_DISABLED')`;
+     WHERE status = 'queued' AND error_code IN ('MAIL_ACCOUNT_INVALID', 'MAIL_ACCOUNT_DISABLED', 'MAIL_CONFIG_MISSING')
+       AND ${OF_ACCOUNT}`;
 
 const SQL_SET_SENT_COPY = `UPDATE mail_queue SET sent_copy = ?, message = ? WHERE id = ?`;
 

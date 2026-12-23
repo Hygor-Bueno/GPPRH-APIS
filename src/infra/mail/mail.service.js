@@ -141,17 +141,21 @@ class MailService {
         this._transport = null;
     }
 
-    /** Recusa o envio se o módulo está desligado ou falta variável. */
-    _assertReady() {
+    /**
+     * Recusa o envio se o módulo está desligado ou falta variável. Com `account`
+     * o login vem do banco: só o endereço do servidor precisa estar no .env.
+     */
+    _assertReady(account = null) {
         if (!this.config.enabled) {
             throw new MailError('O envio de e-mail está desligado (MAIL_ENABLED).', {
                 code: 'MAIL_DISABLED', statusCode: 503,
             });
         }
-        if (this.config.missing.length > 0) {
+        const missing = account ? this.config.serverMissing : this.config.missing;
+        if (missing.length > 0) {
             // Só os NOMES das variáveis — nunca valores.
-            throw new MailError(`Configuração de e-mail incompleta: ${this.config.missing.join(', ')}.`, {
-                code: 'MAIL_CONFIG_MISSING', statusCode: 503, details: { missing: this.config.missing },
+            throw new MailError(`Configuração de e-mail incompleta: ${missing.join(', ')}.`, {
+                code: 'MAIL_CONFIG_MISSING', statusCode: 503, details: { missing },
             });
         }
     }
@@ -173,7 +177,7 @@ class MailService {
         };
     }
 
-    /** Transporte da caixa do SISTEMA, criado uma vez só. */
+    /** Transporte com o login do .env (nenhuma caixa do sistema marcada no banco), criado uma vez só. */
     _getTransport() {
         if (!this._transport) {
             this._transport = this._createTransport(this._transportOptions(this.config.user, this.config.password));
@@ -182,7 +186,7 @@ class MailService {
     }
 
     /**
-     * Transporte de uma caixa de colaborador (Fase 5): aberto para UM envio e
+     * Transporte de uma caixa do banco (de colaborador ou a do sistema): aberto para UM envio e
      * fechado em seguida — a senha não fica guardada em memória entre envios.
      *
      * @param {{address: string, password: string}} account
@@ -318,14 +322,14 @@ class MailService {
      * @param {Parameters<MailService['buildMessage']>[0]} message
      * @param {object} [options]
      * @param {{address: string, password: string, fromName?: string}} [options.account]
-     *   caixa de colaborador (Fase 5): login e remetente dela. Sem = caixa do sistema.
+     *   caixa do banco: login e remetente dela. Sem = login do .env.
      * @param {boolean} [options.keepCopy] devolve também a mensagem crua (com Cco)
      *   para gravar em "Enviados" — mesmo Message-ID e data do que saiu.
      * @returns {Promise<{messageId: string|null, accepted: string[], rejected: string[],
      *   response: string|null, redirected: boolean, copy: Buffer|null}>}
      */
     async send(message, { account = null, keepCopy = false } = {}) {
-        this._assertReady();
+        this._assertReady(account);
         const { mail, redirected } = this.buildMessage(message);
 
         if (account) {

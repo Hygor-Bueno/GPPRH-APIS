@@ -30,7 +30,7 @@ function row(overrides = {}) {
     };
 }
 
-function setup(envOverrides = {}, repoOverrides = {}) {
+function setup(envOverrides = {}, repoOverrides = {}, senders = null) {
     const config = loadMailConfig({ ...ENV, ...envOverrides });
     let stored = null;
     const repository = {
@@ -46,12 +46,54 @@ function setup(envOverrides = {}, repoOverrides = {}) {
     const attachments = {
         save: jest.fn(async (file) => ({ file_id: 7, filename: file.originalname, size: file.buffer.length, content_type: file.mimetype })),
     };
-    const useCases = new MailQueueUseCases({ repository, attachments, mailService: new MailService({ config }), config });
+    const useCases = new MailQueueUseCases({ repository, attachments, mailService: new MailService({ config }), config, senders });
     return { useCases, repository, attachments, getStored: () => stored };
 }
 
 const INPUT = { to: 'a@x.com, b@x.com', subject: 'Assunto', html: '<p>oi</p>' };
 const FILE = { originalname: 'relatorio.pdf', buffer: Buffer.from('%PDF'), mimetype: 'application/pdf', size: 4 };
+
+describe('caixa do sistema no banco', () => {
+    const NO_LOGIN = { MAIL_USER: '', MAIL_PASSWORD: '', MAIL_IMAP_ENABLED: 'true' };
+    const senders = ({ status = 'active', own = [], system = true } = {}) => ({
+        sendersFor: jest.fn(async () => own),
+        resolveSender: jest.fn(async () => (own.length
+            ? { accountId: 7, fromAddress: 'ana@x.test', fromName: 'Ana', signature: {} } : null)),
+        systemMailbox: jest.fn(async () => (system ? { address: 'gipp@x.test', display_name: 'GIPP', status } : null)),
+    });
+
+    it('sem login no .env, envia e mostra a caixa marcada', async () => {
+        const { useCases, getStored } = setup(NO_LOGIN, {}, senders());
+        expect(await useCases.getSettings(SENDER)).toMatchObject({ enabled: true, inbox_enabled: true, from: 'gipp@x.test', from_name: 'GIPP' });
+        await useCases.enqueue(INPUT, SENDER);
+        expect(getStored()).toMatchObject({ accountId: null, fromAddress: null });
+    });
+
+    it('a do banco vence a do .env; sem nenhuma marcada, vale o .env', async () => {
+        expect((await setup({}, {}, senders()).useCases.getSettings(SENDER)).from).toBe('gipp@x.test');
+        expect(await setup({}, {}, senders({ system: false })).useCases.getSettings(SENDER)).toMatchObject({ enabled: true, from: 'sistema@exemplo.test' });
+    });
+
+    it('senha recusada: a tela avisa; outro módulo entra na fila e espera', async () => {
+        const { useCases, repository } = setup({}, {}, senders({ status: 'invalid_credentials' }));
+        expect(await useCases.getSettings(SENDER)).toMatchObject({ enabled: false, inbox_enabled: false });
+        await expect(useCases.enqueue(INPUT, SENDER)).rejects.toMatchObject({ statusCode: 409, code: 'MAIL_ACCOUNT_INVALID' });
+        expect(repository.create).not.toHaveBeenCalled();
+        await useCases.enqueue(INPUT, SENDER, [], { source: 'CPPP' });
+        expect(repository.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('nem banco nem .env: só quem tem caixa própria envia', async () => {
+        const without = setup(NO_LOGIN, {}, senders({ system: false }));
+        expect((await without.useCases.getSettings(SENDER)).enabled).toBe(false);
+        await expect(without.useCases.enqueue(INPUT, SENDER)).rejects.toMatchObject({ code: 'MAIL_CONFIG_MISSING' });
+
+        const own = setup(NO_LOGIN, {}, senders({ system: false, own: [{ id: 7 }] }));
+        expect((await own.useCases.getSettings(SENDER)).enabled).toBe(true);
+        await own.useCases.enqueue(INPUT, SENDER);
+        expect(own.getStored()).toMatchObject({ accountId: 7 });
+    });
+});
 
 describe('MailQueueUseCases.enqueue', () => {
     it('guarda o pedido normalizado, os anexos e quem pediu (da sessão)', async () => {

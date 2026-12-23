@@ -74,6 +74,7 @@ jest.mock('../../infrastructure/mail/protheus-job-title.repository', () => ({
 
 jest.mock('../../infrastructure/mail/mysql-mail-account.repository', () => ({
     MysqlMailAccountRepository: class {
+        async findSystem() { return null; }
         async sendersForUser(userId) { return mockAccounts.senders.get(userId) ?? []; }
         async findById(id) {
             const rows = [...mockAccounts.senders.values()].flat();
@@ -358,6 +359,13 @@ describe('/mail — caixas por colaborador (Fase 5)', () => {
         await request(app).get('/mail/accounts').set('x-test-user', MANAGER).expect(403);
         await request(app).post('/mail/accounts').set('x-test-user', MANAGER)
             .send({ address: 'a@pegpese.test', display_name: 'A', password: 'x' }).expect(403);
+    });
+
+    it('escolher a caixa do sistema é só da TI', async () => {
+        await request(app).post('/mail/accounts/5/system').set('x-test-user', SENDER).expect(403);
+        await request(app).post('/mail/accounts/5/system').set('x-test-user', MANAGER).expect(403);
+        await request(app).post('/mail/accounts/abc/system').set('x-test-user', TI).expect(400);
+        await request(app).post('/mail/accounts/99/system').set('x-test-user', TI).expect(404);
     });
 
     it('cargo sugerido vem do Protheus, só para a TI', async () => {
