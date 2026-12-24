@@ -120,8 +120,14 @@ class MysqlTaskRepository extends TaskRepositoryPort {
         }));
 
         return {
+            id:               task.id,
+            description:      task.description,
             full_description: task.full_description ?? null,
             state_id:         task.state_id,
+            user_id:          task.user_id,
+            priority:         Number(task.priority ?? 0),
+            initial_date:     task.initial_date,
+            final_date:       task.final_date,
             task_item,
             task_user,
             csds,

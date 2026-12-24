@@ -132,8 +132,16 @@ function buildGetTasksBoardQuery({ stateIds, limit = 20, offset = 0 }) {
     return { sql, extraParams: stateIds };
 }
 
-/** Descrição completa + estado de uma tarefa, para montagem do detalhe (getTaskById). */
-const SQL_GET_TASK_DETAIL = `SELECT full_description, state_id FROM gt_task WHERE id = ?`;
+/**
+ * Dados da própria tarefa, para montagem do detalhe (getTaskById).
+ * Inclui o que o cabeçalho do modal mostra (título, datas, criador): quem abre
+ * pelo sino ou por link só tem o id, sem o resumo do quadro.
+ */
+const SQL_GET_TASK_DETAIL = `
+  SELECT id, description, full_description, state_id, user_id, priority, initial_date, final_date
+  FROM gt_task
+  WHERE id = ?
+`;
 
 /**
  * Cria uma nova tarefa.
