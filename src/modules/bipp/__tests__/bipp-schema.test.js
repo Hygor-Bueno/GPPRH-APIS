@@ -30,8 +30,8 @@ const current = (schemaVersion, dataset = 'gapp') => ({
 const fakeLogger = () => ({ warn: jest.fn(), error: jest.fn() });
 
 describe('checkSchema', () => {
-    test('MAJOR esperado declarado num lugar só: gapp 1, acpp 1', () => {
-        expect(EXPECTED_SCHEMA_MAJOR).toEqual({ gapp: 1, acpp: 1 });
+    test('MAJOR esperado declarado num lugar só: gapp 1, acpp 1, cbpp 1', () => {
+        expect(EXPECTED_SCHEMA_MAJOR).toEqual({ gapp: 1, acpp: 1, cbpp: 1 });
     });
 
     test.each([

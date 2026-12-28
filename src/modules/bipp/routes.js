@@ -26,6 +26,9 @@
  * | `GET   /bipp/acpp/summary`         | espaço do ACPP    | KPIs (e variação contra período base)  |
  * | `GET   /bipp/acpp/pivot`           | espaço do ACPP    | tabela dinâmica (paginada com `page`)  |
  * | `GET   /bipp/acpp/pivot/export`    | espaço do ACPP    | CSV/XLSX do pivô (chave, desligada)    |
+ * | `GET   /bipp/cbpp/filters`         | espaço do CBPP    | lojas, fornecedores e datas da CBS     |
+ * | `GET   /bipp/cbpp/summary`         | espaço do CBPP    | números da CBS e apontamentos          |
+ * | `GET   /bipp/cbpp/issues`          | espaço do CBPP    | detalhe de um apontamento (paginado)   |
  * | `GET   /bipp/admin/spaces`         | BIPP_MANAGE       | espaços, apps e papéis de cada espaço  |
  * | `POST  /bipp/admin/spaces`         | BIPP_MANAGE       | cria espaço (e a permissão dele)       |
  * | `PATCH /bipp/admin/spaces/:id`     | BIPP_MANAGE       | renomeia / ativa / desativa espaço     |
@@ -60,6 +63,7 @@ const healthController = require('./controllers/bipp-health.controller');
 const catalogController = require('./controllers/bipp-catalog.controller');
 const gappController = require('./controllers/gapp.controller');
 const acppController = require('./controllers/acpp.controller');
+const cbppController = require('./controllers/cbpp.controller');
 const loadsController = require('./controllers/bipp-loads.controller');
 
 const authMiddleware = require('../../middlewares/auth.middleware');
@@ -75,6 +79,7 @@ const {
     spaceCreateSchema, spaceUpdateSchema, spaceParamsSchema, appUpdateSchema, appParamsSchema,
     gappSheetQuerySchema, gappPivotQuerySchema, gappExpenseItemsQuerySchema,
     acppSummaryQuerySchema, acppPivotQuerySchema, acppPivotExportQuerySchema,
+    cbppQuerySchema, cbppIssuesQuerySchema,
     loadParamsSchema, loadUpdateSchema, loadRunsQuerySchema, loadRunParamsSchema,
 } = require('../../schemas/bipp.schema');
 
@@ -225,6 +230,43 @@ router.get('/acpp/pivot/export',
     requireEnabled(() => pivotConfig.exportEnabled),
     authMiddleware, requireApp('acpp', catalog), validate(acppPivotExportQuerySchema, 'query'),
     asyncHandler(acppController.exportPivot));
+
+// ─── App CBPP (apuração da CBS, Consinco) ────────────────────────────────────
+
+/*
+ * Filtros (query string): store e supplier (listas por vírgula), date_from e
+ * date_to (AAAA-MM-DD; emissão na entrada, movimento na saída).
+ */
+
+/**
+ * @route GET /bipp/cbpp/filters
+ * @description Lojas, fornecedores e o intervalo de datas do mart.
+ * @access espaço do app CBPP (BIPP_SPACE_*), BIPP_USE ou BIPP_MANAGE
+ */
+router.get('/cbpp/filters',
+    authMiddleware, requireApp('cbpp', catalog),
+    asyncHandler(cbppController.getFilters));
+
+/**
+ * @route GET /bipp/cbpp/summary
+ * @description CBS das compras e das saídas, os apontamentos do recorte (título,
+ * área, situação, quantidade e valor) e as alíquotas cadastradas erradas.
+ * @access espaço do app CBPP
+ */
+router.get('/cbpp/summary',
+    authMiddleware, requireApp('cbpp', catalog), validate(cbppQuerySchema, 'query'),
+    asyncHandler(cbppController.getSummary));
+
+/**
+ * @route GET /bipp/cbpp/issues?rule=CODIGO&source=entry|sale
+ * @description Detalhe de um apontamento, por página: item a item (nota, chave,
+ * produto) ou agrupado (`group` = store | supplier | product); `q` busca em
+ * fornecedor, produto, NCM, nota, chave e loja.
+ * @access espaço do app CBPP
+ */
+router.get('/cbpp/issues',
+    authMiddleware, requireApp('cbpp', catalog), validate(cbppIssuesQuerySchema, 'query'),
+    asyncHandler(cbppController.getIssues));
 
 // ─── Administração (BIPP_MANAGE) ─────────────────────────────────────────────
 

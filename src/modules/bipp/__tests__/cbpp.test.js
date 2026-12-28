@@ -1,0 +1,152 @@
+'use strict';
+
+/**
+ * App CBPP do BIPP: valores só como parâmetro, listas fechadas no schema,
+ * textos de cada regra e a forma das respostas.
+ */
+
+const { validateSchema } = require('../../../middlewares/validate.middleware');
+const { cbppQuerySchema, cbppIssuesQuerySchema } = require('../../../schemas/bipp.schema');
+const { parseFilters, buildWhere } = require('../application/cbpp/cbpp-filters');
+const { CbppUseCases, GROUPS, trendWeeks } = require('../application/cbpp/cbpp.use-cases');
+const { ISSUE_RULES, SITUATIONS, wrongRates, isActive, projectRate } = require('../domain/cbpp-issues.rules');
+
+const placeholders = sql => (sql.match(/\?/g) || []).length;
+const manifest = { generated_at: '2026-12-28T20:00:00Z' };
+const useCases = query => new CbppUseCases({ query, readManifest: async () => manifest });
+
+describe('CBPP — filtros e schema', () => {
+    test('valores entram só como parâmetro', () => {
+        const where = buildWhere(parseFilters({ store: '1,22', supplier: '987', date_from: '2026-11-01', date_to: '2026-11-30' }));
+        expect(where.sql).not.toMatch(/987|2026/);
+        expect(placeholders(where.sql)).toBe(where.params.length);
+        expect(where.params).toEqual([1, 22, 987, '2026-11-01', '2026-11-30']);
+    });
+
+    test('saída não tem fornecedor e usa a data do movimento', () => {
+        const where = buildWhere(parseFilters({ supplier: '987', date_from: '2026-11-01' }), { dateColumn: 'sale_date', supplier: false });
+        expect(where.sql).toBe('WHERE sale_date >= CAST(? AS DATE)');
+    });
+
+    test('sem filtro, sem WHERE', () => {
+        expect(buildWhere(parseFilters({})).sql).toBe('');
+    });
+
+    test.each([['store', '1 or 1=1'], ['supplier', '1;drop'], ['date_from', '01/11/2026']])('recusa %s=%s', (field, value) => {
+        expect(validateSchema({ [field]: value }, cbppQuerySchema).length).toBeGreaterThan(0);
+    });
+
+    test('detalhe: regra, origem e agrupamento de lista fechada', () => {
+        const ok = { rule: 'soda_reduced', source: 'entry' };
+        expect(validateSchema({ ...ok, group: 'store', q: "D'água 100%", page: '2' }, cbppIssuesQuerySchema)).toHaveLength(0);
+        expect(validateSchema({ source: 'entry' }, cbppIssuesQuerySchema).length).toBeGreaterThan(0);
+        expect(validateSchema({ ...ok, rule: 'outra' }, cbppIssuesQuerySchema).length).toBeGreaterThan(0);
+        expect(validateSchema({ ...ok, group: 'cbs' }, cbppIssuesQuerySchema).length).toBeGreaterThan(0);
+        expect(validateSchema({ ...ok, page: '0' }, cbppIssuesQuerySchema).length).toBeGreaterThan(0);
+    });
+});
+
+describe('CBPP — regras', () => {
+    test('toda regra tem título, área, explicação e situação conhecida', () => {
+        for (const rule of Object.values(ISSUE_RULES)) {
+            expect(rule.title && rule.area && rule.evidence && rule.headline && rule.why && rule.question).toBeTruthy();
+            expect(SITUATIONS).toContain(rule.situation);
+        }
+    });
+
+    test('alíquota de 2027 em 0,90 vira alerta com prazo em 31/12', () => {
+        const rates = [
+            { rate_id: 1, rate: 0.9, expected_rate: 0.9, valid_from: '2025-01-01' },
+            { rate_id: 11201, rate: 0.9, expected_rate: 10.4, valid_from: '2027-01-01' },
+            { rate_id: 9, rate: 1, expected_rate: null, valid_from: '2030-01-01' },
+        ];
+        expect(wrongRates(rates)).toEqual([{ ...rates[1], due_date: '2026-12-31' }]);
+        expect(wrongRates([{ ...rates[1], rate: 10.4 }])).toEqual([]);
+    });
+
+    test('parou = 14 dias sem caso novo', () => {
+        expect(isActive('2026-12-14', '2026-12-27')).toBe(true);
+        expect(isActive('2026-12-13', '2026-12-27')).toBe(false);
+    });
+
+    test('simulação da alíquota só antes da vigência e com saídas', () => {
+        const now = { rate: 0.9, valid_from: '2025-01-01', valid_to: '2026-12-31' };
+        const wrong = { rate: 0.9, expected_rate: 10.4, valid_from: '2027-01-01', valid_to: '2027-12-31' };
+        const out = projectRate(900, '2026-11-30', wrong, [now, wrong]);
+        expect(out.registered).toBeCloseTo(900);
+        expect(out.expected).toBeCloseTo(10400);
+        expect(projectRate(900, '2027-01-10', wrong, [now, wrong])).toBeNull();
+        expect(projectRate(0, '2026-11-30', wrong, [now, wrong])).toBeNull();
+    });
+});
+
+describe('CBPP — casos de uso', () => {
+    test('resumo junta o texto da regra aos números, na ordem da tela', async () => {
+        const query = jest.fn()
+            .mockResolvedValueOnce([{ last_date: '2026-12-27' }])
+            .mockResolvedValueOnce([{ notes: 2, base: 100, cbs: 0.9 }])
+            .mockResolvedValueOnce([{ items: 5, base: 50, cbs: 0.45 }])
+            .mockResolvedValueOnce([
+                { rule: 'zero_reduction', source: 'entry', items: 9 },
+                { rule: 'soda_reduced', source: 'sale', items: 3 },
+                { rule: 'soda_reduced', source: 'entry', items: 1 },
+                { rule: 'regra_nova', source: 'entry', items: 1 }])
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([
+                { rule: 'soda_reduced', source: 'entry', last_seen: '2026-12-07' },
+                { rule: 'soda_reduced', source: 'sale', last_seen: '2026-12-27' },
+                { rule: 'zero_reduction', source: 'entry', last_seen: '2026-12-26' }])
+            .mockResolvedValueOnce([{ rule: 'soda_reduced', source: 'entry', week: '2026-12-07', items: 4, base: 10, impact: 2 }]);
+        const out = await useCases(query).getSummary(parseFilters({ date_from: '2026-11-01', date_to: '2026-11-30' }));
+        /* A última ocorrência não olha o período; a evolução olha as 13 semanas da carga. */
+        expect(query.mock.calls[5][1]).toEqual([]);
+        expect(query.mock.calls[6][1]).toEqual(['2026-09-28', '2026-12-27']);
+        expect(out.issues.map(i => i.active)).toEqual([false, true, true]);
+        expect(out.issues[0].trend).toHaveLength(13);
+        expect(out.issues[0].trend[10]).toEqual({ week: '2026-12-07', items: 4, base: 10, impact: 2 });
+        expect(out.issues[0].trend[12]).toEqual({ week: '2026-12-21', items: 0, base: 0, impact: 0 });
+        expect(out.version).toBe(manifest.generated_at);
+        expect(out.issues.map(i => [i.rule, i.source])).toEqual([
+            ['soda_reduced', 'entry'], ['soda_reduced', 'sale'], ['zero_reduction', 'entry']]);
+        expect(out.issues[0].title).toBe(ISSUE_RULES.soda_reduced.title);
+        expect(out.sale.cbs).toBe(0.45);
+    });
+
+    test('semanas começam na segunda, também quando a carga termina no domingo ou na segunda', () => {
+        expect(trendWeeks('2026-12-27').at(-1)).toBe('2026-12-21');
+        expect(trendWeeks('2026-12-28').at(-1)).toBe('2026-12-28');
+    });
+
+    test('com fornecedor, as saídas saem do recorte', async () => {
+        const query = jest.fn().mockResolvedValue([]);
+        expect((await useCases(query).getSummary(parseFilters({ supplier: '5' }))).sale).toBeNull();
+    });
+
+    test('detalhe: busca sem acento só como parâmetro e página com "tem mais"', async () => {
+        const query = jest.fn()
+            .mockResolvedValueOnce([{ item: 1 }, { item: 2 }, { item: 3 }])
+            .mockResolvedValueOnce([{ rows: 5 }]);
+        const out = await useCases(query).getIssues(parseFilters({ store: '1' }),
+            { rule: 'soda_reduced', source: 'entry', q: 'Guaraná', page: '2', page_size: '2' });
+        const [sql, params] = query.mock.calls[0];
+        expect(sql).not.toMatch(/guaran/i);
+        expect(params).toEqual(['soda_reduced', 'entry', 1, 'guarana', 3, 2]);
+        expect(placeholders(sql)).toBe(params.length);
+        expect(out.rows).toHaveLength(2);
+        expect(out.has_more).toBe(true);
+    });
+
+    test.each(Object.keys(GROUPS))('detalhe agrupado por %s', async (group) => {
+        const query = jest.fn().mockResolvedValue([]);
+        const out = await useCases(query).getIssues(parseFilters({}), { rule: 'soda_reduced', source: 'entry', group });
+        expect(query.mock.calls[0][0]).toContain(`GROUP BY ${GROUPS[group].key}`);
+        /* O total de linhas é o de grupos, não o de itens. */
+        expect(query.mock.calls[1][0]).toContain(`count(DISTINCT ${GROUPS[group].key}) AS rows`);
+        expect(out).toMatchObject({ group, page: 1, page_size: 50, has_more: false });
+    });
+
+    test('sem mart publicado, devolve version null', async () => {
+        const uc = new CbppUseCases({ query: jest.fn(), readManifest: async () => null });
+        expect(await uc.getSummary(parseFilters({}))).toEqual({ version: null });
+    });
+});

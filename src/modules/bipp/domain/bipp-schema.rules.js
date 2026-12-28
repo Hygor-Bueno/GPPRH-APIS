@@ -22,6 +22,7 @@
 const EXPECTED_SCHEMA_MAJOR = Object.freeze({
     gapp: 1,
     acpp: 1,
+    cbpp: 1,
 });
 
 /** "1", "1.0" ou "1.0.0" (o ETL grava sempre os três números). */

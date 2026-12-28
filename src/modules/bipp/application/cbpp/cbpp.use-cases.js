@@ -1,0 +1,209 @@
+'use strict';
+
+/**
+ * @fileoverview Casos de uso do app CBPP: apuração da CBS com o que está na
+ * Consinco (entradas, saídas e alíquotas), lida do mart `cbpp`.
+ *
+ * O app aponta inconsistências para Fiscal, Comercial e gerência; não corrige
+ * nada. O crédito reconhecido pela Receita ainda não está no mart (etapa 2).
+ *
+ * Datas: emissão na entrada, movimento na saída. Respostas em cache pela versão
+ * da carga (`generated_at` do manifesto).
+ *
+ * @module modules/bipp/application/cbpp/cbpp.use-cases
+ */
+
+const { buildWhere } = require('./cbpp-filters');
+const { ISSUE_RULES, ISSUE_CODES, wrongRates, isActive, projectRate } = require('../../domain/cbpp-issues.rules');
+
+const DATASET = 'cbpp';
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 200;
+/** Semanas da evolução, contando a da última data da carga. */
+const TREND_WEEKS = 13;
+
+/** Identidade da nota: a chave pode faltar em nota antiga ou de serviço. */
+const NOTE = "CASE WHEN invoice IS NOT NULL THEN concat_ws('|', store_id, supplier_id, invoice, series) END";
+
+/** Agrupamentos do detalhe (lista branca): chave e rótulo de cada linha. */
+const GROUPS = Object.freeze({
+    store: { key: 'store_id', label: 'store_name' },
+    supplier: { key: 'supplier_id', label: 'supplier_name' },
+    product: { key: 'product_id', label: 'product_name' },
+});
+
+/** Campos em que a busca do detalhe procura. */
+const SEARCH = "strip_accents(lower(concat_ws(' ', supplier_name, product_name, ncm, invoice, access_key, store_name)))";
+
+const normalize = text => String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+const DAY = 86400000;
+const isoDay = ms => new Date(ms).toISOString().slice(0, 10);
+
+/** Segundas-feiras das últimas semanas até `lastDate`, da mais antiga à mais nova. */
+function trendWeeks(lastDate) {
+    const last = Date.parse(lastDate);
+    const monday = last - ((new Date(last).getUTCDay() + 6) % 7) * DAY;
+    return Array.from({ length: TREND_WEEKS }, (_, i) => isoDay(monday - (TREND_WEEKS - 1 - i) * 7 * DAY));
+}
+
+class CbppUseCases {
+    /**
+     * @param {Object} deps
+     * @param {(sql: string, params?: any[]) => Promise<Object[]>} deps.query
+     * @param {(dataset: string) => Promise<Object|null>} deps.readManifest
+     * @param {{ wrap: Function }} [deps.cache]
+     */
+    constructor({ query, readManifest, cache }) {
+        this.query = query;
+        this.readManifest = readManifest;
+        this.cache = cache || { wrap: (key, fn) => fn() };
+    }
+
+    /** Versão da carga + cache por (nome, versão, filtros), como no ACPP. */
+    async cached(name, key, build) {
+        const manifest = await this.readManifest(DATASET);
+        if (!manifest) return { version: null };
+        const version = manifest.generated_at;
+        return this.cache.wrap(`${DATASET}:${name}:${version}:${key}`,
+            async () => ({ version, ...(await build()) }),
+            { scope: DATASET, version, current: async () => (await this.readManifest(DATASET))?.generated_at ?? null });
+    }
+
+    /** Lojas, fornecedores e o intervalo de datas do mart. */
+    async getFilters() {
+        return this.cached('filters', '', async () => {
+            const [stores, suppliers, [range]] = await Promise.all([
+                this.query('SELECT store_id AS id, store_name AS name FROM cbpp.dim_store ORDER BY id'),
+                this.query(`SELECT supplier_id AS id, any_value(supplier_name) AS name
+                              FROM cbpp.fact_entries WHERE NOT is_own GROUP BY supplier_id ORDER BY name`),
+                this.query(`SELECT strftime(max(sale_date), '%Y-%m-%d') AS last_date,
+                                   strftime(min(sale_date), '%Y-%m-%d') AS first_sale_date
+                              FROM cbpp.fact_sales`),
+            ]);
+            return {
+                stores, suppliers,
+                first_date: '2026-01-01', // início da CBS nas notas; emissão anterior é nota lançada com atraso
+                first_sale_date: range?.first_sale_date ?? null,
+                last_date: range?.last_date ?? null,
+            };
+        });
+    }
+
+    /**
+     * Números do topo, apontamentos do recorte e alíquotas cadastradas erradas.
+     * A evolução semanal e a última ocorrência seguem loja e fornecedor, mas não o
+     * período: servem para dizer se o caso continua ou parou.
+     */
+    async getSummary(f) {
+        return this.cached('summary', JSON.stringify(f), async () => {
+            const entries = buildWhere(f);
+            const sales = buildWhere(f, { dateColumn: 'sale_date', supplier: false });
+            const [range] = await this.query("SELECT strftime(max(sale_date), '%Y-%m-%d') AS last_date FROM cbpp.fact_sales");
+            const lastDate = range?.last_date ?? null;
+            const weeks = lastDate ? trendWeeks(lastDate) : [];
+            const always = buildWhere({ ...f, dateFrom: null, dateTo: null });
+            const recent = buildWhere({ ...f, dateFrom: weeks[0] ?? null, dateTo: lastDate });
+            const [[purchase], [sale], issues, rates, seen, weekly] = await Promise.all([
+                this.query(`SELECT count(*) AS notes, coalesce(sum(base), 0) AS base, coalesce(sum(cbs), 0) AS cbs
+                              FROM cbpp.fact_entries WHERE ${['NOT is_own', ...entries.conds].join(' AND ')}`, entries.params),
+                this.query(`SELECT coalesce(sum(items), 0)::BIGINT AS items, coalesce(sum(base), 0) AS base,
+                                   coalesce(sum(cbs), 0) AS cbs
+                              FROM cbpp.fact_sales ${sales.sql}`, sales.params),
+                this.query(`SELECT rule, source, sum(items)::BIGINT AS items, count(DISTINCT ${NOTE}) AS notes,
+                                   count(DISTINCT store_id) AS stores, count(DISTINCT product_id) AS products,
+                                   sum(base) AS base, sum(cbs) AS cbs, sum(impact) AS impact,
+                                   strftime(min(ref_date), '%Y-%m-%d') AS first_date,
+                                   strftime(max(ref_date), '%Y-%m-%d') AS last_date
+                              FROM cbpp.fact_issues ${entries.sql}
+                             GROUP BY rule, source`, entries.params),
+                this.query(`SELECT rate_id, rate, expected_rate, strftime(valid_from, '%Y-%m-%d') AS valid_from,
+                                   strftime(valid_to, '%Y-%m-%d') AS valid_to
+                              FROM cbpp.dim_rate ORDER BY valid_from`),
+                this.query(`SELECT rule, source, strftime(max(ref_date), '%Y-%m-%d') AS last_seen
+                              FROM cbpp.fact_issues ${always.sql} GROUP BY rule, source`, always.params),
+                this.query(`SELECT rule, source, strftime(date_trunc('week', ref_date), '%Y-%m-%d') AS week,
+                                   sum(items)::BIGINT AS items, sum(base) AS base, sum(impact) AS impact
+                              FROM cbpp.fact_issues ${recent.sql} GROUP BY rule, source, week`, recent.params),
+            ]);
+            const same = (a, b) => a.rule === b.rule && a.source === b.source;
+            const story = (row) => {
+                const lastSeen = seen.find(s => same(s, row))?.last_seen ?? row.last_date;
+                const points = weekly.filter(w => same(w, row));
+                return {
+                    last_seen: lastSeen,
+                    active: !lastDate || isActive(lastSeen, lastDate),
+                    trend: weeks.map((week) => {
+                        const point = points.find(p => p.week === week);
+                        return { week, items: point?.items ?? 0, base: point?.base ?? 0, impact: point?.impact ?? 0 };
+                    }),
+                };
+            };
+            return {
+                last_date: lastDate,
+                purchase,
+                /* Com fornecedor escolhido, as saídas não fazem parte do recorte. */
+                sale: f.supplier ? null : sale,
+                issues: ISSUE_CODES.flatMap(code => ['entry', 'sale']
+                    .map(source => issues.find(i => i.rule === code && i.source === source))
+                    .filter(Boolean)
+                    .map(row => ({ ...ISSUE_RULES[code], ...row, ...story(row) }))),
+                wrong_rates: wrongRates(rates).map(rate => ({
+                    ...rate,
+                    projection: f.supplier ? null : projectRate(sale?.cbs, f.dateTo ?? lastDate, rate, rates),
+                })),
+            };
+        });
+    }
+
+    /**
+     * Detalhe de um apontamento, por página: item a item ou agrupado por loja,
+     * fornecedor ou produto. Maior valor envolvido primeiro.
+     *
+     * @param {Object} f - saída de `parseFilters`
+     * @param {{ rule: string, source: string, group?: string, q?: string, page?: string, page_size?: string }} options
+     */
+    async getIssues(f, options) {
+        const { rule, source } = options;
+        const group = options.group && options.group !== 'item' ? options.group : null;
+        const page = Number(options.page) || 1;
+        const pageSize = Math.min(Number(options.page_size) || DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
+        const search = options.q ? normalize(options.q) : '';
+
+        return this.cached('issues', JSON.stringify([f, rule, source, group, page, pageSize, search]), async () => {
+            const where = buildWhere(f);
+            const conds = ['rule = ?', 'source = ?', ...where.conds];
+            const params = [rule, source, ...where.params];
+            if (search) { conds.push(`contains(${SEARCH}, ?)`); params.push(search); }
+            const filtered = `WITH f AS (SELECT * FROM cbpp.fact_issues WHERE ${conds.join(' AND ')})`;
+
+            const body = group ? this.groupSql(GROUPS[group]) : `
+                SELECT strftime(ref_date, '%Y-%m-%d') AS ref_date, store_id, store_name, supplier_id, supplier_name,
+                       invoice, series, access_key, cgo, cgo_name, item, product_id, product_name, ncm,
+                       scenario_id, scenario_name, items, item_value, base, rate, reduction, cbs, impact
+                  FROM f
+                 ORDER BY abs(impact) DESC NULLS LAST, base DESC, ref_date DESC, store_id, invoice, item, product_id`;
+
+            const [rows, [total]] = await Promise.all([
+                this.query(`${filtered} ${body} LIMIT ? OFFSET ?`, [...params, pageSize + 1, (page - 1) * pageSize]),
+                this.query(`${filtered} SELECT ${group ? `count(DISTINCT ${GROUPS[group].key})` : 'count(*)'} AS rows, coalesce(sum(items), 0)::BIGINT AS items,
+                                   count(DISTINCT ${NOTE}) AS notes, coalesce(sum(base), 0) AS base,
+                                   coalesce(sum(cbs), 0) AS cbs, sum(impact) AS impact FROM f`, params),
+            ]);
+            return {
+                ...ISSUE_RULES[rule], rule, source, group: group || 'item', page, page_size: pageSize,
+                rows: rows.slice(0, pageSize), has_more: rows.length > pageSize, total,
+            };
+        });
+    }
+
+    groupSql({ key, label }) {
+        return `
+            SELECT ${key} AS id, any_value(${label}) AS name, sum(items)::BIGINT AS items,
+                   count(DISTINCT ${NOTE}) AS notes, sum(base) AS base, sum(cbs) AS cbs, sum(impact) AS impact
+              FROM f GROUP BY ${key}
+             ORDER BY abs(sum(impact)) DESC NULLS LAST, sum(base) DESC, id`;
+    }
+}
+
+module.exports = { CbppUseCases, GROUPS, trendWeeks };

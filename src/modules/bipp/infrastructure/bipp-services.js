@@ -29,6 +29,7 @@ const { createSchemaGuard } = require('../application/schema-guard');
 const { BippCatalogUseCases } = require('../application/catalog/bipp-catalog.use-cases');
 const { GappUseCases } = require('../application/gapp/gapp.use-cases');
 const { AcppUseCases } = require('../application/acpp/acpp.use-cases');
+const { CbppUseCases } = require('../application/cbpp/cbpp.use-cases');
 const { BippLoadsUseCases } = require('../application/loads/bipp-loads.use-cases');
 
 const catalog = new MysqlBippCatalogRepository();
@@ -57,8 +58,10 @@ const exportSlots = createExportSlots({
 console.log(`[bipp] pivô do ACPP: até ${pivotConfig.maxRows} linhas por nível, cache de ${pivotConfig.cacheRows} linhas; `
     + `exportação ${pivotConfig.exportEnabled ? 'LIGADA' : 'desligada'} (até ${pivotConfig.exportMaxConcurrent} por vez)`);
 
+const cbppUseCases = new CbppUseCases({ query, readManifest: readCheckedManifest, cache: sheetCache });
+
 const loadsUseCases = new BippLoadsUseCases({ loads: new MysqlBippLoadsRepository() });
 
 module.exports = {
-    catalog, catalogUseCases, sheetCache, gappUseCases, acppUseCases, loadsUseCases, pivotConfig, pivotCache, exportSlots,
+    catalog, catalogUseCases, sheetCache, gappUseCases, acppUseCases, cbppUseCases, loadsUseCases, pivotConfig, pivotCache, exportSlots,
 };

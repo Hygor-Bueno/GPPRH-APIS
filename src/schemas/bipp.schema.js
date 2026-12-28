@@ -9,6 +9,7 @@
  */
 
 const { SPACE_CODE_PATTERN } = require('../modules/bipp/domain/bipp-access.rules');
+const { ISSUE_CODES } = require('../modules/bipp/domain/cbpp-issues.rules');
 
 const STATUS = ['active', 'inactive'];
 const ID_PATTERN = /^\d{1,9}$/;
@@ -169,3 +170,25 @@ module.exports.acppPivotExportQuerySchema = {
 };
 
 module.exports.acppQuerySchema = acppQuerySchema;
+
+// ─── App CBPP (apuração da CBS) ──────────────────────────────────────────────
+
+const cbppQuerySchema = {
+    store:     { type: 'string', required: false, pattern: idList },
+    supplier:  { type: 'string', required: false, pattern: idList },
+    date_from: { type: 'string', required: false, pattern: isoDate },
+    date_to:   { type: 'string', required: false, pattern: isoDate },
+};
+
+module.exports.cbppQuerySchema = cbppQuerySchema;
+
+/** Detalhe de um apontamento: código e agrupamento de lista fechada; `q` só como parâmetro. */
+module.exports.cbppIssuesQuerySchema = {
+    ...cbppQuerySchema,
+    rule:      { type: 'string', required: true, enum: [...ISSUE_CODES] },
+    source:    { type: 'string', required: true, enum: ['entry', 'sale'] },
+    group:     { type: 'string', required: false, enum: ['item', 'store', 'supplier', 'product'] },
+    q:         { type: 'string', required: false, pattern: shortText(60) },
+    page:      { type: 'string', required: false, pattern: /^[1-9]\d{0,5}$/ },
+    page_size: { type: 'string', required: false, pattern: /^[1-9]\d{0,2}$/ },
+};
