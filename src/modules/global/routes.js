@@ -3166,6 +3166,8 @@ router.get('/gapp/active-audit/:id/identify',
  * asset_condition (GOOD|REGULAR|BAD|UNUSABLE),
  * lifecycle_status (IN_USE|IN_STOCK|IN_MAINTENANCE|DISCARDED), additional_items?, observations?,
  * is_transfer?, transfer_reason?, transfer_unit_id_fk?, transfer_dep_id_fk? }
+ * Não encontrado: { active_id_fk, is_not_found: 1, observations? } — sem identificador,
+ * condição nem ciclo de vida; não muda o cadastro na finalização (só registra).
  * Só quem abriu e os responsáveis registram (403 `GAPP_AUDIT_NOT_ASSIGNED`).
  * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
  */
@@ -3178,6 +3180,7 @@ router.post('/gapp/active-audit/:id/items',
 /**
  * @route PUT /gapp/active-audit/:id/items/:activeId
  * @description Edita a conferência (auditoria aberta ou em andamento). Campos opcionais.
+ * is_not_found: 1 marca como não encontrado; 0 (com identificador, condição e ciclo de vida) volta a encontrado.
  * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
  */
 router.put('/gapp/active-audit/:id/items/:activeId',

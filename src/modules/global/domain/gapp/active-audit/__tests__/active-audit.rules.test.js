@@ -185,6 +185,41 @@ describe('active-audit.rules', () => {
         expect(buildReview(INITIAL, items).corrections.discarded).toHaveLength(1);
     });
 
+    describe('não encontrado', () => {
+        const { isNotFoundItem, verifyFinalData, itemsFromFinalData, buildFinalData } = require('../active-audit.rules');
+        const notFound = item(121, { is_not_found: 1, identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null,
+            asset_condition: null, lifecycle_status: null, observations: 'Procurado no depósito' });
+
+        test('dispensa identificador, condição e ciclo de vida e limpa o resto; fica a observação', () => {
+            const { value } = normalizeRegistration({ is_not_found: 1, identifier_type: 'SERIAL', identifier_value: 'SN1',
+                asset_condition: 'GOOD', is_transfer: 1, transfer_reason: 'x', transfer_dep_id_fk: 40, observations: '  sumiu ' });
+            expect(value).toEqual({
+                identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null, asset_condition: null, lifecycle_status: null,
+                additional_items: null, observations: 'sumiu', is_transfer: 0, transfer_reason: null,
+                transfer_origin_dep_id_fk: null, transfer_dep_id_fk: null, is_not_found: 1,
+            });
+            expect(normalizeRegistration({ identifier_type: 'SERIAL', identifier_value: '1', asset_condition: 'GOOD', lifecycle_status: 'IN_USE' })
+                .value.is_not_found).toBe(0);
+        });
+
+        test('revisão: conta à parte, vira divergência e não entra nos encontrados nem nas correções', () => {
+            const review = buildReview(INITIAL, [item(120), notFound]);
+            expect(review).toMatchObject({ quantity_found: 1, quantity_not_found: 1, not_found: [121], quantity_pending: 1 });
+            expect(review.conditions.GOOD).toBe(1);
+            expect(review.divergences).toContainEqual(expect.objectContaining({ type: 'NOT_FOUND', active_id: 121 }));
+            expect(review.corrections.states.map(state => state.active_id)).not.toContain(121);
+            expect(isNotFoundItem(notFound)).toBe(true);
+        });
+
+        test('final_data guarda a marca, confere e volta igual', () => {
+            const finalData = buildFinalData(15, INITIAL, [item(120), notFound]);
+            expect(finalData.quantity_not_found).toBe(1);
+            expect(verifyFinalData(finalData, [item(120), notFound])).toEqual([]);
+            expect(verifyFinalData(finalData, [item(120), { ...notFound, is_not_found: 0 }])).toHaveLength(1);
+            expect(itemsFromFinalData(15, finalData).find(row => row.active_id_fk === 121).is_not_found).toBe(1);
+        });
+    });
+
     describe('correções de condição e ciclo de vida', () => {
         const snap = (id, state) => ({ active_id: id, asset_condition: 'GOOD', lifecycle_status: 'IN_USE', ...state });
 

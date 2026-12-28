@@ -500,14 +500,15 @@ const activeAuditItemFieldsSchema = {
     is_transfer:         { type: 'number', enum: [0, 1] },
     transfer_reason:     { type: 'string', maxLength: 500 },
     transfer_dep_id_fk:  { type: 'number', min: 1 },
+    // 1 = procurado e não encontrado: dispensa identificador, condição e ciclo de vida
+    is_not_found:        { type: 'number', enum: [0, 1] },
 };
 
+// Identificador, condição e ciclo de vida são obrigatórios só para ativo
+// encontrado — conferido no domínio (normalizeRegistration), não aqui.
 const registerActiveAuditItemSchema = {
     ...activeAuditItemFieldsSchema,
     active_id_fk:     { type: 'number', required: true, min: 1 },
-    identifier_type:  { ...activeAuditItemFieldsSchema.identifier_type, required: true },
-    asset_condition:  { ...activeAuditItemFieldsSchema.asset_condition, required: true },
-    lifecycle_status: { ...activeAuditItemFieldsSchema.lifecycle_status, required: true },
 };
 
 const updateActiveAuditItemSchema = { ...activeAuditItemFieldsSchema };

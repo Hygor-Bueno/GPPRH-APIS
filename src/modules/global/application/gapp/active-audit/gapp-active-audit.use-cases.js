@@ -46,7 +46,7 @@ const identifierPairs = items => items
 /** Campos que a edição pode trocar; o que não vier mantém o valor atual (inclusive a transferência). */
 const EDITABLE_ITEM_FIELDS = [
     'identifier_type', 'identifier_value', 'asset_condition', 'lifecycle_status', 'additional_items', 'observations',
-    'is_transfer', 'transfer_reason', 'transfer_dep_id_fk',
+    'is_transfer', 'transfer_reason', 'transfer_dep_id_fk', 'is_not_found',
 ];
 const mergeItem = (current, data) =>
     Object.fromEntries(EDITABLE_ITEM_FIELDS.map(field => [field, data[field] !== undefined ? data[field] : current[field]]));

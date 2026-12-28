@@ -58,6 +58,18 @@ describe('GappActiveAuditReportUseCases', () => {
         expect(html).toContain('20/11/2026 09:05 por Ana');
     });
 
+    test('HTML: não encontrado tem situação e total próprios e não conta como conferido', async () => {
+        const items = [...AUDIT.items, { active_id_fk: 121, identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null,
+            asset_condition: null, lifecycle_status: null, is_transfer: 0, is_not_found: 1 }];
+        const { useCases, renderer } = makeDeps({ audit: { ...AUDIT, items } });
+        await useCases.generateReport(15, { id: 7 });
+        const { html } = renderer.renderPdf.mock.calls[0][0];
+        expect(html).toContain('<span class="warn">Não encontrado</span>');
+        expect(html).toContain('<b>1</b><span>Não encontrados</span>');
+        expect(html).toContain('<b>2</b><span>Conferidos</span>');
+        expect(html).toContain('<b>0</b><span>Pendentes</span>');
+    });
+
     test('cancelada mostra o motivo no lugar das divergências', async () => {
         const { useCases, renderer } = makeDeps({ review: { canceled: true, reason: 'Inventário refeito' } });
         await useCases.generateReport(15, { id: 7 });

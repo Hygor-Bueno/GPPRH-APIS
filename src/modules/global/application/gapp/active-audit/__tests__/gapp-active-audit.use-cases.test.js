@@ -236,6 +236,26 @@ describe('GappActiveAuditUseCases', () => {
         });
     });
 
+    describe('não encontrado', () => {
+        test('registra só com o ativo e a observação, sem consultar tipo nem identificador', async () => {
+            const { useCases, tx } = makeDeps();
+            await useCases.registerItem(15, { active_id_fk: 120, is_not_found: 1, observations: 'Não estava na sala' }, CURRENT_USER);
+            expect(tx.insertItem).toHaveBeenCalledWith(expect.objectContaining({
+                active_id_fk: 120, is_not_found: 1, identifier_type: 'SEM_IDENTIFICACAO', asset_condition: null, observations: 'Não estava na sala',
+            }));
+            expect(tx.findItemByIdentifier).not.toHaveBeenCalled();
+        });
+
+        test('encontrado depois: a edição com os dados completos volta a conferido', async () => {
+            const current = { ...ITEM, is_not_found: 1, identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null, asset_condition: null, lifecycle_status: null };
+            const tx = makeTx({ findItem: jest.fn().mockResolvedValue(current) });
+            const { useCases } = makeDeps({ tx });
+            await expect(useCases.updateItem(15, 120, { is_not_found: 0 }, CURRENT_USER)).rejects.toMatchObject({ statusCode: 400 });
+            await useCases.updateItem(15, 120, { is_not_found: 0, identifier_type: 'SERIAL', identifier_value: 'SN9', asset_condition: 'GOOD', lifecycle_status: 'IN_USE' }, CURRENT_USER);
+            expect(tx.updateItem).toHaveBeenCalledWith(expect.objectContaining({ is_not_found: 0, identifier_value: 'SN9' }));
+        });
+    });
+
     describe('updateItem', () => {
         test('mantém o que não foi enviado', async () => {
             const tx = makeTx({ findItem: jest.fn().mockResolvedValue(ITEM) });

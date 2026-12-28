@@ -47,7 +47,16 @@ const DIVERGENCE_TYPE = Object.freeze({
     IDENTIFIER_CONFLICT: 'IDENTIFIER_CONFLICT',   // identificador já registrado para outro ativo em auditoria finalizada
     TRANSFERRED: 'TRANSFERRED',                   // ativo encontrado como transferido (destino registrado na conferência)
     UNEXPECTED: 'UNEXPECTED',                     // ativo não previsto, incluído durante a conferência pelo identificador
+    NOT_FOUND: 'NOT_FOUND',                       // previsto, procurado e marcado como não encontrado
 });
+
+/**
+ * Conferência "não encontrado" (`is_not_found = 1`): o ativo foi procurado e
+ * não estava lá. Sem identificador, condição, ciclo de vida, itens nem
+ * transferência — só a observação (opcional). Não muda o cadastro na
+ * finalização: só fica registrado (revisão, final_data e relatório).
+ */
+const isNotFoundItem = item => Number(item?.is_not_found) === 1;
 
 /**
  * Ativo incluído durante a conferência (não estava na abertura). A inclusão
@@ -241,6 +250,7 @@ function normalizeTransfer(data) {
  * @returns {{ value?: object, error?: string }}
  */
 function normalizeRegistration(data) {
+    if (data.is_not_found === true || Number(data.is_not_found) === 1) return normalizeNotFound(data);
     const identifierType = data.identifier_type;
     if (!IDENTIFIER_TYPE_PATTERN.test(String(identifierType ?? ''))) {
         return { error: `O campo 'identifier_type' deve ser um tipo de identificador cadastrado ou ${IDENTIFIER_TYPE.SEM_IDENTIFICACAO}.` };
@@ -278,6 +288,24 @@ function normalizeRegistration(data) {
             additional_items: additional.value,
             observations: trimOrNull(data.observations),
             ...transfer.value,
+            is_not_found: 0,
+        },
+    };
+}
+
+/** Não encontrado: limpa tudo o que só existe para ativo encontrado; fica a observação. */
+function normalizeNotFound(data) {
+    return {
+        value: {
+            identifier_type: IDENTIFIER_TYPE.SEM_IDENTIFICACAO,
+            identifier_value: null,
+            asset_condition: null,
+            lifecycle_status: null,
+            additional_items: null,
+            observations: trimOrNull(data.observations),
+            is_transfer: 0,
+            ...Object.fromEntries(TRANSFER_COLUMNS.map(column => [column, null])),
+            is_not_found: 1,
         },
     };
 }
@@ -361,6 +389,7 @@ function toFinalItem(item) {
         user_register_name: item.user_register_name ?? null,
         date_register: item.date_register ?? null,
         transfer: toTransfer(item),
+        is_not_found: isNotFoundItem(item) ? 1 : 0,
     };
 }
 
@@ -440,12 +469,14 @@ function buildReview(initialData, items, history = []) {
     const registered = new Set(items.map(item => Number(item.active_id_fk)));
 
     const unexpected = assets.filter(isUnexpectedAsset);
+    const notFound = items.filter(isNotFoundItem).map(item => Number(item.active_id_fk));
+    const found = items.filter(item => !isNotFoundItem(item));
     const pending = assets
         .filter(asset => !registered.has(Number(asset.active_id)))
         .map(asset => ({ active_id: asset.active_id, brand: asset.brand, model: asset.model }));
 
-    const conditions = countBy(items, 'asset_condition', ASSET_CONDITIONS);
-    const lifecycles = countBy(items, 'lifecycle_status', LIFECYCLE_STATUSES);
+    const conditions = countBy(found, 'asset_condition', ASSET_CONDITIONS);
+    const lifecycles = countBy(found, 'lifecycle_status', LIFECYCLE_STATUSES);
 
     const duplicates = findDuplicateIdentifiers(items);
     const conflicts = findIdentifierConflicts(items, history);
@@ -479,12 +510,19 @@ function buildReview(initialData, items, history = []) {
             active_id: Number(asset.active_id),
             message: 'Ativo não previsto na abertura, incluído durante a conferência.',
         })),
+        ...notFound.map(activeId => ({
+            type: DIVERGENCE_TYPE.NOT_FOUND,
+            active_id: activeId,
+            message: 'Ativo procurado e não encontrado.',
+        })),
     ];
 
     return {
         quantity_expected: assets.length - unexpected.length,
         quantity_unexpected: unexpected.length,
-        quantity_found: registered.size,
+        quantity_found: registered.size - notFound.length,
+        quantity_not_found: notFound.length,
+        not_found: notFound,
         quantity_pending: pending.length,
         quantity_transferred: transferred.length,
         pending,
@@ -508,6 +546,7 @@ function buildFinalData(auditId, initialData, items, history = []) {
         quantity_expected: review.quantity_expected,
         quantity_unexpected: review.quantity_unexpected,
         quantity_found: review.quantity_found,
+        quantity_not_found: review.quantity_not_found,
         quantity_pending: review.quantity_pending,
         quantity_transferred: review.quantity_transferred,
         has_divergence: review.has_divergence,
@@ -529,7 +568,8 @@ function buildCanceledData(auditId, initialData, items, reason) {
         canceled: true,
         reason: reason ? String(reason).trim() || null : null,
         quantity_expected: initialData?.assets?.length ?? 0,
-        quantity_found: items.length,
+        quantity_found: items.filter(item => !isNotFoundItem(item)).length,
+        quantity_not_found: items.filter(isNotFoundItem).length,
         items: toFinalItems(items),
     };
 }
@@ -572,6 +612,7 @@ function verifyFinalData(saved, items) {
             ['lifecycle_status', entry.lifecycle_status, item.lifecycle_status],
             ['is_transfer', transfer ? 1 : 0, Number(item.is_transfer) ? 1 : 0],
             ['transfer_dep_id_fk', transfer?.destination?.dep_id, Number(item.is_transfer) ? item.transfer_dep_id_fk : null],
+            ['is_not_found', entry.is_not_found ? 1 : 0, isNotFoundItem(item) ? 1 : 0],
         ];
         for (const [field, savedValue, currentValue] of pairs) {
             if (comparable(savedValue) !== comparable(currentValue)) {
@@ -612,6 +653,7 @@ function itemsFromFinalData(auditId, finalData) {
             transfer_dep_id_fk: destination.dep_id ?? null,
             transfer_dep_name: destination.dep_name ?? null,
             transfer_dep_path: destination.dep_path ?? null,
+            is_not_found: entry.is_not_found ? 1 : 0,
         };
     });
 }
@@ -628,6 +670,7 @@ module.exports = {
     TRANSFER_COLUMNS,
     isEditableStatus,
     isUnexpectedAsset,
+    isNotFoundItem,
     lockedStatusMessage,
     normalizeActiveIds,
     validateAuditScope,

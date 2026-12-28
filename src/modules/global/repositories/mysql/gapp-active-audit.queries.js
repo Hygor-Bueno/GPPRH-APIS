@@ -208,7 +208,7 @@ function sqlListAuditItems() {
                ur.name AS user_register_name,
                t.identifier_type, t.identifier_value, t.asset_condition, t.lifecycle_status,
                t.additional_items, t.observations, t.date_register,
-               t.is_transfer, t.transfer_reason,
+               t.is_transfer, t.transfer_reason, t.is_not_found,
                t.transfer_origin_dep_id_fk, dor.dep_name AS transfer_origin_dep_name, ${depPath('dor')} AS transfer_origin_dep_path,
                t.transfer_dep_id_fk,        dde.dep_name AS transfer_dep_name,        ${depPath('dde')} AS transfer_dep_path
         FROM global.gapp_active_audit_temp t
@@ -304,13 +304,13 @@ const ITEM_COLUMNS = [
     'identifier_type', 'identifier_value', 'asset_condition', 'lifecycle_status',
     'additional_items', 'observations',
     'is_transfer', 'transfer_reason',
-    'transfer_origin_dep_id_fk', 'transfer_dep_id_fk',
+    'transfer_origin_dep_id_fk', 'transfer_dep_id_fk', 'is_not_found',
 ];
 
 function itemParams(data) {
     return ITEM_COLUMNS.map(column => {
         if (column === 'additional_items') return data.additional_items != null ? JSON.stringify(data.additional_items) : null;
-        if (column === 'is_transfer') return data.is_transfer ? 1 : 0;
+        if (column === 'is_transfer' || column === 'is_not_found') return data[column] ? 1 : 0;
         return data[column] ?? null;
     });
 }
