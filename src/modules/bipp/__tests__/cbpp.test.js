@@ -12,7 +12,7 @@ const { CbppUseCases, GROUPS, trendWeeks } = require('../application/cbpp/cbpp.u
 const { ISSUE_RULES, SITUATIONS, wrongRates, isActive, projectRate } = require('../domain/cbpp-issues.rules');
 
 const placeholders = sql => (sql.match(/\?/g) || []).length;
-const manifest = { generated_at: '2026-12-28T20:00:00Z' };
+const manifest = { generated_at: '2026-12-28T20:00:00Z', columns: { dim_rfb_status: [] } };
 const useCases = query => new CbppUseCases({ query, readManifest: async () => manifest });
 
 describe('CBPP — filtros e schema', () => {
@@ -110,6 +110,52 @@ describe('CBPP — casos de uso', () => {
             ['soda_reduced', 'entry'], ['soda_reduced', 'sale'], ['zero_reduction', 'entry']]);
         expect(out.issues[0].title).toBe(ISSUE_RULES.soda_reduced.title);
         expect(out.sale.cbs).toBe(0.45);
+    });
+
+    const RFB = [
+        { api: 'creditos', environment: 'producao', covered_from: '2026-12-01', settled_until: '2026-12-18', last_capture: '2026-12-28T07:00:00Z' },
+        { api: 'debitos', environment: 'producao', covered_from: '2026-12-01', settled_until: '2026-12-18', last_capture: '2026-12-28T07:00:00Z' }];
+
+    test('mart anterior à Receita continua funcionando', async () => {
+        const query = jest.fn().mockResolvedValue([]);
+        const uc = new CbppUseCases({ query, readManifest: async () => ({ generated_at: 'x', columns: {} }) });
+        expect((await uc.getSummary(parseFilters({}))).rfb).toBeNull();
+        await uc.getIssues(parseFilters({}), { rule: 'soda_reduced', source: 'entry' });
+        await uc.getIssues(parseFilters({}), { rule: 'soda_reduced', source: 'entry', group: 'store' });
+        const sql = query.mock.calls.map(c => c[0]).join(' ');
+        expect(sql).not.toMatch(/dim_rfb|fact_rfb|sum\(rfb_cbs\)/);
+    });
+
+    test('Receita: sem consulta ainda, null', async () => {
+        expect(await useCases(jest.fn().mockResolvedValue([])).getRfb(parseFilters({}))).toBeNull();
+    });
+
+    test('Receita: saídas só nos dias fechados e nas lojas da credencial', async () => {
+        const query = jest.fn(async (sql) => (sql.includes('dim_rfb_status') ? RFB
+            : sql.includes('fact_rfb_notes') ? [{ status: 'match', notes: 3, cbs: 9, rfb_cbs: 9 }]
+                : sql.includes('fact_rfb_sales') ? [{ cbs: 80, documents: 7 }] : [{ cbs: 100 }]));
+        const out = await useCases(query).getRfb(parseFilters({ store: '1', date_from: '2026-11-15', date_to: '2026-12-27' }));
+        expect(out).toMatchObject({ environment: 'producao', stale: false, notes: [{ status: 'match', notes: 3 }],
+            sale: { from: '2026-12-01', to: '2026-12-18', cbs: 100, rfb_cbs: 80, documents: 7 } });
+        const ours = query.mock.calls.find(([sql]) => sql.includes('fact_sales'));
+        expect(ours[0]).toContain('in_rfb');
+        expect(ours[1]).toEqual([1, '2026-12-01', '2026-12-18']);
+        /* Período anterior à cobertura, ou fornecedor escolhido: sem comparação de saídas. */
+        expect((await useCases(query).getRfb(parseFilters({ date_from: '2026-11-01', date_to: '2026-11-30' }))).sale).toBeNull();
+        expect((await useCases(query).getRfb(parseFilters({ supplier: '5' }))).sale).toBeNull();
+    });
+
+    test('Receita: consulta parada há mais de 48 horas fica marcada, e o caso não vira "parou" por isso', async () => {
+        const old = RFB.map(s => ({ ...s, settled_until: '2026-12-01', last_capture: '2026-12-11T07:00:00Z' }));
+        const query = jest.fn(async (sql) => {
+            if (sql.includes('dim_rfb_status')) return old;
+            if (sql.includes('fact_issues')) return sql.includes('last_seen') ? [{ rule: 'rfb_missing', source: 'entry', last_seen: '2026-11-30' }]
+                : sql.includes('AS week') ? [] : [{ rule: 'rfb_missing', source: 'entry', last_date: '2026-11-30' }];
+            return sql.includes('max(sale_date)') ? [{ last_date: '2026-12-27' }] : [];
+        });
+        const out = await useCases(query).getSummary(parseFilters({ supplier: '5' }));
+        expect(out.rfb.stale).toBe(true);
+        expect(out.issues[0]).toMatchObject({ rule: 'rfb_missing', active: true, per_note: true });
     });
 
     test('semanas começam na segunda, também quando a carga termina no domingo ou na segunda', () => {

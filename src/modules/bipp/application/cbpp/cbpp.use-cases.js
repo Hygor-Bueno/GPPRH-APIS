@@ -5,7 +5,8 @@
  * Consinco (entradas, saídas e alíquotas), lida do mart `cbpp`.
  *
  * O app aponta inconsistências para Fiscal, Comercial e gerência; não corrige
- * nada. O crédito reconhecido pela Receita ainda não está no mart (etapa 2).
+ * nada. As notas que a Receita apurou vêm no mesmo mart e entram como apontamentos
+ * `rfb_*` e no bloco `rfb` do resumo; antes da primeira consulta à Receita, ficam vazias.
  *
  * Datas: emissão na entrada, movimento na saída. Respostas em cache pela versão
  * da carga (`generated_at` do manifesto).
@@ -34,6 +35,9 @@ const GROUPS = Object.freeze({
 
 /** Campos em que a busca do detalhe procura. */
 const SEARCH = "strip_accents(lower(concat_ws(' ', supplier_name, product_name, ncm, invoice, access_key, store_name)))";
+
+/** Sem consulta nova por tantas horas (até a carga), a parte da Receita está desatualizada. */
+const STALE_HOURS = 48;
 
 const normalize = text => String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
@@ -68,6 +72,11 @@ class CbppUseCases {
         return this.cache.wrap(`${DATASET}:${name}:${version}:${key}`,
             async () => ({ version, ...(await build()) }),
             { scope: DATASET, version, current: async () => (await this.readManifest(DATASET))?.generated_at ?? null });
+    }
+
+    /** O mart publicado já tem as tabelas da Receita? (schema 1.1 em diante) */
+    async hasRfb() {
+        return Boolean((await this.readManifest(DATASET))?.columns?.dim_rfb_status);
     }
 
     /** Lojas, fornecedores e o intervalo de datas do mart. */
@@ -126,13 +135,16 @@ class CbppUseCases {
                                    sum(items)::BIGINT AS items, sum(base) AS base, sum(impact) AS impact
                               FROM cbpp.fact_issues ${recent.sql} GROUP BY rule, source, week`, recent.params),
             ]);
+            const rfb = await this.getRfb(f);
             const same = (a, b) => a.rule === b.rule && a.source === b.source;
             const story = (row) => {
                 const lastSeen = seen.find(s => same(s, row))?.last_seen ?? row.last_date;
+                /* A Receita só é conferida até `settled_until`: é ali que "parou" se mede. */
+                const reference = row.rule.startsWith('rfb_') ? rfb?.settled_until ?? lastDate : lastDate;
                 const points = weekly.filter(w => same(w, row));
                 return {
                     last_seen: lastSeen,
-                    active: !lastDate || isActive(lastSeen, lastDate),
+                    active: !reference || isActive(lastSeen, reference),
                     trend: weeks.map((week) => {
                         const point = points.find(p => p.week === week);
                         return { week, items: point?.items ?? 0, base: point?.base ?? 0, impact: point?.impact ?? 0 };
@@ -144,6 +156,7 @@ class CbppUseCases {
                 purchase,
                 /* Com fornecedor escolhido, as saídas não fazem parte do recorte. */
                 sale: f.supplier ? null : sale,
+                rfb,
                 issues: ISSUE_CODES.flatMap(code => ['entry', 'sale']
                     .map(source => issues.find(i => i.rule === code && i.source === source))
                     .filter(Boolean)
@@ -154,6 +167,48 @@ class CbppUseCases {
                 })),
             };
         });
+    }
+
+    /**
+     * O que a Receita apurou no recorte, ao lado da Consinco. null = nenhuma consulta ainda.
+     * As saídas só se comparam nos dias que a Receita já fechou (`covered_from` a `settled_until`)
+     * e nas lojas da raiz de CNPJ da credencial.
+     */
+    async getRfb(f) {
+        if (!await this.hasRfb()) return null;
+        const status = await this.query(`SELECT api, environment, strftime(covered_from, '%Y-%m-%d') AS covered_from,
+                                                strftime(settled_until, '%Y-%m-%d') AS settled_until,
+                                                strftime(last_capture, '%Y-%m-%dT%H:%M:%SZ') AS last_capture
+                                           FROM cbpp.dim_rfb_status`);
+        const credits = status?.find(s => s.api === 'creditos');
+        if (!credits) return null;
+        const debits = status.find(s => s.api === 'debitos');
+        const where = buildWhere(f);
+        const notes = await this.query(`SELECT status, count(*)::BIGINT AS notes, coalesce(sum(cbs), 0) AS cbs,
+                                               coalesce(sum(rfb_cbs), 0) AS rfb_cbs
+                                          FROM cbpp.fact_rfb_notes ${where.sql} GROUP BY status ORDER BY status`, where.params);
+        const manifest = await this.readManifest(DATASET);
+        const { api, ...rest } = credits;
+        return {
+            ...rest,
+            stale: Date.parse(manifest?.generated_at) - Date.parse(credits.last_capture) > STALE_HOURS * 3600000,
+            notes,
+            sale: debits && !f.supplier ? await this.getRfbSales(f, debits) : null,
+        };
+    }
+
+    async getRfbSales(f, { covered_from: covered, settled_until: settled }) {
+        const from = f.dateFrom && f.dateFrom > covered ? f.dateFrom : covered;
+        const to = f.dateTo && f.dateTo < settled ? f.dateTo : settled;
+        if (from > to) return null;
+        const where = buildWhere({ ...f, dateFrom: from, dateTo: to }, { dateColumn: 'sale_date', supplier: false });
+        const inRfb = 'store_id IN (SELECT store_id FROM cbpp.dim_store WHERE in_rfb)';
+        const [[ours], [theirs]] = await Promise.all([
+            this.query(`SELECT coalesce(sum(cbs), 0) AS cbs FROM cbpp.fact_sales ${where.sql} AND ${inRfb}`, where.params),
+            this.query(`SELECT coalesce(sum(cbs), 0) AS cbs, coalesce(sum(documents), 0)::BIGINT AS documents
+                          FROM cbpp.fact_rfb_sales ${where.sql}`, where.params),
+        ]);
+        return { from, to, cbs: ours.cbs, rfb_cbs: theirs.cbs, documents: theirs.documents };
     }
 
     /**
@@ -171,16 +226,17 @@ class CbppUseCases {
         const search = options.q ? normalize(options.q) : '';
 
         return this.cached('issues', JSON.stringify([f, rule, source, group, page, pageSize, search]), async () => {
+            const rfbCbs = await this.hasRfb() ? 'rfb_cbs' : 'NULL::DOUBLE';
             const where = buildWhere(f);
             const conds = ['rule = ?', 'source = ?', ...where.conds];
             const params = [rule, source, ...where.params];
             if (search) { conds.push(`contains(${SEARCH}, ?)`); params.push(search); }
             const filtered = `WITH f AS (SELECT * FROM cbpp.fact_issues WHERE ${conds.join(' AND ')})`;
 
-            const body = group ? this.groupSql(GROUPS[group]) : `
+            const body = group ? this.groupSql(GROUPS[group], rfbCbs) : `
                 SELECT strftime(ref_date, '%Y-%m-%d') AS ref_date, store_id, store_name, supplier_id, supplier_name,
                        invoice, series, access_key, cgo, cgo_name, item, product_id, product_name, ncm,
-                       scenario_id, scenario_name, items, item_value, base, rate, reduction, cbs, impact
+                       scenario_id, scenario_name, items, item_value, base, rate, reduction, cbs, ${rfbCbs} AS rfb_cbs, impact
                   FROM f
                  ORDER BY abs(impact) DESC NULLS LAST, base DESC, ref_date DESC, store_id, invoice, item, product_id`;
 
@@ -188,7 +244,7 @@ class CbppUseCases {
                 this.query(`${filtered} ${body} LIMIT ? OFFSET ?`, [...params, pageSize + 1, (page - 1) * pageSize]),
                 this.query(`${filtered} SELECT ${group ? `count(DISTINCT ${GROUPS[group].key})` : 'count(*)'} AS rows, coalesce(sum(items), 0)::BIGINT AS items,
                                    count(DISTINCT ${NOTE}) AS notes, coalesce(sum(base), 0) AS base,
-                                   coalesce(sum(cbs), 0) AS cbs, sum(impact) AS impact FROM f`, params),
+                                   coalesce(sum(cbs), 0) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact FROM f`, params),
             ]);
             return {
                 ...ISSUE_RULES[rule], rule, source, group: group || 'item', page, page_size: pageSize,
@@ -197,10 +253,10 @@ class CbppUseCases {
         });
     }
 
-    groupSql({ key, label }) {
+    groupSql({ key, label }, rfbCbs) {
         return `
             SELECT ${key} AS id, any_value(${label}) AS name, sum(items)::BIGINT AS items,
-                   count(DISTINCT ${NOTE}) AS notes, sum(base) AS base, sum(cbs) AS cbs, sum(impact) AS impact
+                   count(DISTINCT ${NOTE}) AS notes, sum(base) AS base, sum(cbs) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact
               FROM f GROUP BY ${key}
              ORDER BY abs(sum(impact)) DESC NULLS LAST, sum(base) DESC, id`;
     }

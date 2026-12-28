@@ -52,9 +52,24 @@ cd "$ETL_DIR"
 git fetch -q origin main || abort "git fetch do ETL falhou"
 git cat-file -e origin/main:src/gipp_bipp_etl/pipelines/cbpp/__init__.py 2>/dev/null \
     || abort "a main do GitHub ainda não tem o pipeline cbpp: envie o commit do ETL"
+git cat-file -e origin/main:src/gipp_bipp_etl/pipelines/cbpp/receita.py 2>/dev/null \
+    || abort "a main do GitHub ainda não tem a captura da Receita: envie o commit do ETL"
 git merge-base --is-ancestor HEAD origin/main || abort "o ETL do servidor tem commit que não está no GitHub"
 echo "commits do ETL que entram:"
 git log --oneline HEAD..origin/main | sed 's/^/  /'
+
+# Receita: só os NOMES das variáveis aparecem aqui, nunca os valores.
+receita_env=$(sed -n 's/^RECEITA_AMBIENTE=\([a-z]*\).*/\1/p' .env | tail -1)
+case "$receita_env" in
+    producao|restrita)
+        for name in RECEITA_CNPJ_BASE RECEITA_CLIENT_ID RECEITA_CLIENT_SECRET; do
+            grep -qE "^$name=.+" .env || abort "falta $name em $ETL_DIR/.env"
+        done
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -d grant_type=client_credentials https://api.receitafederal.gov.br/token || true)
+        [ "$code" != 000 ] || abort "o servidor não alcança api.receitafederal.gov.br: libere a saída https"
+        echo "Receita: captura LIGADA, ambiente $receita_env" ;;
+    *) echo "ATENÇÃO: Receita DESLIGADA (RECEITA_AMBIENTE vazio em $ETL_DIR/.env). A tela dirá que ainda não há consulta." ;;
+esac
 
 cd "$API_DIR"
 created=$(docker image inspect -f '{{.Created}}' "$API_IMAGE" 2>/dev/null) || abort "imagem $API_IMAGE não encontrada"
@@ -110,12 +125,17 @@ etl_back() { docker tag "$ETL_OLD" "$ETL_IMAGE"; }
 docker build -t "$ETL_IMAGE" . || { etl_back; abort "build do ETL falhou; o agendador segue na versão anterior"; }
 
 # =============================================================================
-step "4. Primeira carga (cerca de 7 minutos no teste; só leitura na Consinco)"
+step "4. Carga (até 7 minutos na primeira vez, mais a espera da Receita; só consulta)"
 # =============================================================================
 docker run --rm --name bipp-etl-cbpp --memory=4g --cpus=2 --env-file "$ETL_DIR/.env" \
     -v /etc/localtime:/etc/localtime:ro -v "$ORACLE_DIR:$ORACLE_DIR:ro" -v "$DATA_DIR:/data" \
     "$ETL_IMAGE" run cbpp \
     || { etl_back; abort "a carga falhou; o agendador e o BI seguem na versão anterior"; }
+for api in creditos debitos; do
+    folder="$DATA_DIR/raw/receita/cbs/$receita_env/$api"
+    [ -z "$receita_env" ] || [ -n "$(find "$folder/files" -name '*.parquet' 2>/dev/null | head -1)" ] \
+        || echo "ATENÇÃO: a Receita ainda não entregou $api. Veja as linhas 'receita' acima; a próxima carga retoma."
+done
 [ -f "$DATA_DIR/mart/cbpp/_manifest/cbpp.json" ] || { etl_back; abort "a carga terminou sem publicar o mart cbpp"; }
 
 # =============================================================================
@@ -172,5 +192,5 @@ else
 fi
 
 echo
-echo "RESULTADO: OK — ETL, dados e API da CBPP no ar. Falta o front."
+echo "RESULTADO: OK — ETL, dados e API da CBPP no ar. Falta o front, se ele mudou."
 echo "Imagens anteriores: $API_OLD e $ETL_OLD (apague depois de alguns dias)."

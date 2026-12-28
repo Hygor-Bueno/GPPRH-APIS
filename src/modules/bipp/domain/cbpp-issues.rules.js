@@ -4,8 +4,8 @@
  * @fileoverview Regras de inconsistência da CBS (app CBPP): o que cada código
  * calculado pelo ETL significa para quem lê a tela.
  *
- * A CONTA de cada regra fica no ETL (`pipelines/cbpp/mart.py`, `RULES` e
- * `ENTRY_RULES`); aqui ficam título, área, situação e explicação, com os
+ * A CONTA de cada regra fica no ETL (`pipelines/cbpp/mart.py`, `RULES`,
+ * `ENTRY_RULES` e `RFB_RULES`); aqui ficam título, área, situação e explicação, com os
  * MESMOS códigos. Código novo no ETL sem texto aqui não aparece na tela.
  *
  * O app só APONTA: quem decide e corrige é a área indicada.
@@ -64,6 +64,70 @@ const ISSUE_RULES = Object.freeze({
         headline: 'A conta da CBS não fecha',
         why: 'O valor gravado não corresponde à base, à alíquota e à redução do próprio item.',
         question: 'Estas notas precisam de ajuste?',
+    },
+    /* Consinco x Receita, uma linha por nota (campo `per_note`). */
+    rfb_missing: {
+        title: 'Compra que a Receita não mostra',
+        area: 'Fiscal', situation: 'suspect', per_note: true,
+        impact_label: 'Crédito que não apareceu',
+        evidence: 'Nota de fornecedor com CBS na Consinco, emitida há mais de 10 dias, que não está na lista de créditos da Receita.',
+        headline: 'A Receita não mostra o crédito de algumas compras',
+        why: 'Sem aparecer na Receita, a CBS destas notas não abate o que a empresa paga.',
+        question: 'Por que estas notas não estão na apuração da Receita?',
+    },
+    rfb_excise_missing: {
+        title: 'Bebida alcoólica e fumo sem crédito na Receita',
+        area: 'Fiscal', situation: 'suspect', per_note: true,
+        impact_label: 'CBS da nota, incluindo outros itens',
+        evidence: 'Nota com bebida alcoólica ou fumo, emitida há mais de 10 dias, que não está na lista de créditos da Receita. O valor é o da nota inteira.',
+        headline: 'A Receita não mostra o crédito de notas com bebida alcoólica ou fumo',
+        why: 'A Receita pode estar negando este crédito. A apropriação pode depender do evento 211150, nota a nota.',
+        question: 'Estas notas dão direito ao crédito e precisam do evento 211150?',
+    },
+    rfb_less: {
+        title: 'Receita com CBS menor que a Consinco',
+        area: 'Fiscal', situation: 'suspect', per_note: true,
+        impact_label: 'Crédito a menos na Receita',
+        evidence: 'A mesma nota tem CBS menor na Receita do que na Consinco. Diferenças de arredondamento ficam de fora.',
+        headline: 'A Receita dá menos crédito do que a Consinco calculou',
+        why: 'O crédito que vale é o da Receita. A diferença não vai abater a CBS.',
+        question: 'O erro está no nosso cadastro ou na nota do fornecedor?',
+    },
+    rfb_more: {
+        title: 'Receita com CBS maior que a Consinco',
+        area: 'Fiscal e Cadastro', situation: 'suspect', per_note: true,
+        impact_label: 'CBS a menos na Consinco',
+        evidence: 'A mesma nota tem CBS maior na Receita do que na Consinco. Diferenças de arredondamento ficam de fora.',
+        headline: 'A Consinco calculou menos CBS do que a Receita',
+        why: 'Costuma indicar redução ou alíquota errada no nosso cadastro, que também afeta a venda do produto.',
+        question: 'Qual cadastro precisa mudar nos produtos destas notas?',
+    },
+    rfb_only: {
+        title: 'Nota na Receita sem entrada na Consinco',
+        area: 'Fiscal', situation: 'suspect', per_note: true,
+        impact_label: 'Crédito sem entrada na Consinco',
+        evidence: 'NF-e de fornecedor na lista de créditos da Receita, emitida há mais de 10 dias, sem entrada válida na Consinco. Pode estar lançada no Protheus. A Receita não informa a loja.',
+        headline: 'A Receita tem notas que a Consinco não tem',
+        why: 'Pode ser compra não lançada, nota lançada em outro sistema ou nota emitida contra a empresa por engano.',
+        question: 'Estas compras são nossas e onde foram lançadas?',
+    },
+    rfb_denied: {
+        title: 'Crédito que a Receita não deixa usar',
+        area: 'Fiscal', situation: 'suspect', per_note: true,
+        impact_label: 'Crédito que não pode ser usado',
+        evidence: 'A Receita apurou o crédito, mas marcou parte dele como inapropriável ou prescrita.',
+        headline: 'A Receita bloqueou parte do crédito de algumas notas',
+        why: 'Este valor não vai abater a CBS a pagar.',
+        question: 'O que motivou o bloqueio destas notas?',
+    },
+    rfb_pending: {
+        title: 'Crédito ainda não liberado pela Receita',
+        area: 'Fiscal', situation: 'check', per_note: true,
+        impact_label: 'Crédito a apropriar',
+        evidence: 'A Receita reconhece o crédito, mas ele está como "a apropriar", em nota emitida há mais de 10 dias.',
+        headline: 'Há crédito reconhecido que ainda não pode ser usado',
+        why: 'Pode depender de o fornecedor pagar a CBS dele.',
+        question: 'O crédito está parado por falta de pagamento do fornecedor?',
     },
     excise_credit: {
         title: 'Crédito de bebida alcoólica e fumo',
