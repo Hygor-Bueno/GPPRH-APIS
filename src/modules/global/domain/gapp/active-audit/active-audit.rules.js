@@ -49,19 +49,11 @@ const DIVERGENCE_TYPE = Object.freeze({
     UNEXPECTED: 'UNEXPECTED',                     // ativo não previsto, incluído durante a conferência pelo identificador
 });
 
-/** Ativo incluído durante a conferência (não estava na abertura). */
-const isUnexpectedAsset = asset => asset?.is_expected === false;
-
 /**
- * Fotografia do ativo não previsto, acrescentada a `initial_data.assets` com
- * quem incluiu e quando — a partir daí ele é conferido como qualquer outro.
+ * Ativo incluído durante a conferência (não estava na abertura). A inclusão
+ * saiu em 28/12/2026; isto fica para as auditorias antigas que têm não previstos.
  */
-function toUnexpectedAsset(row, userId) {
-    return { ...toSnapshotAsset(row), is_expected: false, added_by: userId, added_at: new Date().toISOString() };
-}
-
-/** `initial_data` com o ativo não previsto no fim da lista. */
-const appendUnexpectedAsset = (initialData, asset) => ({ ...initialData, assets: [...(initialData?.assets ?? []), asset] });
+const isUnexpectedAsset = asset => asset?.is_expected === false;
 
 const MAX_ACTIVES_PER_AUDIT = 1000;
 const MAX_IDENTIFIER_LENGTH = 150;
@@ -166,6 +158,9 @@ function toSnapshotAsset(row) {
         dep_name: row.dep_name ?? null,
         dep_path: row.dep_path ?? null,
         work_group_fk: row.work_group_fk ?? null,
+        // Estado no cadastro na abertura: pré-preenche a conferência e protege a correção na finalização
+        asset_condition: row.asset_condition ?? null,
+        lifecycle_status: row.lifecycle_status ?? null,
     };
 }
 
@@ -372,14 +367,43 @@ function toFinalItem(item) {
 const toFinalItems = items => items.map(toFinalItem);
 
 /**
+ * Condição/ciclo de vida da conferência que mudam o cadastro. Com a foto da
+ * abertura (`asset_condition`/`lifecycle_status` no snapshot), entra só o que
+ * mudou e a correção é protegida (`guarded`). Auditoria aberta antes dessa foto
+ * não tem como saber: entra tudo que foi informado, sem proteção.
+ */
+function buildStateCorrections(items, assets) {
+    return items.flatMap(item => {
+        const snapshot = assets.find(asset => Number(asset.active_id) === Number(item.active_id_fk));
+        const guarded = Boolean(snapshot && 'asset_condition' in snapshot && 'lifecycle_status' in snapshot);
+        const condition = item.asset_condition || null;
+        const lifecycle = item.lifecycle_status || null;
+        const fromCondition = guarded ? snapshot.asset_condition ?? null : null;
+        const fromLifecycle = guarded ? snapshot.lifecycle_status ?? null : null;
+        const changed = !guarded || (condition && condition !== fromCondition) || (lifecycle && lifecycle !== fromLifecycle);
+        if (!changed || (!condition && !lifecycle)) return [];
+        return [{
+            active_id: Number(item.active_id_fk), guarded,
+            from_condition: fromCondition, to_condition: condition, from_lifecycle: fromLifecycle, to_lifecycle: lifecycle,
+        }];
+    });
+}
+
+/**
  * Correções que a finalização pode aplicar no cadastro (`gapp_active`), a
  * partir das conferências — só se quem finaliza escolher:
  * - transferido → `used_in` passa a ser o setor de destino;
- * - ciclo de vida DISCARDED → `status_active = 0` (inativo).
+ * - ciclo de vida DISCARDED → `status_active = 0` (inativo);
+ * - condição e ciclo de vida encontrados → `asset_condition`/`lifecycle_status`
+ *   (`buildStateCorrections`).
  * `from_dep_id` é a origem gravada na conferência: a atualização só acontece
- * se o cadastro ainda estiver nela (quem mudou depois não é atropelado).
+ * se o cadastro ainda estiver nela (quem mudou depois não é atropelado). O
+ * mesmo vale para o estado, com a foto da abertura.
+ *
+ * @param {object[]} items conferências
+ * @param {object[]} [assets] fotografia da abertura (`initial_data.assets`)
  */
-function buildCorrections(items) {
+function buildCorrections(items, assets = []) {
     const transfers = items
         .filter(item => Number(item.is_transfer) === 1 && item.transfer_dep_id_fk != null)
         .map(item => ({
@@ -392,7 +416,7 @@ function buildCorrections(items) {
     const discarded = items
         .filter(item => item.lifecycle_status === 'DISCARDED')
         .map(item => ({ active_id: Number(item.active_id_fk) }));
-    return { transfers, discarded };
+    return { transfers, discarded, states: buildStateCorrections(items, assets) };
 }
 
 /** Contagem por valor, com todos os valores conhecidos zerados. */
@@ -469,7 +493,7 @@ function buildReview(initialData, items, history = []) {
         duplicates,
         divergences,
         has_divergence: divergences.length > 0,
-        corrections: buildCorrections(items),
+        corrections: buildCorrections(items, assets),
         items: toFinalItems(items),
     };
 }
@@ -604,8 +628,6 @@ module.exports = {
     TRANSFER_COLUMNS,
     isEditableStatus,
     isUnexpectedAsset,
-    toUnexpectedAsset,
-    appendUnexpectedAsset,
     lockedStatusMessage,
     normalizeActiveIds,
     validateAuditScope,

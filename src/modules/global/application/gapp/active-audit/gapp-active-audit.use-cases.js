@@ -8,11 +8,9 @@
  * - Acesso (audit-access.rules): quem abriu finaliza, cancela e muda os
  *   responsáveis (vários, `gapp_active_audit_user`); quem abriu e os
  *   responsáveis conferem; o grupo todo vê.
- * - Abertura: nome, prazo opcional e escopo = lojas do Protheus (empresa,
- *   filial, centro de custo opcional), conferidas no Protheus. O escopo só
- *   registra onde a auditoria acontece; os ativos são filtrados por
- *   classe/tipo. Com `active_ids` só os escolhidos (da classe/tipo); sem,
- *   todos os ativos do grupo na classe/tipo.
+ * - Abertura: nome, prazo opcional e filtros de classe/tipo. Com
+ *   `active_ids` só os escolhidos (da classe/tipo); sem, todos os ativos do
+ *   grupo na classe/tipo. (O escopo por loja do Protheus saiu em 28/12/2026.)
  * - O cadastro original (`gapp_active`) só é alterado na finalização e se
  *   quem finaliza escolher (`apply_corrections`): `used_in` dos transferidos
  *   e `status_active = 0` dos descartados. A origem da transferência é lida dele.
@@ -35,7 +33,7 @@ const {
     normalizeRegistration, findDuplicateIdentifiers,
     buildReview, buildCorrections, buildFinalData, buildCanceledData, verifyFinalData, itemsFromFinalData,
 } = require('../../../domain/gapp/active-audit/active-audit.rules');
-const { normalizeOpenAudit, scopeNameError, isOverdue, dateKey } = require('../../../domain/gapp/active-audit/audit-opening.rules');
+const { normalizeOpenAudit, isOverdue, dateKey } = require('../../../domain/gapp/active-audit/audit-opening.rules');
 const {
     ACCESS_ERROR, assigneeIds, isRequester, canRegister, notRequesterMessage, NOT_ASSIGNED_MESSAGE,
 } = require('../../../domain/gapp/active-audit/audit-access.rules');
@@ -133,15 +131,12 @@ class GappActiveAuditUseCases {
      * @param {Object} deps
      * @param {import('./ports/active-audit-repository.port').ActiveAuditRepositoryPort} deps.repository
      * @param {import('../ports/gapp-user-repository.port').GappUserRepositoryPort} deps.userRepository
-     * @param {import('../../gtpp/ports/gtpp-scope-name-resolver.port').GtppScopeNameResolverPort} deps.scopeNameResolver
      * @param {import('../identifier-type/ports/identifier-type-repository.port').IdentifierTypeRepositoryPort} deps.typeRepository
-     *        códigos do Protheus → nomes (o mesmo do escopo de tarefas do GTPP)
      * @param {() => Date} [deps.now]
      */
-    constructor({ repository, userRepository, scopeNameResolver, typeRepository, now = () => new Date() }) {
+    constructor({ repository, userRepository, typeRepository, now = () => new Date() }) {
         this.repository = repository;
         this.userRepository = userRepository;
-        this.scopeNameResolver = scopeNameResolver;
         this.typeRepository = typeRepository; // tipos de identificador (gapp_identifier_type)
         this.now = now;
     }
@@ -171,10 +166,9 @@ class GappActiveAuditUseCases {
     // ─── Etapa 1 — Abertura ─────────────────────────────────────────
 
     /**
-     * Abre a auditoria (cabeçalho + lojas do escopo) com a fotografia dos ativos.
-     * @param {{ audit_name: string, date_deadline?: string, scope: Array<{ company_code: string,
-     *           branch_code: string, cost_center_code?: string }>, id_active_class_fk?: number,
-     *           active_type_id_fk?: number, active_ids?: number[] }} data
+     * Abre a auditoria (cabeçalho + responsáveis) com a fotografia dos ativos.
+     * @param {{ audit_name: string, date_deadline?: string, id_active_class_fk?: number,
+     *           active_type_id_fk?: number, active_ids?: number[], user_assigned_ids?: number[] }} data
      */
     async openAudit(data, currentUser) {
         const gappUser = await this._resolveGappUser(currentUser);
@@ -193,20 +187,18 @@ class GappActiveAuditUseCases {
                 initial_data: initialData,
                 quantity_active: rows.length,
             },
-            scope: value.scope,
             assignees: value.assignees,
         });
         return this.getAuditById(insertId, currentUser);
     }
 
-    /** @private Classe/tipo no GAPP, lojas no Protheus (código sem nome = não existe) e responsáveis do grupo. */
-    async _assertOpeningRefs({ filters, scope, assignees }, gappUser) {
-        const [refs, named] = await Promise.all([
+    /** @private Classe/tipo no GAPP e responsáveis do grupo. */
+    async _assertOpeningRefs({ filters, assignees }, gappUser) {
+        const [refs] = await Promise.all([
             this.repository.findRefs(filters),
-            this.scopeNameResolver.resolve(scope),
             this.assertAssignable(assignees, gappUser),
         ]);
-        const message = validateAuditScope(filters, refs) ?? scopeNameError(named);
+        const message = validateAuditScope(filters, refs);
         if (message) throw new AppError(message, 400, { code: 'GAPP_AUDIT_INVALID_SCOPE' });
     }
 
@@ -248,31 +240,22 @@ class GappActiveAuditUseCases {
         const gappUser = await this._resolveGappUser(currentUser);
         const result = await this.repository.list({ ...filters, work_group_fk: gappUser.work_group_fk });
         const now = this.now();
-        return { ...result, items: await this._withScope(result.items.map(audit => present(audit, now, currentUser.id))) };
+        return { ...result, items: await this._withAssignees(result.items.map(audit => present(audit, now, currentUser.id))) };
     }
 
-    /**
-     * @private Lojas do escopo (com os nomes do Protheus) e responsáveis (nome e
-     * foto) de cada auditoria. Uma consulta de cada para a página inteira; nome
-     * que o Protheus não devolver fica null.
-     */
-    async _withScope(audits) {
+    /** @private Responsáveis (nome e foto) de cada auditoria — uma consulta para a página inteira. */
+    async _withAssignees(audits) {
         if (!audits.length) return audits;
-        const ids = audits.map(audit => audit.audit_id);
-        const [scopes, users] = await Promise.all([
-            this.repository.findScopes(ids).then(rows => this.scopeNameResolver.resolve(rows)),
-            this.repository.findAuditUsers(ids),
-        ]);
-        const ofAudit = (rows, audit) => rows.filter(row => Number(row.audit_id_fk) === Number(audit.audit_id));
+        const users = await this.repository.findAuditUsers(audits.map(audit => audit.audit_id));
         return audits.map(audit => ({
             ...audit,
-            scope: ofAudit(scopes, audit),
-            assignees: ofAudit(users, audit).map(({ user_id, name, file_id }) => ({ user_id, name, file_id })),
+            assignees: users.filter(row => Number(row.audit_id_fk) === Number(audit.audit_id))
+                .map(({ user_id, name, file_id }) => ({ user_id, name, file_id })),
         }));
     }
 
     /**
-     * Cabeçalho + escopo + initial_data + final_data + conferências.
+     * Cabeçalho + responsáveis + initial_data + final_data + conferências.
      * Aberta: conferências da temporária. Encerrada: do `final_data`
      * (a temporária foi limpa), no mesmo formato.
      */
@@ -282,8 +265,8 @@ class GappActiveAuditUseCases {
         const items = isClosed(audit.status_audit)
             ? await this._closedItems(audit)
             : await this.repository.listItems(audit.audit_id);
-        const [withScope] = await this._withScope([present(audit, this.now(), currentUser.id)]);
-        return { ...withScope, items };
+        const [header] = await this._withAssignees([present(audit, this.now(), currentUser.id)]);
+        return { ...header, items };
     }
 
     /** @private Conferências do final_data; nomes faltantes (formato antigo) são resolvidos no gapp_user. */
@@ -468,7 +451,7 @@ class GappActiveAuditUseCases {
             const history = await tx.findIdentifierHistory(identifierPairs(items));
             const finalData = buildFinalData(audit.audit_id, tx.audit.initial_data, items, history);
             finalData.corrections = apply
-                ? { applied: true, ...await tx.applyCorrections({ ...buildCorrections(items), workGroupFk: gappUser.work_group_fk }) }
+                ? { applied: true, ...await tx.applyCorrections({ ...buildCorrections(items, tx.audit.initial_data?.assets), workGroupFk: gappUser.work_group_fk }) }
                 : { applied: false };
             await this._closeAndClear(tx, { finalData, userId: currentUser.id, status: AUDIT_STATUS.FINISHED, items });
         });

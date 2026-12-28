@@ -7,19 +7,12 @@ const { MysqlIdentifierTypeRepository } = require('../infrastructure/gapp/mysql-
 const { GappActiveAuditAssignmentUseCases } = require('../application/gapp/active-audit/gapp-active-audit-assignment.use-cases');
 const { GappActiveAuditReportUseCases } = require('../application/gapp/active-audit/gapp-active-audit-report.use-cases');
 const { PuppeteerTaskDossierRenderer } = require('../infrastructure/gtpp/puppeteer-task-dossier.renderer');
-const { ProtheusUseCases } = require('../../protheus/application/protheus.use-cases');
-const { SqlServerProtheusRepository } = require('../../protheus/infrastructure/sqlserver-protheus.repository');
-const { ProtheusGtppScopeNameResolver } = require('../infrastructure/gtpp/protheus-gtpp-scope-name.resolver');
 const { respond } = require('../../../utils/respond');
 
 const useCases = new GappActiveAuditUseCases({
     repository: new MysqlActiveAuditRepository(),
     userRepository: new MysqlGappUserRepository(),
     typeRepository: new MysqlIdentifierTypeRepository(),
-    // Mesmo tradutor de códigos do escopo de tarefas do GTPP: confere as lojas na abertura e dá os nomes na leitura
-    scopeNameResolver: new ProtheusGtppScopeNameResolver({
-        protheusUseCases: new ProtheusUseCases({ repository: new SqlServerProtheusRepository() }),
-    }),
 });
 
 const identifyUseCases = new GappActiveAuditIdentifyUseCases({
@@ -59,23 +52,18 @@ async function downloadAuditReport(req, res) {
 }
 
 /**
- * GET /gapp/active-audit/:id/identify?identifier_type&identifier_value
- * Ativo do identificador e se ele faz parte da auditoria: { in_audit, asset, identifier }.
+ * GET /gapp/active-audit/:id/identify?identifier_value[&identifier_type]
+ * Ativo do identificador e se ele faz parte da auditoria: { in_audit, asset, identifier },
+ * ou { candidates } quando o número está em mais de um ativo (de qualquer grupo).
  */
 async function identifyAsset(req, res) {
     const result = await identifyUseCases.identify(req.params.id, req.query, req.user);
     return respond.ok(res, result);
 }
 
-/** POST /gapp/active-audit/:id/assets — Body: { active_id } — inclui o ativo como não previsto. */
-async function addUnexpectedAsset(req, res) {
-    const result = await identifyUseCases.addUnexpected(req.params.id, req.body?.active_id, req.user);
-    return respond.created(res, result);
-}
-
 /**
  * GET /gapp/active-audit
- * Query: ?audit_id&audit_name&status_audit&branch_code&active_id&date_start&date_end&page&limit (todos opcionais)
+ * Query: ?audit_id&audit_name&status_audit&active_id&date_start&date_end&page&limit (todos opcionais)
  */
 async function listAudits(req, res) {
     const result = await useCases.listAudits(req.query, req.user);
@@ -96,8 +84,7 @@ async function getReview(req, res) {
 
 /**
  * POST /gapp/active-audit
- * Body: { audit_name, date_deadline?, scope: [{ company_code, branch_code, cost_center_code? }],
- *         id_active_class_fk?, active_type_id_fk?, active_ids? }
+ * Body: { audit_name, date_deadline?, id_active_class_fk?, active_type_id_fk?, active_ids?, user_assigned_ids? }
  */
 async function openAudit(req, res) {
     const result = await useCases.openAudit(req.body ?? {}, req.user);
@@ -150,6 +137,6 @@ async function setAssignees(req, res) {
 module.exports = {
     listAudits, getAuditById, getReview, openAudit,
     registerItem, updateItem, finishAudit, cancelAudit,
-    identifyAsset, addUnexpectedAsset, downloadAuditReport,
+    identifyAsset, downloadAuditReport,
     listAssignableUsers, setAssignees,
 };

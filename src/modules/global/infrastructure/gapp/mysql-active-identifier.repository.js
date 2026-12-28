@@ -12,7 +12,7 @@ const { AppError } = require('../../../../errors/app.error');
 const { auditedQuery } = require('../../../../infra/mysql/gapp-audit-context');
 const { ActiveIdentifierRepositoryPort } = require('../../application/gapp/active-identifier/ports/active-identifier-repository.port');
 const {
-    sqlActiveInGroup, sqlActiveKind, sqlListByActive, sqlGetById, sqlFindByValue, sqlInsert, sqlSetPrimary, sqlDelete,
+    sqlActiveInGroup, sqlActiveKind, sqlListByActive, sqlGetById, sqlFindByValue, sqlFindAllByValue, sqlInsert, sqlSetPrimary, sqlDelete,
 } = require('../../repositories/mysql/gapp-active-identifier.queries');
 
 function toAppError(error) {
@@ -68,6 +68,11 @@ class MysqlActiveIdentifierRepository extends ActiveIdentifierRepositoryPort {
     async findByValue(type, value) {
         const [rows] = await this._query(sqlFindByValue(), [type, value]);
         return rows[0] ?? null;
+    }
+
+    async findAllByValue(value, type = null) {
+        const [rows] = await this._query(sqlFindAllByValue(), [value, type, type]);
+        return rows;
     }
 
     async insert(activeId, type, value) {

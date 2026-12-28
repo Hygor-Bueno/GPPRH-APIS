@@ -16,13 +16,13 @@ const { GAPP_CHANGE_SOURCE, stampConnection, clearConnection } = require('../../
 const { ActiveAuditRepositoryPort } = require('../../application/gapp/active-audit/ports/active-audit-repository.port');
 const {
     sqlListActivesForAudit, sqlFindUnit, sqlFindDepartment, sqlFindActiveClass, sqlFindActiveType,
-    sqlInsertAudit, buildInsertAuditParams, sqlInsertAuditScope, buildAuditScopeRows, sqlListAuditScopes,
+    sqlInsertAudit, buildInsertAuditParams,
     sqlListAudits, sqlCountAudits, sqlGetAuditById, sqlListAuditItems, sqlListUserNames,
     sqlIdentifierHistory, sqlLockAudit, sqlGetAuditItem, sqlGetActiveLocation, sqlFindItemByIdentifier, buildFindItemByIdentifierParams,
     sqlInsertAuditItem, buildInsertAuditItemParams,
     sqlUpdateAuditItem, buildUpdateAuditItemParams,
-    sqlUpdateAuditStatus, sqlCloseAudit, sqlGetFinalData, sqlDeleteAuditItems, sqlUpdateInitialData,
-    sqlMoveActive, sqlDeactivateActives, sqlListAssignableUsers, sqlFindAssignableUsers,
+    sqlUpdateAuditStatus, sqlCloseAudit, sqlGetFinalData, sqlDeleteAuditItems,
+    sqlMoveActive, sqlDeactivateActives, sqlUpdateActiveState, sqlListAssignableUsers, sqlFindAssignableUsers,
     sqlListAuditUsers, sqlInsertAuditUsers, sqlDeleteAuditUsersExcept, sqlDeleteAllAuditUsers,
 } = require('../../repositories/mysql/gapp-active-audit.queries');
 
@@ -84,6 +84,24 @@ async function queryRefs(runner, { unit_id_fk, dep_id_fk, id_active_class_fk, ac
     return { unit, department, activeClass, activeType };
 }
 
+/**
+ * Condição/ciclo de vida da conferência no cadastro (mesma transação da
+ * finalização). Pulado = o cadastro mudou depois da abertura (`guarded`).
+ */
+async function applyStates(conn, auditId, states, workGroupFk) {
+    const updated = [];
+    const skipped = [];
+    if (!states.length) return { updated_states: updated, skipped_states: skipped };
+    await conn.query('SET @gapp_reason = ?', [`Conferido na auditoria #${auditId}.`]);
+    for (const s of states) {
+        const params = [s.to_condition, s.to_lifecycle, s.active_id, workGroupFk, s.guarded ? 1 : 0, s.from_condition, s.from_lifecycle];
+        const [result] = await conn.query(sqlUpdateActiveState(), params);
+        (result.affectedRows ? updated : skipped).push(s.active_id);
+    }
+    await conn.query('SET @gapp_reason = NULL');
+    return { updated_states: updated, skipped_states: skipped };
+}
+
 class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
     /** @private */
     async _query(sql, params = []) {
@@ -108,11 +126,10 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
         }
     }
 
-    /** Cabeçalho, lojas do escopo e responsáveis na mesma transação: não existe auditoria sem escopo. */
-    createAudit({ audit, scope, assignees = [] }) {
+    /** Cabeçalho e responsáveis na mesma transação. */
+    createAudit({ audit, assignees = [] }) {
         return this._inTransaction(async conn => {
             const [result] = await conn.query(sqlInsertAudit(), buildInsertAuditParams(audit));
-            await conn.query(sqlInsertAuditScope(), [buildAuditScopeRows(result.insertId, scope)]);
             if (assignees.length) await saveAuditUsers(conn, result.insertId, assignees);
             return { insertId: result.insertId };
         });
@@ -134,13 +151,6 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
     async findAuditUsers(auditIds) {
         if (!auditIds.length) return [];
         const [rows] = await this._query(sqlListAuditUsers(), [auditIds]);
-        return rows;
-    }
-
-    /** Lojas (códigos do Protheus) das auditorias informadas. */
-    async findScopes(auditIds) {
-        if (!auditIds.length) return [];
-        const [rows] = await this._query(sqlListAuditScopes(), [auditIds]);
         return rows;
     }
 
@@ -260,12 +270,6 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
                 return { updated: result.affectedRows };
             },
 
-            async updateInitialData(initialData) {
-                const params = [JSON.stringify(initialData), initialData.assets.length, auditId];
-                const [result] = await conn.query(sqlUpdateInitialData(), params);
-                return { updated: result.affectedRows };
-            },
-
             async getFinalData() {
                 const [rows] = await conn.query(sqlGetFinalData(), [auditId]);
                 return rows[0] ? parseJson(rows[0].final_data) : null;
@@ -275,13 +279,14 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
              * Correções no cadastro, na mesma transação da finalização (se ela
              * falhar, voltam junto). Transferência cuja origem mudou é pulada.
              */
-            async applyCorrections({ transfers, discarded, workGroupFk }) {
+            async applyCorrections({ transfers, discarded, states = [], workGroupFk }) {
                 const moved = [];
                 const skipped = [];
                 for (const move of transfers) {
                     const [result] = await conn.query(sqlMoveActive(), [move.to_dep_id, move.active_id, workGroupFk, move.from_dep_id]);
                     (result.affectedRows ? moved : skipped).push(move.active_id);
                 }
+                const { updated_states, skipped_states } = await applyStates(conn, auditId, states, workGroupFk);
                 const deactivated = discarded.map(item => item.active_id);
                 if (deactivated.length) {
                     // Motivo da desativação no histórico; o clearConnection do fim também zera
@@ -289,8 +294,9 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
                     await conn.query(sqlDeactivateActives(), [deactivated, workGroupFk]);
                     await conn.query('SET @gapp_reason = NULL');
                 }
-                return { moved, skipped, deactivated };
+                return { moved, skipped, deactivated, updated_states, skipped_states };
             },
+
 
             async deleteItems() {
                 const [result] = await conn.query(sqlDeleteAuditItems(), [auditId]);

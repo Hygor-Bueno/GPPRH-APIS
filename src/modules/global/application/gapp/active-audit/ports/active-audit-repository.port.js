@@ -14,7 +14,8 @@ class ActiveAuditRepositoryPort {
      * Ativos do grupo filtrados por classe/tipo (`scope` = filtros de ativos).
      * Com `activeIds` → só esses; sem → todos, até `limit`. `excludeVehicles`
      * tira os veículos (abertura automática: veículo não é auditado).
-     * @param {{ scope: object, workGroupFk: number, activeIds?: number[]|null, limit: number, excludeVehicles?: boolean }} params
+     * `workGroupFk` nulo = qualquer grupo (conferência), só com `activeIds`.
+     * @param {{ scope: object, workGroupFk: number|null, activeIds?: number[]|null, limit: number, excludeVehicles?: boolean }} params
      * @returns {Promise<object[]>} linhas de gapp_active com nomes de classe, tipo e setor
      */
     findActivesForAudit(params) { throw new Error('Not implemented'); }
@@ -27,21 +28,13 @@ class ActiveAuditRepositoryPort {
     findRefs(refs) { throw new Error('Not implemented'); }
 
     /**
-     * Cabeçalho + lojas do escopo, na mesma transação.
+     * Cabeçalho + responsáveis, na mesma transação.
      * @param {{ audit: { audit_name: string, date_deadline: string|null, user_open_id_fk: number,
      *           id_active_class_fk?: number|null, initial_data: object, quantity_active: number },
-     *           scope: Array<{ company_code: string, branch_code: string, cost_center_code: string|null }>,
      *           assignees?: number[] }} data - `assignees` = responsáveis (_user.id)
      * @returns {Promise<{ insertId: number }>}
      */
     createAudit(data) { throw new Error('Not implemented'); }
-
-    /**
-     * Lojas do escopo (códigos do Protheus) das auditorias.
-     * @param {number[]} auditIds
-     * @returns {Promise<Array<{ audit_id_fk: number, company_code: string, branch_code: string, cost_center_code: string|null }>>}
-     */
-    findScopes(auditIds) { throw new Error('Not implemented'); }
 
     /** Usuários ativos do grupo que podem ser responsáveis. @returns {Promise<Array<{ user_id, name, file_id }>>} */
     listAssignableUsers(workGroupFk) { throw new Error('Not implemented'); }
@@ -82,11 +75,12 @@ class ActiveAuditRepositoryPort {
      * auditorias abertas e finalizadas e devolve `{ active_id_fk, audit_id_fk }`.
      * `tx` expõe: findItem, findActiveLocation, findRefs, findItemByIdentifier,
      * insertItem, updateItem, updateStatus, saveAssignees, listItems, findIdentifierHistory,
-     * closeAudit, getFinalData (relê final_data), deleteItems (limpa a temporária)
-     * e updateInitialData (inclui ativo não previsto; atualiza quantity_active).
-     * `applyCorrections({ transfers, discarded, workGroupFk })` altera o cadastro
-     * (`used_in` dos transferidos cuja origem não mudou; `status_active = 0` dos
-     * descartados) e devolve `{ moved, skipped, deactivated }` (ids).
+     * closeAudit, getFinalData (relê final_data) e deleteItems (limpa a temporária).
+     * `applyCorrections({ transfers, discarded, states, workGroupFk })` altera o
+     * cadastro (`used_in` dos transferidos cuja origem não mudou; `status_active = 0`
+     * dos descartados; `asset_condition`/`lifecycle_status` encontrados, se o
+     * cadastro ainda estiver como na abertura) e devolve
+     * `{ moved, skipped, deactivated, updated_states, skipped_states }` (ids).
      *
      * @template T
      * @param {number} auditId

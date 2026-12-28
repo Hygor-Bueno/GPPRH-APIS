@@ -512,9 +512,10 @@ const registerActiveAuditItemSchema = {
 
 const updateActiveAuditItemSchema = { ...activeAuditItemFieldsSchema };
 
-// Conferência pelo identificador (tipo cadastrado, valores e espaços conferidos no use-case)
+// Conferência pelo identificador: só o número é obrigatório; o tipo, se vier,
+// restringe a busca (tipo cadastrado, valores e espaços conferidos no use-case)
 const identifyActiveAuditQuerySchema = {
-    identifier_type:  { type: 'string', required: true, maxLength: 30 },
+    identifier_type:  { type: 'string', maxLength: 30 },
     identifier_value: { type: 'string', required: true, maxLength: 150 },
 };
 
@@ -531,10 +532,6 @@ const updateIdentifierTypeSchema = {
 };
 const listIdentifierTypeQuerySchema = { status: { type: 'number', enum: [0, 1] } };
 
-const addActiveAuditAssetSchema = {
-    active_id: { type: 'number', required: true, min: 1 },
-};
-
 // Finalização: `apply_corrections` = aplicar no cadastro (gapp_active) as
 // transferências (used_in) e os descartes (status_active = 0) da conferência.
 const finishActiveAuditSchema = {
@@ -550,7 +547,6 @@ const listActiveAuditQuerySchema = {
     active_id:    { type: 'number', min: 1 },
     audit_name:   { type: 'string', maxLength: 150 },
     status_audit: { type: 'number', enum: [0, 1, 2, 3] },
-    branch_code:  { type: 'string', maxLength: 12 },
     date_start:   { type: 'string', pattern: DATE_PATTERN },
     date_end:     { type: 'string', pattern: DATE_PATTERN },
     page:         { type: 'number', min: 1 },
@@ -604,7 +600,6 @@ module.exports = {
     cancelActiveAuditSchema,
     finishActiveAuditSchema,
     identifyActiveAuditQuerySchema,
-    addActiveAuditAssetSchema,
     listActiveAuditQuerySchema,
     createIdentifierTypeSchema,
     updateIdentifierTypeSchema,

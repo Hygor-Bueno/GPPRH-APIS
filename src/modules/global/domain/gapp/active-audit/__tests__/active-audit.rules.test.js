@@ -165,9 +165,8 @@ describe('active-audit.rules', () => {
         });
     });
 
-    test('ativo não previsto: fica pendente até conferir, vira divergência e não conta como previsto', () => {
-        const { appendUnexpectedAsset, toUnexpectedAsset } = require('../active-audit.rules');
-        const initial = appendUnexpectedAsset(INITIAL, toUnexpectedAsset({ active_id: 300, brand: 'HP' }, 10));
+    test('ativo não previsto (auditoria antiga): fica pendente até conferir, vira divergência e não conta como previsto', () => {
+        const initial = { ...INITIAL, assets: [...INITIAL.assets, { active_id: 300, brand: 'HP', is_expected: false, added_by: 10 }] };
         const review = buildReview(initial, [item(300)]);
         expect(review).toMatchObject({ quantity_expected: 3, quantity_unexpected: 1, quantity_pending: 3 });
         expect(review.divergences).toContainEqual(expect.objectContaining({ type: 'UNEXPECTED', active_id: 300 }));
@@ -179,11 +178,43 @@ describe('active-audit.rules', () => {
             item(121, { is_transfer: 1, transfer_reason: 'x', transfer_origin_dep_id_fk: null, transfer_dep_id_fk: 40, transfer_dep_name: 'TI' }),
             item(122),
         ];
-        expect(buildCorrections(items)).toEqual({
+        expect(buildCorrections(items)).toMatchObject({
             transfers: [{ active_id: 121, from_dep_id: null, from_dep_path: null, to_dep_id: 40, to_dep_path: 'TI' }],
             discarded: [{ active_id: 120 }],
         });
         expect(buildReview(INITIAL, items).corrections.discarded).toHaveLength(1);
+    });
+
+    describe('correções de condição e ciclo de vida', () => {
+        const snap = (id, state) => ({ active_id: id, asset_condition: 'GOOD', lifecycle_status: 'IN_USE', ...state });
+
+        test('com a foto da abertura: só o que mudou, protegido pelo estado de antes', () => {
+            const assets = [snap(120), snap(121), snap(122, { asset_condition: null, lifecycle_status: null })];
+            const items = [
+                item(120, { asset_condition: 'BAD', lifecycle_status: 'IN_MAINTENANCE' }),
+                item(121, { asset_condition: 'GOOD', lifecycle_status: 'IN_USE' }),
+                item(122, { asset_condition: 'REGULAR', lifecycle_status: '' }),
+            ];
+            expect(buildCorrections(items, assets).states).toEqual([
+                { active_id: 120, guarded: true, from_condition: 'GOOD', to_condition: 'BAD', from_lifecycle: 'IN_USE', to_lifecycle: 'IN_MAINTENANCE' },
+                { active_id: 122, guarded: true, from_condition: null, to_condition: 'REGULAR', from_lifecycle: null, to_lifecycle: null },
+            ]);
+        });
+
+        test('auditoria antiga (sem a foto do estado): entra o informado, sem proteção', () => {
+            const states = buildCorrections([item(120, { asset_condition: 'GOOD', lifecycle_status: 'IN_USE' })], [{ active_id: 120 }]).states;
+            expect(states).toEqual([{ active_id: 120, guarded: false, from_condition: null, to_condition: 'GOOD', from_lifecycle: null, to_lifecycle: 'IN_USE' }]);
+        });
+
+        test('a revisão usa a foto da abertura', () => {
+            const initial = { assets: [snap(120)] };
+            expect(buildReview(initial, [item(120, { asset_condition: 'BAD' })]).corrections.states).toHaveLength(1);
+        });
+
+        test('a fotografia guarda o estado do cadastro', () => {
+            const { toSnapshotAsset } = require('../active-audit.rules');
+            expect(toSnapshotAsset({ active_id: 1, asset_condition: 'BAD', lifecycle_status: 'IN_STOCK' })).toMatchObject({ asset_condition: 'BAD', lifecycle_status: 'IN_STOCK' });
+        });
     });
 
     test('revisão conta o ciclo de vida', () => {

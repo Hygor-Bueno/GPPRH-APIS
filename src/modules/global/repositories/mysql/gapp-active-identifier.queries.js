@@ -52,6 +52,21 @@ function sqlFindByValue() {
     `;
 }
 
+/**
+ * Todos os identificadores com o número, em qualquer tipo (ou só no tipo, se
+ * vier) — a conferência pela leitura livre. Principal primeiro.
+ * Params: [identifier_value, identifier_type|null, identifier_type|null]
+ */
+function sqlFindAllByValue() {
+    return `
+        SELECT i.identifier_id, i.active_id_fk, i.identifier_type, i.identifier_value, i.is_primary
+        FROM global.gapp_active_identifiers i
+        WHERE i.identifier_value = ? AND (? IS NULL OR i.identifier_type = ?)
+        ORDER BY i.is_primary DESC, i.identifier_id
+        LIMIT 50
+    `;
+}
+
 /** Params: [active_id, identifier_type, identifier_value] — nasce como não principal. */
 function sqlInsert() {
     return `
@@ -76,6 +91,7 @@ module.exports = {
     sqlListByActive,
     sqlGetById,
     sqlFindByValue,
+    sqlFindAllByValue,
     sqlInsert,
     sqlSetPrimary,
     sqlDelete,

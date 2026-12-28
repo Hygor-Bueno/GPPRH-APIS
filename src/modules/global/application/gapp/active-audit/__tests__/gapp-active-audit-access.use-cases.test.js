@@ -27,7 +27,6 @@ function makeTx(audit = AUDIT) {
 function makeDeps(repository = {}, tx = makeTx()) {
     const repo = {
         findById: jest.fn().mockResolvedValue(AUDIT),
-        findScopes: jest.fn().mockResolvedValue([]),
         findAuditUsers: jest.fn().mockResolvedValue(USERS),
         listItems: jest.fn().mockResolvedValue([]),
         // Elegíveis: todos os pedidos, menos o 99
@@ -37,9 +36,8 @@ function makeDeps(repository = {}, tx = makeTx()) {
         ...repository,
     };
     const userRepository = { findAuthByAccessCode: jest.fn().mockResolvedValue(GAPP_USER) };
-    const scopeNameResolver = { resolve: jest.fn(async rows => rows.map(row => ({ ...row, company_name: 'E', branch_name: 'L' }))) };
     const typeRepository = { findByCode: jest.fn(async code => ({ type_code: code, status_type: 1 })) };
-    const auditUseCases = new GappActiveAuditUseCases({ repository: repo, userRepository, scopeNameResolver, typeRepository });
+    const auditUseCases = new GappActiveAuditUseCases({ repository: repo, userRepository, typeRepository });
     const assignment = new GappActiveAuditAssignmentUseCases({ auditUseCases, repository: repo, userRepository });
     return { repo, tx, auditUseCases, assignment };
 }
@@ -75,7 +73,7 @@ describe('abertura com responsáveis', () => {
         findRefs: jest.fn().mockResolvedValue({ unit: null, department: null, activeClass: null, activeType: null }),
         findActivesForAudit: jest.fn().mockResolvedValue([{ active_id: 120 }]),
     };
-    const body = ids => ({ audit_name: 'Notebooks', scope: [{ company_code: '02', branch_code: '0202' }], user_assigned_ids: ids });
+    const body = ids => ({ audit_name: 'Notebooks', user_assigned_ids: ids });
 
     test('grava os responsáveis junto, sem repetir e sem quem abriu', async () => {
         const { repo, auditUseCases } = makeDeps({ ...OPENING, createAudit: jest.fn().mockResolvedValue({ insertId: 15 }) });

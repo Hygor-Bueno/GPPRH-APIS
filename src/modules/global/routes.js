@@ -136,7 +136,6 @@ const {
     cancelActiveAuditSchema,
     finishActiveAuditSchema,
     identifyActiveAuditQuerySchema,
-    addActiveAuditAssetSchema,
     listActiveAuditQuerySchema,
     createIdentifierTypeSchema, updateIdentifierTypeSchema, listIdentifierTypeQuerySchema,
     assetTermStatusSchema
@@ -3060,8 +3059,7 @@ router.delete('/gapp/asset-term-template/:id/logo',
     asyncHandler(gappAssetTermTemplateController.removeTemplateLogo));
 
 // ─── GAPP — Auditoria de ativos / inventário ──────────────────────────────────
-// gapp_active_audit (cabeçalho: nome, prazo, filtro de classe, JSON inicial/final),
-// gapp_active_audit_scope (lojas do Protheus: empresa, filial, centro de custo) e
+// gapp_active_audit (cabeçalho: nome, prazo, filtro de classe, JSON inicial/final) e
 // gapp_active_audit_temp (uma conferência por ativo enquanto a auditoria está
 // aberta — limpa na finalização/cancelamento, depois de consolidada e conferida
 // no final_data). O cadastro em gapp_active nunca é alterado.
@@ -3072,9 +3070,9 @@ router.delete('/gapp/asset-term-template/:id/logo',
 /**
  * @route GET /gapp/active-audit
  * @description Histórico de auditorias do grupo de trabalho do usuário, com paginação.
- * Filtros: audit_id, audit_name (trecho), status_audit, branch_code (filial do Protheus no escopo),
+ * Filtros: audit_id, audit_name (trecho), status_audit,
  * active_id (auditorias que incluíram o ativo), date_start/date_end (AAAA-MM-DD, sobre date_open), page, limit.
- * Cada item traz `scope` (lojas com nomes do Protheus), `date_deadline` (AAAA-MM-DD) e `is_overdue`.
+ * Cada item traz `assignees`, `date_deadline` (AAAA-MM-DD) e `is_overdue`.
  * @access Requer `GAPP_VIEW_ACTIVE_AUDIT`
  */
 router.get('/gapp/active-audit',
@@ -3130,9 +3128,7 @@ router.get('/gapp/active-audit/:id/report',
 /**
  * @route POST /gapp/active-audit
  * @description Abre a auditoria. Body: { audit_name, date_deadline? (AAAA-MM-DD, >= hoje),
- * scope: [{ company_code, branch_code, cost_center_code? }] (1 a 50 lojas do Protheus, conferidas
- * lá; sem centro de custo = filial inteira), id_active_class_fk?, active_type_id_fk?, active_ids? }.
- * O escopo só registra onde a auditoria acontece; os ativos são filtrados por classe/tipo.
+ * id_active_class_fk?, active_type_id_fk?, active_ids? }. Os ativos são filtrados por classe/tipo.
  * Com active_ids → só esses; sem → todos os ativos do grupo na classe/tipo (máx. 1000).
  * Veículo não é auditado: fica fora da seleção automática, e na lista escolhida
  * dá 400 `GAPP_AUDIT_VEHICLE_NOT_AUDITED` (identificar/incluir na conferência: 409).
@@ -3147,9 +3143,14 @@ router.post('/gapp/active-audit',
 
 /**
  * @route GET /gapp/active-audit/:id/identify
- * @description Conferência pelo identificador: ?identifier_type (código de gapp_identifier_type)&identifier_value.
- * Devolve { in_audit, asset, identifier }. 404 se o identificador não estiver cadastrado em
- * gapp_active_identifiers ou se o ativo for de outro grupo.
+ * @description Conferência pelo identificador, leitura livre: ?identifier_value (obrigatório)
+ * [&identifier_type, opcional, restringe a busca]. Procura o número em qualquer tipo.
+ * A busca do ativo não filtra grupo de trabalho (acha ativo de qualquer grupo/setor);
+ * a auditoria continua sendo a do grupo do usuário. Ativo fora da auditoria só é
+ * mostrado — não há mais inclusão de "não previsto".
+ * Um ativo: { in_audit, asset, identifier }. Mais de um com o mesmo número:
+ * { candidates: [{ in_audit, asset, identifier }] } para o auditor escolher. 404 se o número
+ * não estiver cadastrado em gapp_active_identifiers.
  * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
  */
 router.get('/gapp/active-audit/:id/identify',
@@ -3157,18 +3158,6 @@ router.get('/gapp/active-audit/:id/identify',
     canAll(['GAPP_REGISTER_ACTIVE_AUDIT']),
     validate(identifyActiveAuditQuerySchema, 'query'),
     asyncHandler(gappActiveAuditController.identifyAsset));
-
-/**
- * @route POST /gapp/active-audit/:id/assets
- * @description Inclui um ativo não previsto na auditoria (aberta/em andamento). Body: { active_id }.
- * Entra em initial_data.assets com is_expected = false e vira divergência UNEXPECTED.
- * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
- */
-router.post('/gapp/active-audit/:id/assets',
-    authMiddleware,
-    canAll(['GAPP_REGISTER_ACTIVE_AUDIT']),
-    validate(addActiveAuditAssetSchema),
-    asyncHandler(gappActiveAuditController.addUnexpectedAsset));
 
 /**
  * @route POST /gapp/active-audit/:id/items

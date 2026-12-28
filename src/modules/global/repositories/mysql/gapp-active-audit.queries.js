@@ -40,18 +40,20 @@ const ACTIVE_SCOPE_CLAUSES = {
 /**
  * Ativos do grupo do usuário, filtrados por classe e tipo (opcionais).
  * Com `activeIds` → só os escolhidos (MANUAL); sem → todos (AUTO), limitado
- * a `limit` linhas.
+ * a `limit` linhas. `workGroupFk` nulo = qualquer grupo (conferência pelo
+ * identificador), e aí `activeIds` é obrigatório — nunca lista o cadastro inteiro.
  *
  * @param {{ id_active_class_fk?: number, active_type_id_fk?: number }} scope - filtros de ativos
- * @param {number} workGroupFk
+ * @param {number|null} workGroupFk
  * @param {number[]|null} activeIds
  * @param {number} limit
  * @param {{ excludeVehicles?: boolean }} [options] - abertura automática: veículo não é auditado
  */
 function sqlListActivesForAudit(scope, workGroupFk, activeIds, limit, { excludeVehicles = false } = {}) {
-    const conditions = ['a.work_group_fk = ?'];
+    if (workGroupFk == null && !activeIds?.length) throw new Error('Busca de ativos sem grupo exige activeIds.');
+    const conditions = workGroupFk == null ? [] : ['a.work_group_fk = ?'];
     if (excludeVehicles) conditions.push('COALESCE(a.is_vehicle, 0) <> 1');
-    const params = [workGroupFk];
+    const params = workGroupFk == null ? [] : [workGroupFk];
 
     for (const [field, clause] of Object.entries(ACTIVE_SCOPE_CLAUSES)) {
         if (scope[field] != null) {
@@ -66,7 +68,7 @@ function sqlListActivesForAudit(scope, workGroupFk, activeIds, limit, { excludeV
 
     const sql = `
         SELECT a.active_id, a.brand, a.model, a.number_nf, a.date_purchase, a.value_purchase,
-               a.status_active, a.is_vehicle, a.id_active_class_fk,
+               a.status_active, a.is_vehicle, a.id_active_class_fk, a.asset_condition, a.lifecycle_status,
                a.used_in, a.work_group_fk,
                ac.desc_active_class, ac.active_type_id_fk, aty.desc_active_type,
                d.dep_name, ${depPath('d')} AS dep_path
@@ -106,24 +108,6 @@ function buildInsertAuditParams(data) {
     ];
 }
 
-/** Lojas do escopo (Protheus), num INSERT só. Params: [buildAuditScopeRows(...)] */
-function sqlInsertAuditScope() {
-    return 'INSERT INTO global.gapp_active_audit_scope (audit_id_fk, company_code, branch_code, cost_center_code) VALUES ?';
-}
-
-const buildAuditScopeRows = (auditId, scope) =>
-    scope.map(row => [auditId, row.company_code, row.branch_code, row.cost_center_code ?? null]);
-
-/** Escopo de várias auditorias (página do histórico ou detalhe). Params: [auditIds] */
-function sqlListAuditScopes() {
-    return `
-        SELECT audit_id_fk, company_code, branch_code, cost_center_code
-        FROM global.gapp_active_audit_scope
-        WHERE audit_id_fk IN (?)
-        ORDER BY audit_id_fk, company_code, branch_code, cost_center_code
-    `;
-}
-
 // ─── Consulta ───────────────────────────────────────────────────────
 
 // Usuários são do sistema (_user.id). O grupo de trabalho continua o de quem
@@ -159,8 +143,6 @@ const AUDIT_FILTER_CLAUSES = {
     audit_name: 'au.audit_name LIKE ?',
     status_audit: 'au.status_audit = ?',
     user_open_id_fk: 'au.user_open_id_fk = ?',
-    // Auditorias com a filial no escopo (inteira ou algum centro de custo dela)
-    branch_code: 'EXISTS (SELECT 1 FROM global.gapp_active_audit_scope sc WHERE sc.audit_id_fk = au.audit_id AND sc.branch_code = ?)',
     date_start: 'au.date_open >= ?',
     date_end: 'au.date_open < DATE_ADD(?, INTERVAL 1 DAY)',
     // Auditorias que incluíram o ativo (previsto na abertura, conferido ou não)
@@ -372,11 +354,6 @@ function sqlCloseAudit() {
     `;
 }
 
-/** Ativo não previsto incluído: nova fotografia e quantidade. Params: [initial_data, quantity_active, audit_id] */
-function sqlUpdateInitialData() {
-    return 'UPDATE global.gapp_active_audit SET initial_data = ?, quantity_active = ? WHERE audit_id = ? AND status_audit IN (0, 1)';
-}
-
 // ─── Responsável pela execução ──────────────────────────────────────
 
 /**
@@ -436,6 +413,22 @@ function sqlMoveActive() {
     return 'UPDATE global.gapp_active SET used_in = ? WHERE active_id = ? AND work_group_fk = ? AND used_in <=> ?';
 }
 
+/**
+ * Condição e ciclo de vida encontrados na conferência. NULL num campo = não
+ * informado na conferência: o cadastro fica como está. Com `guarded` = 1, só
+ * atualiza se o cadastro ainda estiver como na abertura (quem mudou depois não
+ * é atropelado); auditorias antigas, sem a foto desses campos, vão com 0.
+ * Params: [condition, lifecycle, active_id, work_group_fk, guarded, from_condition, from_lifecycle]
+ */
+function sqlUpdateActiveState() {
+    return `
+        UPDATE global.gapp_active
+        SET asset_condition = COALESCE(?, asset_condition), lifecycle_status = COALESCE(?, lifecycle_status)
+        WHERE active_id = ? AND work_group_fk = ?
+          AND (? = 0 OR (asset_condition <=> ? AND lifecycle_status <=> ?))
+    `;
+}
+
 /** Descartados ficam inativos (status_active = 0). Params: [activeIds, work_group_fk] */
 function sqlDeactivateActives() {
     return 'UPDATE global.gapp_active SET status_active = 0 WHERE active_id IN (?) AND work_group_fk = ?';
@@ -459,9 +452,6 @@ module.exports = {
     sqlFindActiveType,
     sqlInsertAudit,
     buildInsertAuditParams,
-    sqlInsertAuditScope,
-    buildAuditScopeRows,
-    sqlListAuditScopes,
     sqlListAudits,
     sqlCountAudits,
     sqlGetAuditById,
@@ -480,9 +470,9 @@ module.exports = {
     sqlUpdateAuditStatus,
     sqlCloseAudit,
     sqlGetFinalData,
-    sqlUpdateInitialData,
     sqlMoveActive,
     sqlDeactivateActives,
+    sqlUpdateActiveState,
     sqlListAssignableUsers,
     sqlFindAssignableUsers,
     sqlListAuditUsers,
