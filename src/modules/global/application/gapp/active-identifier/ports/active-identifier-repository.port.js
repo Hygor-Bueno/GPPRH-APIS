@@ -17,6 +17,9 @@ class ActiveIdentifierRepositoryPort {
     /** @returns {Promise<{ identifier_id: number, active_id_fk: number }|null>} quem já usa o tipo + valor */
     findByValue(type, value) { throw new Error('Not implemented'); }
 
+    /** @returns {Promise<object[]>} todos os identificadores com o número (tipo opcional), principal primeiro */
+    findAllByValue(value, type) { throw new Error('Not implemented'); }
+
     /** @returns {Promise<{ insertId: number }>} */
     insert(activeId, type, value) { throw new Error('Not implemented'); }
 

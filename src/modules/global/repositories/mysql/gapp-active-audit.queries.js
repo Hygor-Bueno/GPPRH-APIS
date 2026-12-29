@@ -40,18 +40,20 @@ const ACTIVE_SCOPE_CLAUSES = {
 /**
  * Ativos do grupo do usuário, filtrados por classe e tipo (opcionais).
  * Com `activeIds` → só os escolhidos (MANUAL); sem → todos (AUTO), limitado
- * a `limit` linhas.
+ * a `limit` linhas. `workGroupFk` nulo = qualquer grupo (conferência pelo
+ * identificador), e aí `activeIds` é obrigatório — nunca lista o cadastro inteiro.
  *
  * @param {{ id_active_class_fk?: number, active_type_id_fk?: number }} scope - filtros de ativos
- * @param {number} workGroupFk
+ * @param {number|null} workGroupFk
  * @param {number[]|null} activeIds
  * @param {number} limit
  * @param {{ excludeVehicles?: boolean }} [options] - abertura automática: veículo não é auditado
  */
 function sqlListActivesForAudit(scope, workGroupFk, activeIds, limit, { excludeVehicles = false } = {}) {
-    const conditions = ['a.work_group_fk = ?'];
+    if (workGroupFk == null && !activeIds?.length) throw new Error('Busca de ativos sem grupo exige activeIds.');
+    const conditions = workGroupFk == null ? [] : ['a.work_group_fk = ?'];
     if (excludeVehicles) conditions.push('COALESCE(a.is_vehicle, 0) <> 1');
-    const params = [workGroupFk];
+    const params = workGroupFk == null ? [] : [workGroupFk];
 
     for (const [field, clause] of Object.entries(ACTIVE_SCOPE_CLAUSES)) {
         if (scope[field] != null) {
@@ -66,8 +68,8 @@ function sqlListActivesForAudit(scope, workGroupFk, activeIds, limit, { excludeV
 
     const sql = `
         SELECT a.active_id, a.brand, a.model, a.number_nf, a.date_purchase, a.value_purchase,
-               a.status_active, a.is_vehicle, a.id_active_class_fk,
-               a.used_in, a.work_group_fk,
+               a.status_active, a.is_vehicle, a.id_active_class_fk, a.asset_condition, a.lifecycle_status,
+               a.used_in, a.work_group_fk, a.list_items,
                ac.desc_active_class, ac.active_type_id_fk, aty.desc_active_type,
                d.dep_name, ${depPath('d')} AS dep_path
         FROM global.gapp_active a
@@ -106,24 +108,6 @@ function buildInsertAuditParams(data) {
     ];
 }
 
-/** Lojas do escopo (Protheus), num INSERT só. Params: [buildAuditScopeRows(...)] */
-function sqlInsertAuditScope() {
-    return 'INSERT INTO global.gapp_active_audit_scope (audit_id_fk, company_code, branch_code, cost_center_code) VALUES ?';
-}
-
-const buildAuditScopeRows = (auditId, scope) =>
-    scope.map(row => [auditId, row.company_code, row.branch_code, row.cost_center_code ?? null]);
-
-/** Escopo de várias auditorias (página do histórico ou detalhe). Params: [auditIds] */
-function sqlListAuditScopes() {
-    return `
-        SELECT audit_id_fk, company_code, branch_code, cost_center_code
-        FROM global.gapp_active_audit_scope
-        WHERE audit_id_fk IN (?)
-        ORDER BY audit_id_fk, company_code, branch_code, cost_center_code
-    `;
-}
-
 // ─── Consulta ───────────────────────────────────────────────────────
 
 // Usuários são do sistema (_user.id). O grupo de trabalho continua o de quem
@@ -147,6 +131,8 @@ const AUDIT_SUMMARY_COLUMNS = `
       WHERE aus.audit_id_fk = au.audit_id) AS assignee_ids,
     au.id_active_class_fk, acl.desc_active_class, acl.active_type_id_fk, aty.desc_active_type,
     au.quantity_active, au.date_open, au.date_deadline, au.date_finish, au.status_audit,
+    lo.group_id_fk AS work_group_fk,
+    COALESCE(JSON_LENGTH(au.recount_data), 0) AS recount_round,
     CASE WHEN au.status_audit IN (2, 3)
          THEN COALESCE(JSON_LENGTH(au.final_data, '$.items'), 0)
          ELSE (SELECT COUNT(*) FROM global.gapp_active_audit_temp t WHERE t.audit_id_fk = au.audit_id)
@@ -159,8 +145,6 @@ const AUDIT_FILTER_CLAUSES = {
     audit_name: 'au.audit_name LIKE ?',
     status_audit: 'au.status_audit = ?',
     user_open_id_fk: 'au.user_open_id_fk = ?',
-    // Auditorias com a filial no escopo (inteira ou algum centro de custo dela)
-    branch_code: 'EXISTS (SELECT 1 FROM global.gapp_active_audit_scope sc WHERE sc.audit_id_fk = au.audit_id AND sc.branch_code = ?)',
     date_start: 'au.date_open >= ?',
     date_end: 'au.date_open < DATE_ADD(?, INTERVAL 1 DAY)',
     // Auditorias que incluíram o ativo (previsto na abertura, conferido ou não)
@@ -175,10 +159,29 @@ function filterParam(key, value) {
     return value;
 }
 
-/** `work_group_fk` é obrigatório e vem sempre do usuário autenticado. */
+/**
+ * Quem vê a auditoria — vem sempre do usuário autenticado, nunca da query:
+ * - `work_group_fk`: auditorias do grupo (caminhos de escrita);
+ * - `involved_user_id`: só as que o usuário abriu ou em que é responsável;
+ * - nenhum dos dois (SYSTEM_OWNER): todas, de todos os grupos.
+ */
+function scopeConditions(filters) {
+    const conditions = [];
+    const params = [];
+    if (filters.work_group_fk != null) {
+        conditions.push('lo.group_id_fk = ?');
+        params.push(filters.work_group_fk);
+    }
+    if (filters.involved_user_id != null) {
+        conditions.push(`(au.user_open_id_fk = ? OR EXISTS (SELECT 1 FROM global.gapp_active_audit_user inv
+            WHERE inv.audit_id_fk = au.audit_id AND inv.user_id_fk = ?))`);
+        params.push(filters.involved_user_id, filters.involved_user_id);
+    }
+    return { conditions, params };
+}
+
 function buildAuditFilters(filters = {}) {
-    const conditions = ['lo.group_id_fk = ?'];
-    const params = [filters.work_group_fk];
+    const { conditions, params } = scopeConditions(filters);
 
     for (const [key, clause] of Object.entries(AUDIT_FILTER_CLAUSES)) {
         if (filters[key] != null && filters[key] !== '') {
@@ -186,7 +189,7 @@ function buildAuditFilters(filters = {}) {
             params.push(filterParam(key, filters[key]));
         }
     }
-    return { where: `WHERE ${conditions.join(' AND ')}`, params };
+    return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params };
 }
 
 function sqlListAudits(filters = {}) {
@@ -199,7 +202,7 @@ function sqlListAudits(filters = {}) {
         SELECT ${AUDIT_SUMMARY_COLUMNS}
         ${AUDIT_FROM}
         ${where}
-        ORDER BY au.status_audit, au.date_open DESC
+        ORDER BY FIELD(au.status_audit, 0, 1, 4, 2, 3), au.date_open DESC
         LIMIT ? OFFSET ?
     `;
     return { sql, params: [...params, limit, offset] };
@@ -210,13 +213,13 @@ function sqlCountAudits(filters = {}) {
     return { sql: `SELECT COUNT(*) AS total ${AUDIT_FROM} ${where}`, params };
 }
 
-/** Params: [audit_id, work_group_fk] */
-function sqlGetAuditById() {
-    return `
-        SELECT ${AUDIT_SUMMARY_COLUMNS}, au.initial_data, au.final_data
-        ${AUDIT_FROM}
-        WHERE au.audit_id = ? AND lo.group_id_fk = ?
-    `;
+/** Uma auditoria dentro do escopo de quem pede (`scopeConditions`). */
+function sqlGetAuditById(auditId, scope = {}) {
+    const { where, params } = buildAuditFilters({ work_group_fk: scope.work_group_fk, involved_user_id: scope.involved_user_id, audit_id: auditId });
+    return {
+        sql: `SELECT ${AUDIT_SUMMARY_COLUMNS}, au.initial_data, au.final_data, au.recount_data ${AUDIT_FROM} ${where}`,
+        params,
+    };
 }
 
 /** Conferências da temporária com os nomes resolvidos. Params: [audit_id] */
@@ -226,7 +229,7 @@ function sqlListAuditItems() {
                ur.name AS user_register_name,
                t.identifier_type, t.identifier_value, t.asset_condition, t.lifecycle_status,
                t.additional_items, t.observations, t.date_register,
-               t.is_transfer, t.transfer_reason,
+               t.is_transfer, t.transfer_reason, t.is_not_found,
                t.transfer_origin_dep_id_fk, dor.dep_name AS transfer_origin_dep_name, ${depPath('dor')} AS transfer_origin_dep_path,
                t.transfer_dep_id_fk,        dde.dep_name AS transfer_dep_name,        ${depPath('dde')} AS transfer_dep_path
         FROM global.gapp_active_audit_temp t
@@ -273,7 +276,26 @@ function sqlIdentifierHistory(pairs) {
 
 /** Trava a linha da auditoria até o COMMIT — serializa conferência, finalização e cancelamento. */
 function sqlLockAudit() {
-    return 'SELECT audit_id, status_audit, initial_data FROM global.gapp_active_audit WHERE audit_id = ? FOR UPDATE';
+    // Nome, quem abriu e responsáveis: os avisos e as atualizações saem daqui
+    return `
+        SELECT au.audit_id, au.audit_name, au.user_open_id_fk, au.status_audit, au.initial_data, au.recount_data,
+               (SELECT GROUP_CONCAT(aus.user_id_fk) FROM global.gapp_active_audit_user aus
+                 WHERE aus.audit_id_fk = au.audit_id) AS assignee_ids
+        FROM global.gapp_active_audit au WHERE au.audit_id = ? FOR UPDATE
+    `;
+}
+
+/**
+ * Recontagem: grava as rodadas e volta de EM VALIDAÇÃO (4) para EM ANDAMENTO (1).
+ * Params: [JSON.stringify(recount_data), audit_id]
+ */
+function sqlStartRecount() {
+    return 'UPDATE global.gapp_active_audit SET recount_data = ?, status_audit = 1 WHERE audit_id = ? AND status_audit = 4';
+}
+
+/** Conferências que voltam a pendente na recontagem. Params: [audit_id, activeIds] */
+function sqlDeleteAuditItemsOf() {
+    return 'DELETE FROM global.gapp_active_audit_temp WHERE audit_id_fk = ? AND active_id_fk IN (?)';
 }
 
 function sqlGetAuditItem() {
@@ -322,13 +344,13 @@ const ITEM_COLUMNS = [
     'identifier_type', 'identifier_value', 'asset_condition', 'lifecycle_status',
     'additional_items', 'observations',
     'is_transfer', 'transfer_reason',
-    'transfer_origin_dep_id_fk', 'transfer_dep_id_fk',
+    'transfer_origin_dep_id_fk', 'transfer_dep_id_fk', 'is_not_found',
 ];
 
 function itemParams(data) {
     return ITEM_COLUMNS.map(column => {
         if (column === 'additional_items') return data.additional_items != null ? JSON.stringify(data.additional_items) : null;
-        if (column === 'is_transfer') return data.is_transfer ? 1 : 0;
+        if (column === 'is_transfer' || column === 'is_not_found') return data[column] ? 1 : 0;
         return data[column] ?? null;
     });
 }
@@ -368,13 +390,8 @@ function sqlCloseAudit() {
     return `
         UPDATE global.gapp_active_audit
         SET final_data = ?, user_finish_id_fk = ?, date_finish = NOW(), status_audit = ?
-        WHERE audit_id = ? AND status_audit IN (0, 1)
+        WHERE audit_id = ? AND status_audit IN (0, 1, 4)
     `;
-}
-
-/** Ativo não previsto incluído: nova fotografia e quantidade. Params: [initial_data, quantity_active, audit_id] */
-function sqlUpdateInitialData() {
-    return 'UPDATE global.gapp_active_audit SET initial_data = ?, quantity_active = ? WHERE audit_id = ? AND status_audit IN (0, 1)';
 }
 
 // ─── Responsável pela execução ──────────────────────────────────────
@@ -436,6 +453,22 @@ function sqlMoveActive() {
     return 'UPDATE global.gapp_active SET used_in = ? WHERE active_id = ? AND work_group_fk = ? AND used_in <=> ?';
 }
 
+/**
+ * Condição e ciclo de vida encontrados na conferência. NULL num campo = não
+ * informado na conferência: o cadastro fica como está. Com `guarded` = 1, só
+ * atualiza se o cadastro ainda estiver como na abertura (quem mudou depois não
+ * é atropelado); auditorias antigas, sem a foto desses campos, vão com 0.
+ * Params: [condition, lifecycle, active_id, work_group_fk, guarded, from_condition, from_lifecycle]
+ */
+function sqlUpdateActiveState() {
+    return `
+        UPDATE global.gapp_active
+        SET asset_condition = COALESCE(?, asset_condition), lifecycle_status = COALESCE(?, lifecycle_status)
+        WHERE active_id = ? AND work_group_fk = ?
+          AND (? = 0 OR (asset_condition <=> ? AND lifecycle_status <=> ?))
+    `;
+}
+
 /** Descartados ficam inativos (status_active = 0). Params: [activeIds, work_group_fk] */
 function sqlDeactivateActives() {
     return 'UPDATE global.gapp_active SET status_active = 0 WHERE active_id IN (?) AND work_group_fk = ?';
@@ -459,9 +492,6 @@ module.exports = {
     sqlFindActiveType,
     sqlInsertAudit,
     buildInsertAuditParams,
-    sqlInsertAuditScope,
-    buildAuditScopeRows,
-    sqlListAuditScopes,
     sqlListAudits,
     sqlCountAudits,
     sqlGetAuditById,
@@ -472,6 +502,8 @@ module.exports = {
     sqlGetAuditItem,
     sqlGetActiveLocation,
     sqlFindItemByIdentifier,
+    sqlStartRecount,
+    sqlDeleteAuditItemsOf,
     buildFindItemByIdentifierParams,
     sqlInsertAuditItem,
     buildInsertAuditItemParams,
@@ -480,9 +512,9 @@ module.exports = {
     sqlUpdateAuditStatus,
     sqlCloseAudit,
     sqlGetFinalData,
-    sqlUpdateInitialData,
     sqlMoveActive,
     sqlDeactivateActives,
+    sqlUpdateActiveState,
     sqlListAssignableUsers,
     sqlFindAssignableUsers,
     sqlListAuditUsers,

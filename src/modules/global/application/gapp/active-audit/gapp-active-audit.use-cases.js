@@ -4,18 +4,26 @@
  * - Usuários (`user_open_id_fk`, `user_register_id_fk`, `user_finish_id_fk`)
  *   são sempre o `_user.id` do usuário autenticado (`req.user.id`) — nunca do
  *   body. O `gapp_user` só serve para achar o grupo de trabalho.
- * - Grupo: só ativos e auditorias do `work_group_fk` do usuário.
+ * - Grupo: só ativos do `work_group_fk` do usuário; escrever numa auditoria
+ *   também exige que ela seja do grupo.
+ * - Ver (lista, detalhe, revisão, relatório): só as auditorias que o usuário
+ *   abriu ou em que é responsável; SYSTEM_OWNER vê todas (`viewScope`).
  * - Acesso (audit-access.rules): quem abriu finaliza, cancela e muda os
  *   responsáveis (vários, `gapp_active_audit_user`); quem abriu e os
  *   responsáveis conferem; o grupo todo vê.
- * - Abertura: nome, prazo opcional e escopo = lojas do Protheus (empresa,
- *   filial, centro de custo opcional), conferidas no Protheus. O escopo só
- *   registra onde a auditoria acontece; os ativos são filtrados por
- *   classe/tipo. Com `active_ids` só os escolhidos (da classe/tipo); sem,
- *   todos os ativos do grupo na classe/tipo.
- * - O cadastro original (`gapp_active`) só é alterado na finalização e se
- *   quem finaliza escolher (`apply_corrections`): `used_in` dos transferidos
- *   e `status_active = 0` dos descartados. A origem da transferência é lida dele.
+ * - Abertura: nome, prazo opcional e filtros de classe/tipo. Com
+ *   `active_ids` só os escolhidos (da classe/tipo); sem, todos os ativos do
+ *   grupo na classe/tipo. (O escopo por loja do Protheus saiu em 28/12/2026.)
+ * - O cadastro original (`gapp_active`) só é alterado na finalização, e
+ *   sempre (desde 29/12/2026 não há mais escolha): `used_in` dos transferidos,
+ *   `status_active = 0` dos descartados, condição e ciclo de vida encontrados.
+ *   A origem da transferência é lida dele.
+ * - Validação: sem ativo pendente, a auditoria passa sozinha para EM
+ *   VALIDAÇÃO (conferências travadas); só então quem abriu finaliza. A
+ *   recontagem (outro use-case) volta os não encontrados a pendente.
+ * - Avisos e tempo real (`audit-events`): mudança de status e entrada como
+ *   responsável geram aviso gravado na transação; conferência, status e
+ *   responsáveis atualizam a tela de quem a tem aberta. Publicado só depois do commit.
  * - Depois da abertura, toda escrita roda em `repository.runLocked`
  *   (transação + `FOR UPDATE` na auditoria).
  * - Finalização/cancelamento: grava `final_data`, relê e confere contra a
@@ -30,14 +38,19 @@ const { assertNoVehicleChosen } = require('../../../domain/gapp/active-identifie
 const { assertUsableType } = require('../../../domain/gapp/active-identifier/identifier-type.rules');
 const {
     AUDIT_STATUS, AUDIT_STATUS_LABEL, MAX_ACTIVES_PER_AUDIT, IDENTIFIER_TYPE,
-    lockedStatusMessage, validateAuditScope, validateTransferDestination,
+    lockedStatusMessage, closedStatusMessage, validateAuditScope, validateTransferDestination,
     isSameDepartment, toSnapshotAsset,
     normalizeRegistration, findDuplicateIdentifiers,
     buildReview, buildCorrections, buildFinalData, buildCanceledData, verifyFinalData, itemsFromFinalData,
 } = require('../../../domain/gapp/active-audit/active-audit.rules');
-const { normalizeOpenAudit, scopeNameError, isOverdue, dateKey } = require('../../../domain/gapp/active-audit/audit-opening.rules');
+const { normalizeOpenAudit, isOverdue, dateKey } = require('../../../domain/gapp/active-audit/audit-opening.rules');
 const {
-    ACCESS_ERROR, assigneeIds, isRequester, canRegister, notRequesterMessage, NOT_ASSIGNED_MESSAGE,
+    recountsOf, recountActiveIds, hasPendingAssets, recountLockMessage,
+} = require('../../../domain/gapp/active-audit/audit-recount.rules');
+const { UPDATE_KIND, buildAssignedNotices, buildUpdate } = require('../../../domain/gapp/active-audit/audit-notification.rules');
+const { AuditEvents } = require('./audit-events');
+const {
+    ACCESS_ERROR, assigneeIds, canManage, canRegisterAs, isSystemOwner, viewScope, writeScope, notRequesterMessage, NOT_ASSIGNED_MESSAGE,
 } = require('../../../domain/gapp/active-audit/audit-access.rules');
 
 /** Pares (tipo, valor) dos itens com identificador — para buscar conflitos no histórico. */
@@ -48,7 +61,7 @@ const identifierPairs = items => items
 /** Campos que a edição pode trocar; o que não vier mantém o valor atual (inclusive a transferência). */
 const EDITABLE_ITEM_FIELDS = [
     'identifier_type', 'identifier_value', 'asset_condition', 'lifecycle_status', 'additional_items', 'observations',
-    'is_transfer', 'transfer_reason', 'transfer_dep_id_fk',
+    'is_transfer', 'transfer_reason', 'transfer_dep_id_fk', 'is_not_found',
 ];
 const mergeItem = (current, data) =>
     Object.fromEntries(EDITABLE_ITEM_FIELDS.map(field => [field, data[field] !== undefined ? data[field] : current[field]]));
@@ -72,25 +85,29 @@ function identifierInUseError(other, auditId) {
  * conferir). O prazo (DATE) sai como 'AAAA-MM-DD' — como Date viraria
  * meia-noite em UTC no JSON e o front mostraria o dia anterior.
  */
-const present = (audit, now, userId) => audit && ({
+const present = (audit, now, user) => audit && ({
     ...audit,
     date_deadline: dateKey(audit.date_deadline),
     status_label: AUDIT_STATUS_LABEL[audit.status_audit] ?? null,
     is_overdue: isOverdue(audit, now),
     assignee_ids: assigneeIds(audit),
-    is_requester: isRequester(audit, userId),
-    can_register: canRegister(audit, userId),
+    // "Decide" e "confere": quem abriu / responsáveis — e SYSTEM_OWNER em qualquer auditoria
+    is_requester: canManage(audit, user),
+    can_register: canRegisterAs(audit, user),
+    // Recontagem: nº de rodadas e, no detalhe, os ativos da rodada (os únicos que ainda se conferem)
+    recount_round: Number(audit.recount_round ?? recountsOf(audit).length),
+    ...(audit.recount_data !== undefined ? { recount_active_ids: recountActiveIds(audit) } : {}),
 });
 
-/** Só quem abriu: finalizar, cancelar, trocar o responsável. */
+/** Só quem abriu (ou SYSTEM_OWNER): finalizar, cancelar, trocar o responsável. */
 function assertRequester(audit, currentUser, action) {
-    if (isRequester(audit, currentUser?.id)) return;
+    if (canManage(audit, currentUser)) return;
     throw new AppError(notRequesterMessage(action), 403, { code: ACCESS_ERROR.NOT_REQUESTER });
 }
 
-/** Conferir: quem abriu ou o responsável. */
+/** Conferir: quem abriu, o responsável ou SYSTEM_OWNER. */
 function assertCanRegister(audit, currentUser) {
-    if (canRegister(audit, currentUser?.id)) return;
+    if (canRegisterAs(audit, currentUser)) return;
     throw new AppError(NOT_ASSIGNED_MESSAGE, 403, { code: ACCESS_ERROR.NOT_ASSIGNED });
 }
 
@@ -133,15 +150,14 @@ class GappActiveAuditUseCases {
      * @param {Object} deps
      * @param {import('./ports/active-audit-repository.port').ActiveAuditRepositoryPort} deps.repository
      * @param {import('../ports/gapp-user-repository.port').GappUserRepositoryPort} deps.userRepository
-     * @param {import('../../gtpp/ports/gtpp-scope-name-resolver.port').GtppScopeNameResolverPort} deps.scopeNameResolver
      * @param {import('../identifier-type/ports/identifier-type-repository.port').IdentifierTypeRepositoryPort} deps.typeRepository
-     *        códigos do Protheus → nomes (o mesmo do escopo de tarefas do GTPP)
+     * @param {AuditEvents} [deps.events] - avisos e tempo real (sem publisher: só grava)
      * @param {() => Date} [deps.now]
      */
-    constructor({ repository, userRepository, scopeNameResolver, typeRepository, now = () => new Date() }) {
+    constructor({ repository, userRepository, typeRepository, events = new AuditEvents(), now = () => new Date() }) {
+        this.events = events;
         this.repository = repository;
         this.userRepository = userRepository;
-        this.scopeNameResolver = scopeNameResolver;
         this.typeRepository = typeRepository; // tipos de identificador (gapp_identifier_type)
         this.now = now;
     }
@@ -155,36 +171,70 @@ class GappActiveAuditUseCases {
         return gappUser;
     }
 
-    /** @private Auditoria do grupo do usuário, ou 404. */
-    async _getScopedAudit(auditId, gappUser) {
-        const audit = await this.repository.findById(Number(auditId), gappUser.work_group_fk);
+    /**
+     * @private Auditoria em que o usuário pode escrever, ou 404: a do grupo dele;
+     * SYSTEM_OWNER, qualquer uma (e sem precisar de cadastro no GAPP).
+     */
+    async _getScopedAudit(auditId, currentUser) {
+        const gappUser = isSystemOwner(currentUser) ? null : await this._resolveGappUser(currentUser);
+        const audit = await this.repository.findById(Number(auditId), writeScope(currentUser, gappUser));
         if (!audit) throw new AppError('Auditoria não encontrada.', 404);
         return audit;
     }
 
-    /** @private */
+    /**
+     * @private Escopo de leitura. SYSTEM_OWNER vê todas e dispensa o cadastro
+     * no GAPP; os demais precisam dele e só veem as auditorias em que estão.
+     */
+    async _viewScope(currentUser) {
+        if (!isSystemOwner(currentUser)) await this._resolveGappUser(currentUser);
+        return viewScope(currentUser);
+    }
+
+    /** @private Auditoria visível para o usuário, ou 404 (não revela que existe). */
+    async _getVisibleAudit(auditId, currentUser) {
+        const audit = await this.repository.findById(Number(auditId), await this._viewScope(currentUser));
+        if (!audit) throw new AppError('Auditoria não encontrada.', 404);
+        return audit;
+    }
+
+    /** @private Conferir: só ABERTA e EM ANDAMENTO. */
     _assertEditable(status) {
         const message = lockedStatusMessage(status);
         if (message) throw new AppError(message, 409, { code: 'GAPP_AUDIT_LOCKED' });
     }
 
+    /** @private Cancelar e trocar responsáveis: qualquer status não encerrado (EM VALIDAÇÃO inclusive). */
+    _assertActive(status) {
+        const message = closedStatusMessage(status);
+        if (message) throw new AppError(message, 409, { code: 'GAPP_AUDIT_LOCKED' });
+    }
+
+    /** @private Finalizar e pedir recontagem: só EM VALIDAÇÃO (todos os ativos conferidos). */
+    _assertValidating(status) {
+        if (Number(status) === AUDIT_STATUS.VALIDATING) return;
+        const message = closedStatusMessage(status) ?? 'A auditoria só pode ser finalizada em validação, com todos os ativos conferidos.';
+        throw new AppError(message, 409, { code: 'GAPP_AUDIT_NOT_VALIDATING' });
+    }
+
     // ─── Etapa 1 — Abertura ─────────────────────────────────────────
 
     /**
-     * Abre a auditoria (cabeçalho + lojas do escopo) com a fotografia dos ativos.
-     * @param {{ audit_name: string, date_deadline?: string, scope: Array<{ company_code: string,
-     *           branch_code: string, cost_center_code?: string }>, id_active_class_fk?: number,
-     *           active_type_id_fk?: number, active_ids?: number[] }} data
+     * Abre a auditoria (cabeçalho + responsáveis) com a fotografia dos ativos.
+     * @param {{ audit_name: string, date_deadline?: string, id_active_class_fk?: number,
+     *           active_type_id_fk?: number, active_ids?: number[], user_assigned_ids?: number[] }} data
      */
     async openAudit(data, currentUser) {
         const gappUser = await this._resolveGappUser(currentUser);
         const { value, error } = normalizeOpenAudit(data, this.now(), currentUser.id);
         if (error) throw new AppError(error, 400);
 
-        await this._assertOpeningRefs(value, gappUser);
+        await this._assertOpeningRefs(value, gappUser.work_group_fk);
         const rows = await this._activesForAudit(value, gappUser);
         const initialData = { filters: value.filters, assets: rows.map(toSnapshotAsset) };
-        const { insertId } = await this.repository.createAudit({
+        const notices = buildAssignedNotices({ auditId: null, auditName: value.name, userIds: value.assignees, actor: currentUser });
+        const { insertId, notices: saved = [] } = await this.repository.createAudit({
+            notices,
             audit: {
                 audit_name: value.name,
                 date_deadline: value.deadline,
@@ -193,30 +243,31 @@ class GappActiveAuditUseCases {
                 initial_data: initialData,
                 quantity_active: rows.length,
             },
-            scope: value.scope,
             assignees: value.assignees,
         });
+        const audience = { audit_id: insertId, user_open_id_fk: currentUser.id, assignee_ids: value.assignees };
+        await this.events.publish({ notices: saved, update: buildUpdate({ audit: audience, kinds: value.assignees.length ? [UPDATE_KIND.ASSIGNEES] : [], actor: currentUser, statusAudit: AUDIT_STATUS.OPEN }) });
         return this.getAuditById(insertId, currentUser);
     }
 
-    /** @private Classe/tipo no GAPP, lojas no Protheus (código sem nome = não existe) e responsáveis do grupo. */
-    async _assertOpeningRefs({ filters, scope, assignees }, gappUser) {
-        const [refs, named] = await Promise.all([
+    /** @private Classe/tipo no GAPP e responsáveis do grupo. */
+    async _assertOpeningRefs({ filters, assignees }, workGroupFk) {
+        const [refs] = await Promise.all([
             this.repository.findRefs(filters),
-            this.scopeNameResolver.resolve(scope),
-            this.assertAssignable(assignees, gappUser),
+            this.assertAssignable(assignees, workGroupFk),
         ]);
-        const message = validateAuditScope(filters, refs) ?? scopeNameError(named);
+        const message = validateAuditScope(filters, refs);
         if (message) throw new AppError(message, 400, { code: 'GAPP_AUDIT_INVALID_SCOPE' });
     }
 
     /** Responsáveis precisam ser usuários ativos do grupo de trabalho — senão nem veriam a auditoria. */
-    async assertAssignable(userIds, gappUser) {
+    /** @param {number} workGroupFk - grupo da auditoria (na abertura, o de quem abre) */
+    async assertAssignable(userIds, workGroupFk) {
         if (!userIds.length) return;
-        const found = new Set(await this.repository.findAssignableUsers(userIds, gappUser.work_group_fk));
+        const found = new Set(await this.repository.findAssignableUsers(userIds, workGroupFk));
         const invalid = userIds.filter(id => !found.has(id));
         if (!invalid.length) return;
-        throw new AppError('Responsável inválido: escolha usuários ativos do seu grupo de trabalho no GAPP.', 400, {
+        throw new AppError(`Responsável inválido (usuário ${invalid.map(id => `#${id}`).join(', ')}): escolha usuários ativos do grupo de trabalho da auditoria no GAPP.`, 400, {
             code: ACCESS_ERROR.INVALID_ASSIGNEE, details: { user_ids: invalid },
         });
     }
@@ -243,47 +294,38 @@ class GappActiveAuditUseCases {
 
     // ─── Consulta / histórico ───────────────────────────────────────
 
-    /** `work_group_fk` nunca vem da query — é o grupo do usuário autenticado. */
+    /** O escopo nunca vem da query: sai do usuário autenticado (`_viewScope`). */
     async listAudits(filters, currentUser) {
-        const gappUser = await this._resolveGappUser(currentUser);
-        const result = await this.repository.list({ ...filters, work_group_fk: gappUser.work_group_fk });
+        const scope = await this._viewScope(currentUser);
+        const { work_group_fk: _group, involved_user_id: _involved, ...screenFilters } = filters ?? {};
+        const result = await this.repository.list({ ...screenFilters, ...scope });
         const now = this.now();
-        return { ...result, items: await this._withScope(result.items.map(audit => present(audit, now, currentUser.id))) };
+        return { ...result, items: await this._withAssignees(result.items.map(audit => present(audit, now, currentUser))) };
     }
 
-    /**
-     * @private Lojas do escopo (com os nomes do Protheus) e responsáveis (nome e
-     * foto) de cada auditoria. Uma consulta de cada para a página inteira; nome
-     * que o Protheus não devolver fica null.
-     */
-    async _withScope(audits) {
+    /** @private Responsáveis (nome e foto) de cada auditoria — uma consulta para a página inteira. */
+    async _withAssignees(audits) {
         if (!audits.length) return audits;
-        const ids = audits.map(audit => audit.audit_id);
-        const [scopes, users] = await Promise.all([
-            this.repository.findScopes(ids).then(rows => this.scopeNameResolver.resolve(rows)),
-            this.repository.findAuditUsers(ids),
-        ]);
-        const ofAudit = (rows, audit) => rows.filter(row => Number(row.audit_id_fk) === Number(audit.audit_id));
+        const users = await this.repository.findAuditUsers(audits.map(audit => audit.audit_id));
         return audits.map(audit => ({
             ...audit,
-            scope: ofAudit(scopes, audit),
-            assignees: ofAudit(users, audit).map(({ user_id, name, file_id }) => ({ user_id, name, file_id })),
+            assignees: users.filter(row => Number(row.audit_id_fk) === Number(audit.audit_id))
+                .map(({ user_id, name, file_id }) => ({ user_id, name, file_id })),
         }));
     }
 
     /**
-     * Cabeçalho + escopo + initial_data + final_data + conferências.
+     * Cabeçalho + responsáveis + initial_data + final_data + conferências.
      * Aberta: conferências da temporária. Encerrada: do `final_data`
      * (a temporária foi limpa), no mesmo formato.
      */
     async getAuditById(auditId, currentUser) {
-        const gappUser = await this._resolveGappUser(currentUser);
-        const audit = await this._getScopedAudit(auditId, gappUser);
+        const audit = await this._getVisibleAudit(auditId, currentUser);
         const items = isClosed(audit.status_audit)
             ? await this._closedItems(audit)
             : await this.repository.listItems(audit.audit_id);
-        const [withScope] = await this._withScope([present(audit, this.now(), currentUser.id)]);
-        return { ...withScope, items };
+        const [header] = await this._withAssignees([present(audit, this.now(), currentUser)]);
+        return { ...header, items };
     }
 
     /** @private Conferências do final_data; nomes faltantes (formato antigo) são resolvidos no gapp_user. */
@@ -304,8 +346,7 @@ class GappActiveAuditUseCases {
 
     /** Previstos, conferidos, pendentes, divergências e resumos de conservação e ciclo de vida. */
     async getReview(auditId, currentUser) {
-        const gappUser = await this._resolveGappUser(currentUser);
-        const audit = await this._getScopedAudit(auditId, gappUser);
+        const audit = await this._getVisibleAudit(auditId, currentUser);
 
         // Finalizada/cancelada: a revisão é o que foi consolidado no fechamento.
         if (isClosed(audit.status_audit)) {
@@ -336,8 +377,7 @@ class GappActiveAuditUseCases {
 
     /** @private */
     async _saveItem(auditId, data, currentUser, { isUpdate }) {
-        const gappUser = await this._resolveGappUser(currentUser);
-        const audit = await this._getScopedAudit(auditId, gappUser);
+        const audit = await this._getScopedAudit(auditId, currentUser);
         assertCanRegister(audit, currentUser);
         const activeId = Number(data.active_id_fk);
 
@@ -346,13 +386,15 @@ class GappActiveAuditUseCases {
             throw new AppError('Este ativo não faz parte da auditoria.', 400, { code: 'GAPP_AUDIT_ACTIVE_NOT_EXPECTED' });
         }
 
-        await this.repository.runLocked(audit.audit_id, async tx => {
+        const events = await this.repository.runLocked(audit.audit_id, async tx => {
             if (!tx.audit) throw new AppError('Auditoria não encontrada.', 404);
             this._assertEditable(tx.audit.status_audit);
+            const recountLock = recountLockMessage(tx.audit, activeId);
+            if (recountLock) throw new AppError(recountLock, 409, { code: 'GAPP_AUDIT_RECOUNT_LOCKED' });
 
             const current = await tx.findItem(activeId);
             if (!isUpdate && current) {
-                throw new AppError('Este ativo já foi conferido nesta auditoria. Edite o registro existente.', 409, { code: 'GAPP_AUDIT_ITEM_DUPLICATED' });
+                throw new AppError('Este ativo já foi conferido nesta auditoria, possivelmente por outra pessoa agora há pouco. Atualize a tela e edite a conferência existente.', 409, { code: 'GAPP_AUDIT_ITEM_DUPLICATED' });
             }
             if (isUpdate && !current) {
                 throw new AppError('Conferência não encontrada para este ativo.', 404);
@@ -377,13 +419,29 @@ class GappActiveAuditUseCases {
             const payload = { ...value, active_id_fk: activeId, user_register_id_fk: currentUser.id };
             if (isUpdate) await tx.updateItem(payload);
             else await tx.insertItem(payload);
-
-            if (tx.audit.status_audit === AUDIT_STATUS.OPEN) {
-                await tx.updateStatus(AUDIT_STATUS.OPEN, AUDIT_STATUS.IN_PROGRESS);
-            }
+            const transitions = await this._advanceStatus(tx);
+            const kinds = transitions.length ? [UPDATE_KIND.ITEM, UPDATE_KIND.STATUS] : [UPDATE_KIND.ITEM];
+            return this.events.record(tx, { actor: currentUser, transitions, kinds, activeId });
         });
+        await this.events.publish(events);
 
         return this.getAuditById(audit.audit_id, currentUser);
+    }
+
+    /**
+     * @private Depois de gravar uma conferência: ABERTA → EM ANDAMENTO e, sem
+     * nenhum ativo pendente, EM ANDAMENTO → EM VALIDAÇÃO.
+     * @returns {Promise<Array<{ from: number, to: number }>>} transições feitas (para os avisos)
+     */
+    async _advanceStatus(tx) {
+        const transitions = [];
+        const move = async (from, to) => {
+            const { updated } = await tx.updateStatus(from, to);
+            if (updated) transitions.push({ from, to });
+        };
+        if (Number(tx.audit.status_audit) === AUDIT_STATUS.OPEN) await move(AUDIT_STATUS.OPEN, AUDIT_STATUS.IN_PROGRESS);
+        if (!hasPendingAssets(tx.audit.initial_data, await tx.listItems())) await move(AUDIT_STATUS.IN_PROGRESS, AUDIT_STATUS.VALIDATING);
+        return transitions;
     }
 
     /**
@@ -447,31 +505,33 @@ class GappActiveAuditUseCases {
 
     /**
      * Consolida as conferências em `final_data`, fecha a auditoria e limpa a
-     * temporária (transacional). Pendentes e conflitos com auditorias
+     * temporária (transacional). Só EM VALIDAÇÃO (nenhum ativo pendente); as
+     * rodadas de recontagem vão em `final_data.recounts`. Conflitos com auditorias
      * anteriores entram como divergência; identificador repetido dentro da
-     * auditoria impede a finalização. Com `apply_corrections: true`, corrige
-     * o cadastro dos ativos na MESMA transação e registra em `final_data.corrections`.
-     * @param {{ apply_corrections?: boolean }} data
+     * auditoria impede a finalização. Corrige SEMPRE o cadastro dos ativos com
+     * o que foi encontrado, na MESMA transação, e registra em `final_data.corrections`
+     * (o `apply_corrections` do corpo, se vier de um front antigo, é ignorado).
      */
-    async finishAudit(auditId, data, currentUser) {
-        const gappUser = await this._resolveGappUser(currentUser);
-        const audit = await this._getScopedAudit(auditId, gappUser);
+    async finishAudit(auditId, _data, currentUser) {
+        const audit = await this._getScopedAudit(auditId, currentUser);
         assertRequester(audit, currentUser, 'finalizá-la');
-        const apply = data?.apply_corrections === true;
 
-        await this.repository.runLocked(audit.audit_id, async tx => {
+        const events = await this.repository.runLocked(audit.audit_id, async tx => {
             if (!tx.audit) throw new AppError('Auditoria não encontrada.', 404);
-            this._assertEditable(tx.audit.status_audit);
+            this._assertValidating(tx.audit.status_audit);
             const items = await tx.listItems();
             assertNoDuplicates(items);
 
             const history = await tx.findIdentifierHistory(identifierPairs(items));
             const finalData = buildFinalData(audit.audit_id, tx.audit.initial_data, items, history);
-            finalData.corrections = apply
-                ? { applied: true, ...await tx.applyCorrections({ ...buildCorrections(items), workGroupFk: gappUser.work_group_fk }) }
-                : { applied: false };
+            if (recountsOf(tx.audit).length) finalData.recounts = recountsOf(tx.audit);
+            const corrections = buildCorrections(items, tx.audit.initial_data?.assets);
+            // Grupo da auditoria (de quem abriu) — o SYSTEM_OWNER pode finalizar a de outro grupo
+            finalData.corrections = { applied: true, ...await tx.applyCorrections({ ...corrections, workGroupFk: audit.work_group_fk }) };
             await this._closeAndClear(tx, { finalData, userId: currentUser.id, status: AUDIT_STATUS.FINISHED, items });
+            return this._statusEvents(tx, currentUser, AUDIT_STATUS.FINISHED);
         });
+        await this.events.publish(events);
 
         return this.getAuditById(audit.audit_id, currentUser);
     }
@@ -481,21 +541,29 @@ class GappActiveAuditUseCases {
      * (rastreabilidade) e a temporária é limpa, como na finalização.
      */
     async cancelAudit(auditId, data, currentUser) {
-        const gappUser = await this._resolveGappUser(currentUser);
-        const audit = await this._getScopedAudit(auditId, gappUser);
+        const audit = await this._getScopedAudit(auditId, currentUser);
         assertRequester(audit, currentUser, 'cancelá-la');
 
-        await this.repository.runLocked(audit.audit_id, async tx => {
+        const events = await this.repository.runLocked(audit.audit_id, async tx => {
             if (!tx.audit) throw new AppError('Auditoria não encontrada.', 404);
-            this._assertEditable(tx.audit.status_audit);
+            this._assertActive(tx.audit.status_audit);
 
             const items = await tx.listItems();
             const finalData = buildCanceledData(audit.audit_id, tx.audit.initial_data, items, data?.reason);
+            if (recountsOf(tx.audit).length) finalData.recounts = recountsOf(tx.audit);
 
             await this._closeAndClear(tx, { finalData, userId: currentUser.id, status: AUDIT_STATUS.CANCELED, items });
+            return this._statusEvents(tx, currentUser, AUDIT_STATUS.CANCELED);
         });
+        await this.events.publish(events);
 
         return this.getAuditById(audit.audit_id, currentUser);
+    }
+
+    /** @private Aviso e atualização de uma mudança de status feita nesta transação. */
+    _statusEvents(tx, actor, to) {
+        const transitions = [{ from: Number(tx.audit.status_audit), to }];
+        return this.events.record(tx, { actor, transitions, kinds: [UPDATE_KIND.STATUS] });
     }
 }
 

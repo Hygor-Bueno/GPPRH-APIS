@@ -17,6 +17,7 @@ const AUDIT_STATUS = Object.freeze({
     IN_PROGRESS: 1,   // EM ANDAMENTO
     FINISHED: 2,      // FINALIZADA
     CANCELED: 3,      // CANCELADA
+    VALIDATING: 4,    // EM VALIDAÇÃO — todos os ativos conferidos, aguardando quem abriu
 });
 
 const AUDIT_STATUS_LABEL = Object.freeze({
@@ -24,10 +25,14 @@ const AUDIT_STATUS_LABEL = Object.freeze({
     [AUDIT_STATUS.IN_PROGRESS]: 'EM ANDAMENTO',
     [AUDIT_STATUS.FINISHED]: 'FINALIZADA',
     [AUDIT_STATUS.CANCELED]: 'CANCELADA',
+    [AUDIT_STATUS.VALIDATING]: 'EM VALIDAÇÃO',
 });
 
-/** Só ABERTA e EM ANDAMENTO aceitam conferência, finalização e cancelamento. */
+/** Só ABERTA e EM ANDAMENTO aceitam conferência. */
 const EDITABLE_STATUSES = Object.freeze([AUDIT_STATUS.OPEN, AUDIT_STATUS.IN_PROGRESS]);
+
+/** Não encerradas: aceitam cancelamento e troca de responsáveis (EM VALIDAÇÃO inclusive). */
+const ACTIVE_STATUSES = Object.freeze([...EDITABLE_STATUSES, AUDIT_STATUS.VALIDATING]);
 
 /**
  * Tipos de identificador: os cadastrados em `gapp_identifier_type` (o
@@ -47,21 +52,22 @@ const DIVERGENCE_TYPE = Object.freeze({
     IDENTIFIER_CONFLICT: 'IDENTIFIER_CONFLICT',   // identificador já registrado para outro ativo em auditoria finalizada
     TRANSFERRED: 'TRANSFERRED',                   // ativo encontrado como transferido (destino registrado na conferência)
     UNEXPECTED: 'UNEXPECTED',                     // ativo não previsto, incluído durante a conferência pelo identificador
+    NOT_FOUND: 'NOT_FOUND',                       // previsto, procurado e marcado como não encontrado
 });
 
-/** Ativo incluído durante a conferência (não estava na abertura). */
-const isUnexpectedAsset = asset => asset?.is_expected === false;
+/**
+ * Conferência "não encontrado" (`is_not_found = 1`): o ativo foi procurado e
+ * não estava lá. Sem identificador, condição, ciclo de vida, itens nem
+ * transferência — só a observação (opcional). Não muda o cadastro na
+ * finalização: só fica registrado (revisão, final_data e relatório).
+ */
+const isNotFoundItem = item => Number(item?.is_not_found) === 1;
 
 /**
- * Fotografia do ativo não previsto, acrescentada a `initial_data.assets` com
- * quem incluiu e quando — a partir daí ele é conferido como qualquer outro.
+ * Ativo incluído durante a conferência (não estava na abertura). A inclusão
+ * saiu em 28/12/2026; isto fica para as auditorias antigas que têm não previstos.
  */
-function toUnexpectedAsset(row, userId) {
-    return { ...toSnapshotAsset(row), is_expected: false, added_by: userId, added_at: new Date().toISOString() };
-}
-
-/** `initial_data` com o ativo não previsto no fim da lista. */
-const appendUnexpectedAsset = (initialData, asset) => ({ ...initialData, assets: [...(initialData?.assets ?? []), asset] });
+const isUnexpectedAsset = asset => asset?.is_expected === false;
 
 const MAX_ACTIVES_PER_AUDIT = 1000;
 const MAX_IDENTIFIER_LENGTH = 150;
@@ -85,8 +91,16 @@ const isEditableStatus = status => EDITABLE_STATUSES.includes(Number(status));
 function lockedStatusMessage(status) {
     if (Number(status) === AUDIT_STATUS.FINISHED) return 'Auditoria finalizada não pode ser alterada.';
     if (Number(status) === AUDIT_STATUS.CANCELED) return 'Auditoria cancelada não pode receber registros.';
+    if (Number(status) === AUDIT_STATUS.VALIDATING) {
+        return 'Auditoria em validação: as conferências estão travadas. Para alterar os não encontrados, peça a recontagem.';
+    }
     if (!isEditableStatus(status)) return 'Status da auditoria não permite alteração.';
     return null;
+}
+
+/** Motivo de recusa para cancelar/trocar responsáveis; `null` se a auditoria não está encerrada. */
+function closedStatusMessage(status) {
+    return ACTIVE_STATUSES.includes(Number(status)) ? null : lockedStatusMessage(status);
 }
 
 /**
@@ -166,6 +180,9 @@ function toSnapshotAsset(row) {
         dep_name: row.dep_name ?? null,
         dep_path: row.dep_path ?? null,
         work_group_fk: row.work_group_fk ?? null,
+        // Estado no cadastro na abertura: pré-preenche a conferência e protege a correção na finalização
+        asset_condition: row.asset_condition ?? null,
+        lifecycle_status: row.lifecycle_status ?? null,
     };
 }
 
@@ -246,6 +263,7 @@ function normalizeTransfer(data) {
  * @returns {{ value?: object, error?: string }}
  */
 function normalizeRegistration(data) {
+    if (data.is_not_found === true || Number(data.is_not_found) === 1) return normalizeNotFound(data);
     const identifierType = data.identifier_type;
     if (!IDENTIFIER_TYPE_PATTERN.test(String(identifierType ?? ''))) {
         return { error: `O campo 'identifier_type' deve ser um tipo de identificador cadastrado ou ${IDENTIFIER_TYPE.SEM_IDENTIFICACAO}.` };
@@ -283,6 +301,24 @@ function normalizeRegistration(data) {
             additional_items: additional.value,
             observations: trimOrNull(data.observations),
             ...transfer.value,
+            is_not_found: 0,
+        },
+    };
+}
+
+/** Não encontrado: limpa tudo o que só existe para ativo encontrado; fica a observação. */
+function normalizeNotFound(data) {
+    return {
+        value: {
+            identifier_type: IDENTIFIER_TYPE.SEM_IDENTIFICACAO,
+            identifier_value: null,
+            asset_condition: null,
+            lifecycle_status: null,
+            additional_items: null,
+            observations: trimOrNull(data.observations),
+            is_transfer: 0,
+            ...Object.fromEntries(TRANSFER_COLUMNS.map(column => [column, null])),
+            is_not_found: 1,
         },
     };
 }
@@ -366,20 +402,50 @@ function toFinalItem(item) {
         user_register_name: item.user_register_name ?? null,
         date_register: item.date_register ?? null,
         transfer: toTransfer(item),
+        is_not_found: isNotFoundItem(item) ? 1 : 0,
     };
 }
 
 const toFinalItems = items => items.map(toFinalItem);
 
 /**
+ * Condição/ciclo de vida da conferência que mudam o cadastro. Com a foto da
+ * abertura (`asset_condition`/`lifecycle_status` no snapshot), entra só o que
+ * mudou e a correção é protegida (`guarded`). Auditoria aberta antes dessa foto
+ * não tem como saber: entra tudo que foi informado, sem proteção.
+ */
+function buildStateCorrections(items, assets) {
+    return items.flatMap(item => {
+        const snapshot = assets.find(asset => Number(asset.active_id) === Number(item.active_id_fk));
+        const guarded = Boolean(snapshot && 'asset_condition' in snapshot && 'lifecycle_status' in snapshot);
+        const condition = item.asset_condition || null;
+        const lifecycle = item.lifecycle_status || null;
+        const fromCondition = guarded ? snapshot.asset_condition ?? null : null;
+        const fromLifecycle = guarded ? snapshot.lifecycle_status ?? null : null;
+        const changed = !guarded || (condition && condition !== fromCondition) || (lifecycle && lifecycle !== fromLifecycle);
+        if (!changed || (!condition && !lifecycle)) return [];
+        return [{
+            active_id: Number(item.active_id_fk), guarded,
+            from_condition: fromCondition, to_condition: condition, from_lifecycle: fromLifecycle, to_lifecycle: lifecycle,
+        }];
+    });
+}
+
+/**
  * Correções que a finalização pode aplicar no cadastro (`gapp_active`), a
  * partir das conferências — só se quem finaliza escolher:
  * - transferido → `used_in` passa a ser o setor de destino;
- * - ciclo de vida DISCARDED → `status_active = 0` (inativo).
+ * - ciclo de vida DISCARDED → `status_active = 0` (inativo);
+ * - condição e ciclo de vida encontrados → `asset_condition`/`lifecycle_status`
+ *   (`buildStateCorrections`).
  * `from_dep_id` é a origem gravada na conferência: a atualização só acontece
- * se o cadastro ainda estiver nela (quem mudou depois não é atropelado).
+ * se o cadastro ainda estiver nela (quem mudou depois não é atropelado). O
+ * mesmo vale para o estado, com a foto da abertura.
+ *
+ * @param {object[]} items conferências
+ * @param {object[]} [assets] fotografia da abertura (`initial_data.assets`)
  */
-function buildCorrections(items) {
+function buildCorrections(items, assets = []) {
     const transfers = items
         .filter(item => Number(item.is_transfer) === 1 && item.transfer_dep_id_fk != null)
         .map(item => ({
@@ -392,7 +458,7 @@ function buildCorrections(items) {
     const discarded = items
         .filter(item => item.lifecycle_status === 'DISCARDED')
         .map(item => ({ active_id: Number(item.active_id_fk) }));
-    return { transfers, discarded };
+    return { transfers, discarded, states: buildStateCorrections(items, assets) };
 }
 
 /** Contagem por valor, com todos os valores conhecidos zerados. */
@@ -416,12 +482,14 @@ function buildReview(initialData, items, history = []) {
     const registered = new Set(items.map(item => Number(item.active_id_fk)));
 
     const unexpected = assets.filter(isUnexpectedAsset);
+    const notFound = items.filter(isNotFoundItem).map(item => Number(item.active_id_fk));
+    const found = items.filter(item => !isNotFoundItem(item));
     const pending = assets
         .filter(asset => !registered.has(Number(asset.active_id)))
         .map(asset => ({ active_id: asset.active_id, brand: asset.brand, model: asset.model }));
 
-    const conditions = countBy(items, 'asset_condition', ASSET_CONDITIONS);
-    const lifecycles = countBy(items, 'lifecycle_status', LIFECYCLE_STATUSES);
+    const conditions = countBy(found, 'asset_condition', ASSET_CONDITIONS);
+    const lifecycles = countBy(found, 'lifecycle_status', LIFECYCLE_STATUSES);
 
     const duplicates = findDuplicateIdentifiers(items);
     const conflicts = findIdentifierConflicts(items, history);
@@ -455,12 +523,19 @@ function buildReview(initialData, items, history = []) {
             active_id: Number(asset.active_id),
             message: 'Ativo não previsto na abertura, incluído durante a conferência.',
         })),
+        ...notFound.map(activeId => ({
+            type: DIVERGENCE_TYPE.NOT_FOUND,
+            active_id: activeId,
+            message: 'Ativo procurado e não encontrado.',
+        })),
     ];
 
     return {
         quantity_expected: assets.length - unexpected.length,
         quantity_unexpected: unexpected.length,
-        quantity_found: registered.size,
+        quantity_found: registered.size - notFound.length,
+        quantity_not_found: notFound.length,
+        not_found: notFound,
         quantity_pending: pending.length,
         quantity_transferred: transferred.length,
         pending,
@@ -469,7 +544,7 @@ function buildReview(initialData, items, history = []) {
         duplicates,
         divergences,
         has_divergence: divergences.length > 0,
-        corrections: buildCorrections(items),
+        corrections: buildCorrections(items, assets),
         items: toFinalItems(items),
     };
 }
@@ -484,6 +559,7 @@ function buildFinalData(auditId, initialData, items, history = []) {
         quantity_expected: review.quantity_expected,
         quantity_unexpected: review.quantity_unexpected,
         quantity_found: review.quantity_found,
+        quantity_not_found: review.quantity_not_found,
         quantity_pending: review.quantity_pending,
         quantity_transferred: review.quantity_transferred,
         has_divergence: review.has_divergence,
@@ -505,7 +581,8 @@ function buildCanceledData(auditId, initialData, items, reason) {
         canceled: true,
         reason: reason ? String(reason).trim() || null : null,
         quantity_expected: initialData?.assets?.length ?? 0,
-        quantity_found: items.length,
+        quantity_found: items.filter(item => !isNotFoundItem(item)).length,
+        quantity_not_found: items.filter(isNotFoundItem).length,
         items: toFinalItems(items),
     };
 }
@@ -548,6 +625,7 @@ function verifyFinalData(saved, items) {
             ['lifecycle_status', entry.lifecycle_status, item.lifecycle_status],
             ['is_transfer', transfer ? 1 : 0, Number(item.is_transfer) ? 1 : 0],
             ['transfer_dep_id_fk', transfer?.destination?.dep_id, Number(item.is_transfer) ? item.transfer_dep_id_fk : null],
+            ['is_not_found', entry.is_not_found ? 1 : 0, isNotFoundItem(item) ? 1 : 0],
         ];
         for (const [field, savedValue, currentValue] of pairs) {
             if (comparable(savedValue) !== comparable(currentValue)) {
@@ -588,6 +666,7 @@ function itemsFromFinalData(auditId, finalData) {
             transfer_dep_id_fk: destination.dep_id ?? null,
             transfer_dep_name: destination.dep_name ?? null,
             transfer_dep_path: destination.dep_path ?? null,
+            is_not_found: entry.is_not_found ? 1 : 0,
         };
     });
 }
@@ -596,6 +675,7 @@ module.exports = {
     AUDIT_STATUS,
     AUDIT_STATUS_LABEL,
     EDITABLE_STATUSES,
+    ACTIVE_STATUSES,
     IDENTIFIER_TYPE,
     ASSET_CONDITIONS,
     LIFECYCLE_STATUSES,
@@ -604,9 +684,9 @@ module.exports = {
     TRANSFER_COLUMNS,
     isEditableStatus,
     isUnexpectedAsset,
-    toUnexpectedAsset,
-    appendUnexpectedAsset,
+    isNotFoundItem,
     lockedStatusMessage,
+    closedStatusMessage,
     normalizeActiveIds,
     validateAuditScope,
     validateTransferDestination,
@@ -619,6 +699,7 @@ module.exports = {
     findIdentifierConflicts,
     buildReview,
     buildCorrections,
+    toFinalItem,
     buildFinalData,
     buildCanceledData,
     verifyFinalData,

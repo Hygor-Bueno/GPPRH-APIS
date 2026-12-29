@@ -19,6 +19,9 @@ function makeTx(audit = AUDIT) {
         findItemByIdentifier: jest.fn().mockResolvedValue(null),
         insertItem: jest.fn().mockResolvedValue({ insertId: 1 }),
         updateStatus: jest.fn().mockResolvedValue({ updated: 1 }),
+        insertNotifications: jest.fn(async notices => notices.map((notice, index) => ({ ...notice, id: index + 1 }))),
+        findAssigneeIds: jest.fn().mockResolvedValue([]),
+        listItems: jest.fn().mockResolvedValue([]),
         saveAssignees: jest.fn().mockResolvedValue(undefined),
         closeAudit: jest.fn(),
     };
@@ -27,7 +30,6 @@ function makeTx(audit = AUDIT) {
 function makeDeps(repository = {}, tx = makeTx()) {
     const repo = {
         findById: jest.fn().mockResolvedValue(AUDIT),
-        findScopes: jest.fn().mockResolvedValue([]),
         findAuditUsers: jest.fn().mockResolvedValue(USERS),
         listItems: jest.fn().mockResolvedValue([]),
         // Elegíveis: todos os pedidos, menos o 99
@@ -37,9 +39,8 @@ function makeDeps(repository = {}, tx = makeTx()) {
         ...repository,
     };
     const userRepository = { findAuthByAccessCode: jest.fn().mockResolvedValue(GAPP_USER) };
-    const scopeNameResolver = { resolve: jest.fn(async rows => rows.map(row => ({ ...row, company_name: 'E', branch_name: 'L' }))) };
     const typeRepository = { findByCode: jest.fn(async code => ({ type_code: code, status_type: 1 })) };
-    const auditUseCases = new GappActiveAuditUseCases({ repository: repo, userRepository, scopeNameResolver, typeRepository });
+    const auditUseCases = new GappActiveAuditUseCases({ repository: repo, userRepository, typeRepository });
     const assignment = new GappActiveAuditAssignmentUseCases({ auditUseCases, repository: repo, userRepository });
     return { repo, tx, auditUseCases, assignment };
 }
@@ -75,7 +76,7 @@ describe('abertura com responsáveis', () => {
         findRefs: jest.fn().mockResolvedValue({ unit: null, department: null, activeClass: null, activeType: null }),
         findActivesForAudit: jest.fn().mockResolvedValue([{ active_id: 120 }]),
     };
-    const body = ids => ({ audit_name: 'Notebooks', scope: [{ company_code: '02', branch_code: '0202' }], user_assigned_ids: ids });
+    const body = ids => ({ audit_name: 'Notebooks', user_assigned_ids: ids });
 
     test('grava os responsáveis junto, sem repetir e sem quem abriu', async () => {
         const { repo, auditUseCases } = makeDeps({ ...OPENING, createAudit: jest.fn().mockResolvedValue({ insertId: 15 }) });
@@ -93,9 +94,10 @@ describe('abertura com responsáveis', () => {
 });
 
 describe('mudar os responsáveis', () => {
-    test('lista os usuários do grupo de quem pede', async () => {
-        const { assignment, repo } = makeDeps();
-        expect(await assignment.listAssignableUsers(REQUESTER)).toHaveLength(1);
+    test('lista os usuários do grupo de quem pede, menos ele mesmo', async () => {
+        const users = [{ user_id: 20, name: 'Bia', file_id: null }, { user_id: '10', name: 'Eu', file_id: null }];
+        const { assignment, repo } = makeDeps({ listAssignableUsers: jest.fn().mockResolvedValue(users) });
+        expect(await assignment.listAssignableUsers(REQUESTER)).toEqual([users[0]]);
         expect(repo.listAssignableUsers).toHaveBeenCalledWith(5);
     });
 
@@ -118,6 +120,13 @@ describe('mudar os responsáveis', () => {
         await expect(assignment.setAssignees(15, { user_assigned_ids: 20 }, REQUESTER)).rejects.toMatchObject({ statusCode: 400 });
         await expect(assignment.setAssignees(15, { user_assigned_ids: [99] }, REQUESTER)).rejects.toMatchObject({ statusCode: 400 });
         expect(tx.saveAssignees).not.toHaveBeenCalled();
+    });
+
+    test('quem já era responsável não é revalidado (inativo ou fora do grupo não trava a lista)', async () => {
+        const { assignment, repo, tx } = makeDeps({ findAssignableUsers: jest.fn(async ids => ids.filter(id => id !== 21)) });
+        await assignment.setAssignees(15, { user_assigned_ids: [20, 21, 31] }, REQUESTER);
+        expect(repo.findAssignableUsers).toHaveBeenCalledWith([31], undefined);
+        expect(tx.saveAssignees).toHaveBeenCalledWith([20, 21, 31]);
     });
 
     test('auditoria encerrada (vista dentro da trava) → 409', async () => {

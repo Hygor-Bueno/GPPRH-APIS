@@ -6,8 +6,13 @@
  * - Conferem (registrar/editar conferência, incluir não previsto): o
  *   solicitante e os responsáveis (`gapp_active_audit_user`, vários). Sem
  *   responsáveis, só o solicitante.
- * - Ids são `_user.id` (o `req.user.id`). Ver e gerar relatório continua com
- *   qualquer usuário do grupo de trabalho.
+ * - Ver (lista, detalhe, revisão e relatório): quem abriu e os responsáveis;
+ *   SYSTEM_OWNER vê todas, de todos os grupos (`viewScope`).
+ * - SYSTEM_OWNER (administrador do sistema) também age em QUALQUER auditoria,
+ *   de qualquer grupo, como se a tivesse aberto: confere, finaliza, cancela,
+ *   recontagem e responsáveis (`canManage`, `canRegisterAs`, `writeScope`).
+ *   Os demais escrevem só em auditoria do próprio grupo de trabalho.
+ * - Ids são `_user.id` (o `req.user.id`).
  *
  * @module modules/global/domain/gapp/active-audit/audit-access.rules
  */
@@ -31,6 +36,23 @@ const isRequester = (audit, userId) => sameUser(audit?.user_open_id_fk, userId);
 const isAssignee = (audit, userId) => userId != null && assigneeIds(audit).includes(Number(userId));
 
 const canRegister = (audit, userId) => isRequester(audit, userId) || isAssignee(audit, userId);
+
+const SYSTEM_OWNER = 'SYSTEM_OWNER';
+
+/** Dono do sistema (`req.user.permissions`). */
+const isSystemOwner = user => Array.isArray(user?.permissions) && user.permissions.includes(SYSTEM_OWNER);
+
+/** O que o usuário vê: SYSTEM_OWNER tudo (`{}`); os demais, só as auditorias em que estão envolvidos. */
+const viewScope = user => (isSystemOwner(user) ? {} : { involved_user_id: Number(user?.id) });
+
+/** Onde o usuário escreve: SYSTEM_OWNER em qualquer auditoria; os demais, nas do grupo dele. */
+const writeScope = (user, gappUser) => (isSystemOwner(user) ? {} : { work_group_fk: gappUser?.work_group_fk });
+
+/** Decide (finalizar, cancelar, recontar, responsáveis): quem abriu ou SYSTEM_OWNER. */
+const canManage = (audit, user) => isSystemOwner(user) || isRequester(audit, user?.id);
+
+/** Confere: quem abriu, os responsáveis ou SYSTEM_OWNER. */
+const canRegisterAs = (audit, user) => isSystemOwner(user) || canRegister(audit, user?.id);
 
 const ACCESS_ERROR = Object.freeze({
     NOT_REQUESTER: 'GAPP_AUDIT_NOT_REQUESTER',
@@ -67,6 +89,11 @@ module.exports = {
     isRequester,
     isAssignee,
     canRegister,
+    isSystemOwner,
+    viewScope,
+    writeScope,
+    canManage,
+    canRegisterAs,
     notRequesterMessage,
     NOT_ASSIGNED_MESSAGE,
     normalizeAssignees,

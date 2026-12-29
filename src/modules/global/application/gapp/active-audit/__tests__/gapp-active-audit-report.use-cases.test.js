@@ -2,10 +2,6 @@ const { GappActiveAuditReportUseCases } = require('../gapp-active-audit-report.u
 
 const AUDIT = {
     audit_id: 15, audit_name: 'Inventário <notebooks>', status_audit: 2, desc_active_class: 'Notebook', date_deadline: '2026-11-30',
-    scope: [
-        { company_code: '02', company_name: 'Frugal', branch_code: '0202', branch_name: 'Loja <1>', cost_center_code: null },
-        { company_code: '02', company_name: null, branch_code: '0203', branch_name: null, cost_center_code: '101', cost_center_name: null },
-    ],
     date_open: new Date(2026, 10, 20, 9, 5), date_finish: new Date(2026, 10, 21, 17, 0),
     user_open_name: 'Ana', user_finish_name: 'Beto',
     initial_data: { assets: [
@@ -51,7 +47,7 @@ describe('GappActiveAuditReportUseCases', () => {
         await useCases.generateReport(15, { id: 7 });
         const { html } = renderer.renderPdf.mock.calls[0][0];
         expect(html).toContain('Inventário &lt;notebooks&gt;');
-        expect(html).toContain('Frugal &gt; Loja &lt;1&gt; &gt; filial inteira; 02 &gt; 0203 &gt; 101');
+        expect(html).not.toContain('Escopo');
         expect(html).toContain('<b>Prazo:</b> 30/11/2026');
         expect(html).toContain('<b>2</b><span>Previstos</span>');
         expect(html).toContain('<b>1</b><span>Pendentes</span>');
@@ -60,6 +56,18 @@ describe('GappActiveAuditReportUseCases', () => {
         expect(html).toContain('Patrimônio P-1');
         expect(html).toContain('Divergências (1)');
         expect(html).toContain('20/11/2026 09:05 por Ana');
+    });
+
+    test('HTML: não encontrado tem situação e total próprios e não conta como conferido', async () => {
+        const items = [...AUDIT.items, { active_id_fk: 121, identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null,
+            asset_condition: null, lifecycle_status: null, is_transfer: 0, is_not_found: 1 }];
+        const { useCases, renderer } = makeDeps({ audit: { ...AUDIT, items } });
+        await useCases.generateReport(15, { id: 7 });
+        const { html } = renderer.renderPdf.mock.calls[0][0];
+        expect(html).toContain('<span class="warn">Não encontrado</span>');
+        expect(html).toContain('<b>1</b><span>Não encontrados</span>');
+        expect(html).toContain('<b>2</b><span>Conferidos</span>');
+        expect(html).toContain('<b>0</b><span>Pendentes</span>');
     });
 
     test('cancelada mostra o motivo no lugar das divergências', async () => {

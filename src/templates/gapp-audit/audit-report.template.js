@@ -13,13 +13,13 @@
 
 'use strict';
 
-const STATUS = ['Aberta', 'Em andamento', 'Finalizada', 'Cancelada'];
+const STATUS = ['Aberta', 'Em andamento', 'Finalizada', 'Cancelada', 'Em validação'];
 const CONDITION = { GOOD: 'Bom', REGULAR: 'Regular', BAD: 'Ruim', UNUSABLE: 'Inutilizável' };
 const LIFECYCLE = { IN_USE: 'Em uso', IN_STOCK: 'Em estoque', IN_MAINTENANCE: 'Em manutenção', DISCARDED: 'Descartado' };
 const IDENTIFIER = { SERIAL: 'Série', PATRIMONIO: 'Patrimônio' };
 const DIVERGENCE = {
     PENDING: 'Pendente', DUPLICATE_IDENTIFIER: 'Identificador repetido', IDENTIFIER_CONFLICT: 'Identificador em outro ativo',
-    TRANSFERRED: 'Transferido', UNEXPECTED: 'Não previsto',
+    TRANSFERRED: 'Transferido', UNEXPECTED: 'Não previsto', NOT_FOUND: 'Não encontrado',
 };
 const FONT = "'Segoe UI',Roboto,Arial,'Liberation Sans','DejaVu Sans',sans-serif";
 
@@ -44,7 +44,7 @@ h2{ font-size:11pt; margin:18px 0 6px; padding-bottom:3px; border-bottom:1px sol
 .meta{ color:#3D4751; font-size:8.5pt; margin:0; }
 .cover{ border-bottom:2px solid #1A1F24; padding-bottom:12px; }
 .badge{ display:inline-block; border:1px solid #0F4C81; color:#0F4C81; border-radius:4px; padding:1px 8px; font-weight:600; font-size:8pt; }
-.kpis{ display:grid; grid-template-columns:repeat(5,1fr); border:1px solid #C9D1D8; border-radius:6px; margin-top:12px; }
+.kpis{ display:grid; grid-template-columns:repeat(6,1fr); border:1px solid #C9D1D8; border-radius:6px; margin-top:12px; }
 .kpi{ padding:6px 10px; border-left:1px solid #C9D1D8; }
 .kpi:first-child{ border-left:0; }
 .kpi b{ display:block; font-size:14pt; }
@@ -65,14 +65,15 @@ function buildRows(audit) {
     return (audit.initial_data?.assets ?? []).map(asset => {
         const item = items.get(Number(asset.active_id));
         const transferred = Number(item?.is_transfer) === 1;
+        const notFound = Number(item?.is_not_found) === 1;
         return {
             id: asset.active_id,
             asset: [asset.brand, asset.model].filter(Boolean).join(' ') || '—',
             cls: asset.desc_active_class ?? '—',
             location: asset.dep_path || asset.dep_name || 'Sem setor',
             unexpected: asset.is_expected === false,
-            situation: !item ? 'Pendente' : transferred ? 'Transferido' : 'Conferido',
-            identifier: item ? `${IDENTIFIER[item.identifier_type] ?? item.identifier_type ?? ''} ${item.identifier_value ?? ''}`.trim() : '—',
+            situation: situationOf(item, transferred, notFound),
+            identifier: item && !notFound ? `${IDENTIFIER[item.identifier_type] ?? item.identifier_type ?? ''} ${item.identifier_value ?? ''}`.trim() : '—',
             condition: CONDITION[item?.asset_condition] ?? '—',
             lifecycle: LIFECYCLE[item?.lifecycle_status] ?? '—',
             destination: transferred ? (item.transfer_dep_path || item.transfer_dep_name || '—') : '',
@@ -81,10 +82,13 @@ function buildRows(audit) {
 }
 
 const countOf = (rows, test) => rows.filter(test).length;
+const isChecked = row => row.situation === 'Conferido' || row.situation === 'Transferido';
 
-/** Loja do escopo: "Empresa > Filial > Centro de custo" (nome do Protheus; sem nome, o código). */
-const scopeLabel = row => [row.company_name || row.company_code, row.branch_name || row.branch_code,
-    row.cost_center_code ? (row.cost_center_name || row.cost_center_code) : 'filial inteira'].join(' > ');
+function situationOf(item, transferred, notFound) {
+    if (!item) return 'Pendente';
+    if (notFound) return 'Não encontrado';
+    return transferred ? 'Transferido' : 'Conferido';
+}
 
 /** Prazo: a API já entrega 'AAAA-MM-DD' (DATE, sem fuso) → "dd/mm/aaaa"; vencido marcado. */
 function deadlineLabel(audit) {
@@ -95,13 +99,11 @@ function deadlineLabel(audit) {
 
 function renderCover(audit) {
     const cls = audit.desc_active_class || 'Todas as classes';
-    const scope = (audit.scope ?? []).map(scopeLabel).join('; ') || 'Não informado';
     const closed = audit.date_finish ? ` · encerrada em ${fmtDateTime(audit.date_finish)} por ${audit.user_finish_name ?? '—'}` : '';
     return `<section class="cover">
 <p class="meta">GAPP · Relatório da auditoria nº ${esc(audit.audit_id)}</p>
 <h1>${esc(audit.audit_name || `Auditoria nº ${audit.audit_id}`)} <span class="badge">${esc(STATUS[audit.status_audit] ?? '—')}</span></h1>
-<p class="meta"><b>Escopo:</b> ${esc(scope)}</p>
-<p class="meta"><b>Classe:</b> ${esc(cls)} · <b>Prazo:</b> ${esc(deadlineLabel(audit))}</p>
+<p class="meta"><b>Classe:</b> ${esc(cls)} · <b>Prazo:</b> ${esc(deadlineLabel(audit))}${audit.recount_round ? ` · <b>Recontagens:</b> ${esc(audit.recount_round)}` : ''}</p>
 <p class="meta">Aberta em ${esc(fmtDateTime(audit.date_open))} por ${esc(audit.user_open_name ?? '—')}${audit.assignees?.length ? ` · responsáveis: ${esc(audit.assignees.map(user => user.name).join(', '))}` : ''}${esc(closed)}</p>
 </section>`;
 }
@@ -109,7 +111,8 @@ function renderCover(audit) {
 function renderKpis(rows) {
     const kpis = [
         ['Previstos', countOf(rows, row => !row.unexpected)],
-        ['Conferidos', countOf(rows, row => row.situation !== 'Pendente')],
+        ['Conferidos', countOf(rows, isChecked)],
+        ['Não encontrados', countOf(rows, row => row.situation === 'Não encontrado')],
         ['Pendentes', countOf(rows, row => row.situation === 'Pendente')],
         ['Transferidos', countOf(rows, row => row.situation === 'Transferido')],
         ['Não previstos', countOf(rows, row => row.unexpected)],
@@ -119,7 +122,7 @@ function renderKpis(rows) {
 
 /** Conservação e ciclo de vida dos conferidos, contados por rótulo. */
 function renderSummary(rows) {
-    const checked = rows.filter(row => row.situation !== 'Pendente');
+    const checked = rows.filter(isChecked);
     const chips = labels => Object.values(labels)
         .map(label => `<span class="chip">${esc(label)}: <b>${countOf(checked, row => row.condition === label || row.lifecycle === label)}</b></span>`).join('');
     return `<h2>Resumo dos conferidos</h2>
@@ -143,7 +146,7 @@ function renderDivergences(review) {
 }
 
 function renderAssetRow(row) {
-    const situation = row.situation === 'Pendente' ? `<span class="warn">${row.situation}</span>` : row.situation;
+    const situation = isChecked(row) ? row.situation : `<span class="warn">${row.situation}</span>`;
     const destination = row.destination ? `<br><span class="muted">→ ${esc(row.destination)}</span>` : '';
     return `<tr><td>#${esc(row.id)}</td><td>${esc(row.asset)}${row.unexpected ? '<br><span class="muted">não previsto</span>' : ''}</td>
 <td>${esc(row.cls)}</td><td>${esc(row.location)}</td><td>${situation}${destination}</td>

@@ -165,9 +165,8 @@ describe('active-audit.rules', () => {
         });
     });
 
-    test('ativo não previsto: fica pendente até conferir, vira divergência e não conta como previsto', () => {
-        const { appendUnexpectedAsset, toUnexpectedAsset } = require('../active-audit.rules');
-        const initial = appendUnexpectedAsset(INITIAL, toUnexpectedAsset({ active_id: 300, brand: 'HP' }, 10));
+    test('ativo não previsto (auditoria antiga): fica pendente até conferir, vira divergência e não conta como previsto', () => {
+        const initial = { ...INITIAL, assets: [...INITIAL.assets, { active_id: 300, brand: 'HP', is_expected: false, added_by: 10 }] };
         const review = buildReview(initial, [item(300)]);
         expect(review).toMatchObject({ quantity_expected: 3, quantity_unexpected: 1, quantity_pending: 3 });
         expect(review.divergences).toContainEqual(expect.objectContaining({ type: 'UNEXPECTED', active_id: 300 }));
@@ -179,11 +178,78 @@ describe('active-audit.rules', () => {
             item(121, { is_transfer: 1, transfer_reason: 'x', transfer_origin_dep_id_fk: null, transfer_dep_id_fk: 40, transfer_dep_name: 'TI' }),
             item(122),
         ];
-        expect(buildCorrections(items)).toEqual({
+        expect(buildCorrections(items)).toMatchObject({
             transfers: [{ active_id: 121, from_dep_id: null, from_dep_path: null, to_dep_id: 40, to_dep_path: 'TI' }],
             discarded: [{ active_id: 120 }],
         });
         expect(buildReview(INITIAL, items).corrections.discarded).toHaveLength(1);
+    });
+
+    describe('não encontrado', () => {
+        const { isNotFoundItem, verifyFinalData, itemsFromFinalData, buildFinalData } = require('../active-audit.rules');
+        const notFound = item(121, { is_not_found: 1, identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null,
+            asset_condition: null, lifecycle_status: null, observations: 'Procurado no depósito' });
+
+        test('dispensa identificador, condição e ciclo de vida e limpa o resto; fica a observação', () => {
+            const { value } = normalizeRegistration({ is_not_found: 1, identifier_type: 'SERIAL', identifier_value: 'SN1',
+                asset_condition: 'GOOD', is_transfer: 1, transfer_reason: 'x', transfer_dep_id_fk: 40, observations: '  sumiu ' });
+            expect(value).toEqual({
+                identifier_type: 'SEM_IDENTIFICACAO', identifier_value: null, asset_condition: null, lifecycle_status: null,
+                additional_items: null, observations: 'sumiu', is_transfer: 0, transfer_reason: null,
+                transfer_origin_dep_id_fk: null, transfer_dep_id_fk: null, is_not_found: 1,
+            });
+            expect(normalizeRegistration({ identifier_type: 'SERIAL', identifier_value: '1', asset_condition: 'GOOD', lifecycle_status: 'IN_USE' })
+                .value.is_not_found).toBe(0);
+        });
+
+        test('revisão: conta à parte, vira divergência e não entra nos encontrados nem nas correções', () => {
+            const review = buildReview(INITIAL, [item(120), notFound]);
+            expect(review).toMatchObject({ quantity_found: 1, quantity_not_found: 1, not_found: [121], quantity_pending: 1 });
+            expect(review.conditions.GOOD).toBe(1);
+            expect(review.divergences).toContainEqual(expect.objectContaining({ type: 'NOT_FOUND', active_id: 121 }));
+            expect(review.corrections.states.map(state => state.active_id)).not.toContain(121);
+            expect(isNotFoundItem(notFound)).toBe(true);
+        });
+
+        test('final_data guarda a marca, confere e volta igual', () => {
+            const finalData = buildFinalData(15, INITIAL, [item(120), notFound]);
+            expect(finalData.quantity_not_found).toBe(1);
+            expect(verifyFinalData(finalData, [item(120), notFound])).toEqual([]);
+            expect(verifyFinalData(finalData, [item(120), { ...notFound, is_not_found: 0 }])).toHaveLength(1);
+            expect(itemsFromFinalData(15, finalData).find(row => row.active_id_fk === 121).is_not_found).toBe(1);
+        });
+    });
+
+    describe('correções de condição e ciclo de vida', () => {
+        const snap = (id, state) => ({ active_id: id, asset_condition: 'GOOD', lifecycle_status: 'IN_USE', ...state });
+
+        test('com a foto da abertura: só o que mudou, protegido pelo estado de antes', () => {
+            const assets = [snap(120), snap(121), snap(122, { asset_condition: null, lifecycle_status: null })];
+            const items = [
+                item(120, { asset_condition: 'BAD', lifecycle_status: 'IN_MAINTENANCE' }),
+                item(121, { asset_condition: 'GOOD', lifecycle_status: 'IN_USE' }),
+                item(122, { asset_condition: 'REGULAR', lifecycle_status: '' }),
+            ];
+            expect(buildCorrections(items, assets).states).toEqual([
+                { active_id: 120, guarded: true, from_condition: 'GOOD', to_condition: 'BAD', from_lifecycle: 'IN_USE', to_lifecycle: 'IN_MAINTENANCE' },
+                { active_id: 122, guarded: true, from_condition: null, to_condition: 'REGULAR', from_lifecycle: null, to_lifecycle: null },
+            ]);
+        });
+
+        test('auditoria antiga (sem a foto do estado): entra o informado, sem proteção', () => {
+            const states = buildCorrections([item(120, { asset_condition: 'GOOD', lifecycle_status: 'IN_USE' })], [{ active_id: 120 }]).states;
+            expect(states).toEqual([{ active_id: 120, guarded: false, from_condition: null, to_condition: 'GOOD', from_lifecycle: null, to_lifecycle: 'IN_USE' }]);
+        });
+
+        test('a revisão usa a foto da abertura', () => {
+            const initial = { assets: [snap(120)] };
+            expect(buildReview(initial, [item(120, { asset_condition: 'BAD' })]).corrections.states).toHaveLength(1);
+        });
+
+        test('a fotografia guarda o estado do cadastro', () => {
+            const { toSnapshotAsset } = require('../active-audit.rules');
+            expect(toSnapshotAsset({ active_id: 1, asset_condition: 'BAD', lifecycle_status: 'IN_STOCK' })).toMatchObject({ asset_condition: 'BAD', lifecycle_status: 'IN_STOCK' });
+        });
     });
 
     test('revisão conta o ciclo de vida', () => {

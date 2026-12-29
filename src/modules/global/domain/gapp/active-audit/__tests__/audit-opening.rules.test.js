@@ -1,9 +1,9 @@
 const {
-    dateKey, normalizeDeadline, normalizeScope, scopeNameError, normalizeOpenAudit, isOverdue,
+    dateKey, normalizeDeadline, normalizeOpenAudit, isOverdue,
 } = require('../audit-opening.rules');
 
 const NOW = new Date(2026, 10, 24, 15, 30);
-const BODY = { audit_name: 'Inventário', scope: [{ company_code: '02', branch_code: '0202' }] };
+const BODY = { audit_name: 'Inventário' };
 
 describe('audit-opening.rules', () => {
     test('nome obrigatório (sem espaços nas pontas) e com no máximo 150 caracteres', () => {
@@ -20,27 +20,9 @@ describe('audit-opening.rules', () => {
         expect(normalizeDeadline('24/11/2026', NOW).error).toMatch(/inválido/);
     });
 
-    test('escopo: ao menos uma loja, códigos como texto (zeros à esquerda), centro de custo opcional', () => {
-        expect(normalizeScope([]).error).toMatch(/ao menos uma loja/);
-        expect(normalizeScope([{ company_code: '02' }]).error).toMatch(/Escopo 1/);
-        expect(normalizeScope([{ company_code: ' 02 ', branch_code: '0202', cost_center_code: ' ' }]).rows)
-            .toEqual([{ company_code: '02', branch_code: '0202', cost_center_code: null }]);
-        expect(normalizeScope(Array.from({ length: 51 }, (_, i) => ({ company_code: '02', branch_code: String(i) }))).error).toMatch(/50/);
-    });
-
-    test('escopo: sem loja repetida e sem misturar filial inteira com centro de custo dela', () => {
-        const whole = { company_code: '02', branch_code: '0202' };
-        expect(normalizeScope([whole, { ...whole }]).error).toMatch(/repetida/);
-        expect(normalizeScope([whole, { ...whole, cost_center_code: '101' }]).error).toMatch(/inteira/);
-        expect(normalizeScope([{ ...whole, cost_center_code: '101' }, { ...whole, cost_center_code: '102' }]).rows).toHaveLength(2);
-    });
-
-    test('nomes do Protheus: código sem nome é recusado', () => {
-        const row = { company_code: '02', company_name: 'Frugal', branch_code: '0202', branch_name: 'Centro', cost_center_code: null };
-        expect(scopeNameError([row])).toBeNull();
-        expect(scopeNameError([{ ...row, company_name: null }])).toMatch(/Empresa 02/);
-        expect(scopeNameError([{ ...row, branch_name: null }])).toMatch(/Filial 0202/);
-        expect(scopeNameError([{ ...row, cost_center_code: '101', cost_center_name: null }])).toMatch(/Centro de custo 101/);
+    test('escopo por loja saiu: um `scope` antigo no corpo é ignorado', () => {
+        const { value } = normalizeOpenAudit({ ...BODY, scope: [{ company_code: '02', branch_code: '0202' }] }, NOW);
+        expect(value).not.toHaveProperty('scope');
     });
 
     test('filtros e active_ids: vazio = todos; com lista = sem repetição', () => {

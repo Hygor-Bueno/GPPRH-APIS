@@ -1,11 +1,29 @@
 const {
-    assigneeIds, isRequester, isAssignee, canRegister, normalizeAssignees, MAX_ASSIGNEES,
+    assigneeIds, isRequester, isAssignee, canRegister, normalizeAssignees, MAX_ASSIGNEES, isSystemOwner, viewScope, writeScope, canManage, canRegisterAs,
 } = require('../audit-access.rules');
 
 // Como vem do banco: GROUP_CONCAT dos responsáveis
 const AUDIT = { user_open_id_fk: 10, assignee_ids: '20,31' };
 
 describe('audit-access.rules', () => {
+    test('SYSTEM_OWNER decide e confere em qualquer auditoria; escreve fora do grupo', () => {
+        const owner = { id: 1, permissions: ['SYSTEM_OWNER'] };
+        expect(canManage(AUDIT, owner)).toBe(true);
+        expect(canRegisterAs(AUDIT, owner)).toBe(true);
+        expect(canManage(AUDIT, { id: 20, permissions: [] })).toBe(false);
+        expect(canRegisterAs(AUDIT, { id: 20, permissions: [] })).toBe(true);
+        expect(writeScope(owner, null)).toEqual({});
+        expect(writeScope({ id: 20 }, { work_group_fk: 5 })).toEqual({ work_group_fk: 5 });
+    });
+
+    test('escopo de leitura: SYSTEM_OWNER vê tudo; os demais, só onde estão envolvidos', () => {
+        expect(isSystemOwner({ permissions: ['GAPP_VIEW_ACTIVE_AUDIT', 'SYSTEM_OWNER'] })).toBe(true);
+        expect(isSystemOwner({ permissions: ['GAPP_VIEW_ACTIVE_AUDIT'] })).toBe(false);
+        expect(isSystemOwner({})).toBe(false);
+        expect(viewScope({ id: 1, permissions: ['SYSTEM_OWNER'] })).toEqual({});
+        expect(viewScope({ id: '10', permissions: [] })).toEqual({ involved_user_id: 10 });
+    });
+
     test('quem abriu é o solicitante (id como texto também vale)', () => {
         expect(isRequester(AUDIT, 10)).toBe(true);
         expect(isRequester(AUDIT, '10')).toBe(true);
