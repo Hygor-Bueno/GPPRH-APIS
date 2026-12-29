@@ -116,6 +116,19 @@ describe('CBPP — casos de uso', () => {
         { api: 'creditos', environment: 'producao', covered_from: '2026-12-01', settled_until: '2026-12-18', last_capture: '2026-12-28T07:00:00Z' },
         { api: 'debitos', environment: 'producao', covered_from: '2026-12-01', settled_until: '2026-12-18', last_capture: '2026-12-28T07:00:00Z' }];
 
+    test('comparação: toda regra tem texto para leigo ou é da Receita, e o esperado sai do SQL certo', () => {
+        const { ISSUE_RULES, expectedCbsSql } = require('../domain/cbpp-issues.rules');
+        for (const [code, rule] of Object.entries(ISSUE_RULES)) {
+            if (!rule.per_note) expect([code, Boolean(rule.explain), rule.outcomes?.length]).toEqual([code, true, 2]);
+            if (rule.compare) expect([code, typeof rule.expected_label]).toEqual([code, 'string']);
+        }
+        expect(expectedCbsSql(true)).toContain("WHEN 'drink_reduced' THEN base * rate / 100");
+        expect(expectedCbsSql(true)).toContain("WHEN 'transfer_taxed' THEN 0");
+        expect(expectedCbsSql(true)).toContain("WHEN 'rfb_less' THEN coalesce(rfb_cbs, 0)");
+        expect(expectedCbsSql(true)).not.toContain('no_scenario');
+        expect(expectedCbsSql(false)).not.toContain('rfb_cbs');
+    });
+
     test('mart anterior à Receita continua funcionando', async () => {
         const query = jest.fn().mockResolvedValue([]);
         const uc = new CbppUseCases({ query, readManifest: async () => ({ generated_at: 'x', columns: {} }) });

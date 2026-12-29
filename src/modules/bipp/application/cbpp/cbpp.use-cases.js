@@ -15,7 +15,7 @@
  */
 
 const { buildWhere } = require('./cbpp-filters');
-const { ISSUE_RULES, ISSUE_CODES, wrongRates, isActive, projectRate } = require('../../domain/cbpp-issues.rules');
+const { ISSUE_RULES, ISSUE_CODES, wrongRates, isActive, projectRate, expectedCbsSql, TRANSFER_CGOS } = require('../../domain/cbpp-issues.rules');
 
 const DATASET = 'cbpp';
 const DEFAULT_PAGE_SIZE = 50;
@@ -50,6 +50,13 @@ function trendWeeks(lastDate) {
     const monday = last - ((new Date(last).getUTCDay() + 6) % 7) * DAY;
     return Array.from({ length: TREND_WEEKS }, (_, i) => isoDay(monday - (TREND_WEEKS - 1 - i) * 7 * DAY));
 }
+
+/** Transferência entre lojas: repete na lista a mercadoria que já apareceu na compra. */
+const TRANSFER = `source = 'entry' AND cgo IN (${TRANSFER_CGOS.join(', ')})`;
+
+/** As partes da conta, para a tela mostrar passo a passo. `full_cbs` = base × alíquota, antes da redução. */
+const accountSql = expected => `sum(item_value) AS item_value, sum(base * rate / 100) AS full_cbs, sum(${expected}) AS expected_cbs,
+                   min(rate) AS rate_min, max(rate) AS rate_max, min(reduction) AS reduction_min, max(reduction) AS reduction_max`;
 
 class CbppUseCases {
     /**
@@ -106,6 +113,7 @@ class CbppUseCases {
      */
     async getSummary(f) {
         return this.cached('summary', JSON.stringify(f), async () => {
+            const expected = expectedCbsSql(await this.hasRfb());
             const entries = buildWhere(f);
             const sales = buildWhere(f, { dateColumn: 'sale_date', supplier: false });
             const [range] = await this.query("SELECT strftime(max(sale_date), '%Y-%m-%d') AS last_date FROM cbpp.fact_sales");
@@ -121,7 +129,7 @@ class CbppUseCases {
                               FROM cbpp.fact_sales ${sales.sql}`, sales.params),
                 this.query(`SELECT rule, source, sum(items)::BIGINT AS items, count(DISTINCT ${NOTE}) AS notes,
                                    count(DISTINCT store_id) AS stores, count(DISTINCT product_id) AS products,
-                                   sum(base) AS base, sum(cbs) AS cbs, sum(impact) AS impact,
+                                   sum(base) AS base, sum(cbs) AS cbs, sum(${expected}) AS expected_cbs, sum(impact) AS impact,
                                    strftime(min(ref_date), '%Y-%m-%d') AS first_date,
                                    strftime(max(ref_date), '%Y-%m-%d') AS last_date
                               FROM cbpp.fact_issues ${entries.sql}
@@ -226,25 +234,31 @@ class CbppUseCases {
         const search = options.q ? normalize(options.q) : '';
 
         return this.cached('issues', JSON.stringify([f, rule, source, group, page, pageSize, search]), async () => {
-            const rfbCbs = await this.hasRfb() ? 'rfb_cbs' : 'NULL::DOUBLE';
+            const hasRfb = await this.hasRfb();
+            const rfbCbs = hasRfb ? 'rfb_cbs' : 'NULL::DOUBLE';
+            const expected = expectedCbsSql(hasRfb);
             const where = buildWhere(f);
             const conds = ['rule = ?', 'source = ?', ...where.conds];
             const params = [rule, source, ...where.params];
             if (search) { conds.push(`contains(${SEARCH}, ?)`); params.push(search); }
             const filtered = `WITH f AS (SELECT * FROM cbpp.fact_issues WHERE ${conds.join(' AND ')})`;
 
-            const body = group ? this.groupSql(GROUPS[group], rfbCbs) : `
+            const body = group ? this.groupSql(GROUPS[group], rfbCbs, expected) : `
                 SELECT strftime(ref_date, '%Y-%m-%d') AS ref_date, store_id, store_name, supplier_id, supplier_name,
                        invoice, series, access_key, cgo, cgo_name, item, product_id, product_name, ncm,
-                       scenario_id, scenario_name, items, item_value, base, rate, reduction, cbs, ${rfbCbs} AS rfb_cbs, impact
+                       scenario_id, scenario_name, items, item_value, base, rate, reduction, cbs, ${rfbCbs} AS rfb_cbs, impact,
+                       base * rate / 100 AS full_cbs, ${expected} AS expected_cbs
                   FROM f
-                 ORDER BY abs(impact) DESC NULLS LAST, base DESC, ref_date DESC, store_id, invoice, item, product_id`;
+                 ORDER BY abs(impact) DESC NULLS LAST, base DESC, item_value DESC NULLS LAST, ref_date DESC, store_id, invoice, item, product_id`;
 
             const [rows, [total]] = await Promise.all([
                 this.query(`${filtered} ${body} LIMIT ? OFFSET ?`, [...params, pageSize + 1, (page - 1) * pageSize]),
                 this.query(`${filtered} SELECT ${group ? `count(DISTINCT ${GROUPS[group].key})` : 'count(*)'} AS rows, coalesce(sum(items), 0)::BIGINT AS items,
                                    count(DISTINCT ${NOTE}) AS notes, coalesce(sum(base), 0) AS base,
-                                   coalesce(sum(cbs), 0) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact FROM f`, params),
+                                   coalesce(sum(cbs), 0) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact,
+                                   count(*) FILTER (WHERE ${TRANSFER}) AS transfer_items,
+                                   coalesce(sum(impact) FILTER (WHERE ${TRANSFER}), 0) AS transfer_impact,
+                                   ${accountSql(expected)} FROM f`, params),
             ]);
             return {
                 ...ISSUE_RULES[rule], rule, source, group: group || 'item', page, page_size: pageSize,
@@ -253,12 +267,13 @@ class CbppUseCases {
         });
     }
 
-    groupSql({ key, label }, rfbCbs) {
+    groupSql({ key, label }, rfbCbs, expected) {
         return `
-            SELECT ${key} AS id, any_value(${label}) AS name, sum(items)::BIGINT AS items,
-                   count(DISTINCT ${NOTE}) AS notes, sum(base) AS base, sum(cbs) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact
+            SELECT ${key} AS id, any_value(${label}) AS name, any_value(ncm) AS ncm, sum(items)::BIGINT AS items,
+                   count(DISTINCT ${NOTE}) AS notes, sum(base) AS base, sum(cbs) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact,
+                   ${accountSql(expected)}
               FROM f GROUP BY ${key}
-             ORDER BY abs(sum(impact)) DESC NULLS LAST, sum(base) DESC, id`;
+             ORDER BY abs(sum(impact)) DESC NULLS LAST, sum(base) DESC, sum(item_value) DESC NULLS LAST, id`;
     }
 }
 
