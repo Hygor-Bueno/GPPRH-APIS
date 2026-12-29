@@ -25,6 +25,8 @@ function makeTx(overrides = {}) {
         insertItem: jest.fn().mockResolvedValue({ insertId: 1 }),
         updateItem: jest.fn().mockResolvedValue({ updated: 1 }),
         updateStatus: jest.fn().mockResolvedValue({ updated: 1 }),
+        insertNotifications: jest.fn(async notices => notices.map((notice, index) => ({ ...notice, id: index + 1 }))),
+        findAssigneeIds: jest.fn().mockResolvedValue([]),
         listItems: jest.fn().mockResolvedValue([]),
         findIdentifierHistory: jest.fn().mockResolvedValue([]),
         closeAudit: jest.fn().mockResolvedValue({ updated: 1 }),
@@ -41,6 +43,10 @@ function makeTx(overrides = {}) {
         ...overrides,
     };
 }
+
+/** Finalizar só EM VALIDAÇÃO. */
+const validatingTx = (overrides = {}) =>
+    makeTx({ audit: { audit_id: 15, status_audit: AUDIT_STATUS.VALIDATING, initial_data: INITIAL }, ...overrides });
 
 function makeDeps({ repository = {}, tx = makeTx(), gappUser = GAPP_USER } = {}) {
     const repo = {
@@ -71,14 +77,40 @@ describe('GappActiveAuditUseCases', () => {
         await expect(useCases.listAudits({}, CURRENT_USER)).rejects.toMatchObject({ statusCode: 404 });
     });
 
-    test('lista sempre no grupo do usuário, nunca o da query', async () => {
+    test('lista só as auditorias em que o usuário está, nunca o escopo da query', async () => {
         const { useCases, repo } = makeDeps();
-        const result = await useCases.listAudits({ work_group_fk: 999, page: 2 }, CURRENT_USER);
-        expect(repo.list).toHaveBeenCalledWith({ work_group_fk: 5, page: 2 });
+        const result = await useCases.listAudits({ work_group_fk: 999, involved_user_id: 1, page: 2 }, CURRENT_USER);
+        expect(repo.list).toHaveBeenCalledWith({ page: 2, involved_user_id: 10 });
         expect(result.items[0].status_label).toBe('ABERTA');
         expect(repo.findAuditUsers).toHaveBeenCalledWith([15]);
         expect(result.items[0].assignees).toEqual([{ user_id: 20, name: 'Bia', file_id: null }]);
         expect(result.items[0]).not.toHaveProperty('scope');
+    });
+
+    describe('quem vê', () => {
+        const OWNER = { id: 1, permissions: ['SYSTEM_OWNER'] };
+
+        test('SYSTEM_OWNER lista todas, de todos os grupos, mesmo sem cadastro no GAPP', async () => {
+            const { useCases, repo } = makeDeps({ gappUser: null });
+            await useCases.listAudits({ page: 1 }, OWNER);
+            expect(repo.list).toHaveBeenCalledWith({ page: 1 });
+        });
+
+        test('detalhe e revisão usam o mesmo escopo; fora dele é 404', async () => {
+            const { useCases, repo } = makeDeps();
+            await useCases.getAuditById(15, CURRENT_USER);
+            expect(repo.findById).toHaveBeenCalledWith(15, { involved_user_id: 10 });
+            await useCases.getAuditById(15, OWNER);
+            expect(repo.findById).toHaveBeenLastCalledWith(15, {});
+            repo.findById.mockResolvedValue(null);
+            await expect(useCases.getReview(15, CURRENT_USER)).rejects.toMatchObject({ statusCode: 404 });
+        });
+
+        test('escrever continua preso ao grupo de trabalho', async () => {
+            const { useCases, repo } = makeDeps();
+            await useCases.registerItem(15, ITEM, CURRENT_USER);
+            expect(repo.findById).toHaveBeenCalledWith(15, { work_group_fk: 5 });
+        });
     });
 
     test('detalhe: prazo como AAAA-MM-DD e vencido só em aberta/em andamento', async () => {
@@ -333,7 +365,7 @@ describe('GappActiveAuditUseCases', () => {
 
     describe('finishAudit', () => {
         test('consolida, confere o gravado, fecha como FINALIZADA e limpa a temporária', async () => {
-            const tx = makeTx({ listItems: jest.fn().mockResolvedValue([ITEM]) });
+            const tx = validatingTx({ listItems: jest.fn().mockResolvedValue([ITEM]) });
             const { useCases } = makeDeps({ tx });
             await useCases.finishAudit(15, {}, CURRENT_USER);
 
@@ -347,23 +379,15 @@ describe('GappActiveAuditUseCases', () => {
             expect(tx.deleteItems).toHaveBeenCalled();
         });
 
-        test('sem apply_corrections: não mexe no cadastro e registra que não aplicou', async () => {
-            const tx = makeTx({ listItems: jest.fn().mockResolvedValue([{ ...ITEM, lifecycle_status: 'DISCARDED' }]) });
-            const { useCases } = makeDeps({ tx });
-            await useCases.finishAudit(15, { apply_corrections: 'true' }, CURRENT_USER);
-            expect(tx.applyCorrections).not.toHaveBeenCalled();
-            expect(tx.closeAudit.mock.calls[0][0].finalData.corrections).toEqual({ applied: false });
-        });
-
-        test('com apply_corrections: transferido muda de setor e descartado fica inativo, antes de fechar', async () => {
+        test('sempre corrige o cadastro (o apply_corrections antigo é ignorado): transferido muda de setor e descartado fica inativo, antes de fechar', async () => {
             const transferred = {
                 ...ITEM, active_id_fk: 121, identifier_value: 'SN2', is_transfer: 1, transfer_reason: 'x',
                 transfer_origin_dep_id_fk: 30, transfer_dep_id_fk: 40, transfer_dep_path: 'Frugal > Loja > TI',
             };
             const items = [{ ...ITEM, lifecycle_status: 'DISCARDED' }, transferred];
-            const tx = makeTx({ listItems: jest.fn().mockResolvedValue(items) });
+            const tx = validatingTx({ listItems: jest.fn().mockResolvedValue(items) });
             const { useCases } = makeDeps({ tx });
-            await useCases.finishAudit(15, { apply_corrections: true }, CURRENT_USER);
+            await useCases.finishAudit(15, { apply_corrections: false }, CURRENT_USER);
             expect(tx.applyCorrections).toHaveBeenCalledWith({
                 transfers: [expect.objectContaining({ active_id: 121, from_dep_id: 30, to_dep_id: 40 })],
                 discarded: [{ active_id: 120 }],
@@ -380,7 +404,7 @@ describe('GappActiveAuditUseCases', () => {
         });
 
         test('final_data gravado diferente → erro e NÃO limpa (rollback)', async () => {
-            const tx = makeTx({
+            const tx = validatingTx({
                 listItems: jest.fn().mockResolvedValue([ITEM]),
                 getFinalData: jest.fn().mockResolvedValue({ items: [] }),
             });
@@ -391,7 +415,7 @@ describe('GappActiveAuditUseCases', () => {
         });
 
         test('apagou quantidade diferente da consolidada → erro (rollback)', async () => {
-            const tx = makeTx({
+            const tx = validatingTx({
                 listItems: jest.fn().mockResolvedValue([ITEM]),
                 deleteItems: jest.fn().mockResolvedValue({ deleted: 2 }),
             });
@@ -401,7 +425,7 @@ describe('GappActiveAuditUseCases', () => {
         });
 
         test('identificador repetido na auditoria impede a finalização', async () => {
-            const tx = makeTx({ listItems: jest.fn().mockResolvedValue([ITEM, { ...ITEM, active_id_fk: 121 }]) });
+            const tx = validatingTx({ listItems: jest.fn().mockResolvedValue([ITEM, { ...ITEM, active_id_fk: 121 }]) });
             const { useCases } = makeDeps({ tx });
             await expect(useCases.finishAudit(15, {}, CURRENT_USER)).rejects.toMatchObject({ statusCode: 409 });
             expect(tx.closeAudit).not.toHaveBeenCalled();
@@ -409,13 +433,13 @@ describe('GappActiveAuditUseCases', () => {
         });
 
         test('auditoria já finalizada → 409', async () => {
-            const tx = makeTx({ audit: { audit_id: 15, status_audit: AUDIT_STATUS.FINISHED, initial_data: INITIAL } });
+            const tx = validatingTx({ audit: { audit_id: 15, status_audit: AUDIT_STATUS.FINISHED, initial_data: INITIAL } });
             const { useCases } = makeDeps({ tx });
             await expect(useCases.finishAudit(15, {}, CURRENT_USER)).rejects.toMatchObject({ statusCode: 409 });
         });
 
         test('status mudou no meio (UPDATE não afetou) → 409 e não limpa', async () => {
-            const tx = makeTx({ closeAudit: jest.fn().mockResolvedValue({ updated: 0 }) });
+            const tx = validatingTx({ closeAudit: jest.fn().mockResolvedValue({ updated: 0 }) });
             const { useCases } = makeDeps({ tx });
             await expect(useCases.finishAudit(15, {}, CURRENT_USER)).rejects.toMatchObject({ statusCode: 409 });
             expect(tx.deleteItems).not.toHaveBeenCalled();
@@ -423,7 +447,7 @@ describe('GappActiveAuditUseCases', () => {
     });
 
     test('cancelamento fecha como CANCELADA com o motivo e limpa a temporária', async () => {
-        const tx = makeTx({ listItems: jest.fn().mockResolvedValue([ITEM]) });
+        const tx = validatingTx({ listItems: jest.fn().mockResolvedValue([ITEM]) });
         const { useCases } = makeDeps({ tx });
         await useCases.cancelAudit(15, { reason: 'aberta por engano' }, CURRENT_USER);
         expect(tx.closeAudit).toHaveBeenCalledWith(expect.objectContaining({

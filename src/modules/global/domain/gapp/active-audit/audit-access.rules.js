@@ -6,8 +6,10 @@
  * - Conferem (registrar/editar conferência, incluir não previsto): o
  *   solicitante e os responsáveis (`gapp_active_audit_user`, vários). Sem
  *   responsáveis, só o solicitante.
- * - Ids são `_user.id` (o `req.user.id`). Ver e gerar relatório continua com
- *   qualquer usuário do grupo de trabalho.
+ * - Ver (lista, detalhe, revisão e relatório): quem abriu e os responsáveis;
+ *   SYSTEM_OWNER vê todas, de todos os grupos (`viewScope`). Escrever continua
+ *   preso ao grupo de trabalho do usuário.
+ * - Ids são `_user.id` (o `req.user.id`).
  *
  * @module modules/global/domain/gapp/active-audit/audit-access.rules
  */
@@ -31,6 +33,14 @@ const isRequester = (audit, userId) => sameUser(audit?.user_open_id_fk, userId);
 const isAssignee = (audit, userId) => userId != null && assigneeIds(audit).includes(Number(userId));
 
 const canRegister = (audit, userId) => isRequester(audit, userId) || isAssignee(audit, userId);
+
+const SYSTEM_OWNER = 'SYSTEM_OWNER';
+
+/** Dono do sistema (`req.user.permissions`). */
+const isSystemOwner = user => Array.isArray(user?.permissions) && user.permissions.includes(SYSTEM_OWNER);
+
+/** O que o usuário vê: SYSTEM_OWNER tudo (`{}`); os demais, só as auditorias em que estão envolvidos. */
+const viewScope = user => (isSystemOwner(user) ? {} : { involved_user_id: Number(user?.id) });
 
 const ACCESS_ERROR = Object.freeze({
     NOT_REQUESTER: 'GAPP_AUDIT_NOT_REQUESTER',
@@ -67,6 +77,8 @@ module.exports = {
     isRequester,
     isAssignee,
     canRegister,
+    isSystemOwner,
+    viewScope,
     notRequesterMessage,
     NOT_ASSIGNED_MESSAGE,
     normalizeAssignees,

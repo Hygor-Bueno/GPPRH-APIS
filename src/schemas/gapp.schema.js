@@ -535,6 +535,8 @@ const listIdentifierTypeQuerySchema = { status: { type: 'number', enum: [0, 1] }
 
 // Finalização: `apply_corrections` = aplicar no cadastro (gapp_active) as
 // transferências (used_in) e os descartes (status_active = 0) da conferência.
+// `apply_corrections` não muda mais nada (a finalização sempre corrige o cadastro);
+// segue aceito para o front antigo não receber 400 durante a publicação.
 const finishActiveAuditSchema = {
     apply_corrections: { type: 'boolean' },
 };
@@ -547,7 +549,7 @@ const listActiveAuditQuerySchema = {
     audit_id:     { type: 'number', min: 1 },
     active_id:    { type: 'number', min: 1 },
     audit_name:   { type: 'string', maxLength: 150 },
-    status_audit: { type: 'number', enum: [0, 1, 2, 3] },
+    status_audit: { type: 'number', enum: [0, 1, 2, 3, 4] },
     date_start:   { type: 'string', pattern: DATE_PATTERN },
     date_end:     { type: 'string', pattern: DATE_PATTERN },
     page:         { type: 'number', min: 1 },

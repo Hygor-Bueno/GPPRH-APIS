@@ -78,9 +78,9 @@ function normalizeOpenAudit(data = {}, now = new Date(), requesterId = null) {
     return { value: { name, deadline: deadline.value, filters: filters.filters, active_ids: ids.ids, assignees: assignees.value } };
 }
 
-/** Prazo vencido: aberta/em andamento com prazo antes de hoje. */
+/** Prazo vencido: aberta, em andamento ou em validação (não encerrada) com prazo antes de hoje. */
 const isOverdue = (audit, now = new Date()) =>
-    [0, 1].includes(Number(audit?.status_audit)) && audit?.date_deadline != null && dateKey(audit.date_deadline) < dateKey(now);
+    [0, 1, 4].includes(Number(audit?.status_audit)) && audit?.date_deadline != null && dateKey(audit.date_deadline) < dateKey(now);
 
 module.exports = {
     dateKey,

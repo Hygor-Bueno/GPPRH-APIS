@@ -13,7 +13,7 @@
 
 'use strict';
 
-const STATUS = ['Aberta', 'Em andamento', 'Finalizada', 'Cancelada'];
+const STATUS = ['Aberta', 'Em andamento', 'Finalizada', 'Cancelada', 'Em validação'];
 const CONDITION = { GOOD: 'Bom', REGULAR: 'Regular', BAD: 'Ruim', UNUSABLE: 'Inutilizável' };
 const LIFECYCLE = { IN_USE: 'Em uso', IN_STOCK: 'Em estoque', IN_MAINTENANCE: 'Em manutenção', DISCARDED: 'Descartado' };
 const IDENTIFIER = { SERIAL: 'Série', PATRIMONIO: 'Patrimônio' };
@@ -103,7 +103,7 @@ function renderCover(audit) {
     return `<section class="cover">
 <p class="meta">GAPP · Relatório da auditoria nº ${esc(audit.audit_id)}</p>
 <h1>${esc(audit.audit_name || `Auditoria nº ${audit.audit_id}`)} <span class="badge">${esc(STATUS[audit.status_audit] ?? '—')}</span></h1>
-<p class="meta"><b>Classe:</b> ${esc(cls)} · <b>Prazo:</b> ${esc(deadlineLabel(audit))}</p>
+<p class="meta"><b>Classe:</b> ${esc(cls)} · <b>Prazo:</b> ${esc(deadlineLabel(audit))}${audit.recount_round ? ` · <b>Recontagens:</b> ${esc(audit.recount_round)}` : ''}</p>
 <p class="meta">Aberta em ${esc(fmtDateTime(audit.date_open))} por ${esc(audit.user_open_name ?? '—')}${audit.assignees?.length ? ` · responsáveis: ${esc(audit.assignees.map(user => user.name).join(', '))}` : ''}${esc(closed)}</p>
 </section>`;
 }

@@ -47,7 +47,7 @@ class GappActiveAuditIdentifyUseCases {
     async _scope(auditId, currentUser) {
         const gappUser = await this.userRepository.findAuthByAccessCode(currentUser?.id);
         if (!gappUser) throw new AppError('Usuário autenticado não está cadastrado no GAPP (access_code não localizado)', 404);
-        const audit = await this.repository.findById(Number(auditId), gappUser.work_group_fk);
+        const audit = await this.repository.findById(Number(auditId), { work_group_fk: gappUser.work_group_fk });
         if (!audit) throw new AppError('Auditoria não encontrada.', 404);
         return audit;
     }

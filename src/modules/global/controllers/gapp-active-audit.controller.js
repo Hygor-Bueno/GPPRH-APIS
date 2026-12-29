@@ -5,6 +5,11 @@ const { GappActiveAuditIdentifyUseCases } = require('../application/gapp/active-
 const { MysqlActiveIdentifierRepository } = require('../infrastructure/gapp/mysql-active-identifier.repository');
 const { MysqlIdentifierTypeRepository } = require('../infrastructure/gapp/mysql-identifier-type.repository');
 const { GappActiveAuditAssignmentUseCases } = require('../application/gapp/active-audit/gapp-active-audit-assignment.use-cases');
+const { AuditEvents } = require('../application/gapp/active-audit/audit-events');
+const { HttpAuditEventPublisher } = require('../infrastructure/gapp/http-audit-event.publisher');
+const { GappAuditNotificationUseCases } = require('../application/gapp/active-audit/gapp-audit-notification.use-cases');
+const { MysqlAuditNotificationRepository } = require('../infrastructure/gapp/mysql-audit-notification.repository');
+const { GappActiveAuditRecountUseCases } = require('../application/gapp/active-audit/gapp-active-audit-recount.use-cases');
 const { GappActiveAuditReportUseCases } = require('../application/gapp/active-audit/gapp-active-audit-report.use-cases');
 const { PuppeteerTaskDossierRenderer } = require('../infrastructure/gtpp/puppeteer-task-dossier.renderer');
 const { respond } = require('../../../utils/respond');
@@ -13,13 +18,22 @@ const useCases = new GappActiveAuditUseCases({
     repository: new MysqlActiveAuditRepository(),
     userRepository: new MysqlGappUserRepository(),
     typeRepository: new MysqlIdentifierTypeRepository(),
+    // Avisos (sino) e atualização da tela aberta, pelo WebSocket, depois do commit
+    events: new AuditEvents({ publisher: new HttpAuditEventPublisher() }),
 });
+
+const notificationUseCases = new GappAuditNotificationUseCases({ repository: new MysqlAuditNotificationRepository() });
 
 const identifyUseCases = new GappActiveAuditIdentifyUseCases({
     repository: new MysqlActiveAuditRepository(),
     identifierRepository: new MysqlActiveIdentifierRepository(),
     userRepository: new MysqlGappUserRepository(),
     typeRepository: new MysqlIdentifierTypeRepository(),
+});
+
+const recountUseCases = new GappActiveAuditRecountUseCases({
+    auditUseCases: useCases,
+    repository: new MysqlActiveAuditRepository(),
 });
 
 const assignmentUseCases = new GappActiveAuditAssignmentUseCases({
@@ -108,8 +122,8 @@ async function updateItem(req, res) {
 }
 
 /**
- * PATCH /gapp/active-audit/:id/finish — Body: { apply_corrections? }
- * Consolida, confere e limpa a temporária; com `apply_corrections`, corrige o cadastro dos ativos.
+ * PATCH /gapp/active-audit/:id/finish — sem corpo.
+ * Consolida, confere e limpa a temporária; corrige o cadastro dos ativos com o que foi encontrado.
  */
 async function finishAudit(req, res) {
     const result = await useCases.finishAudit(req.params.id, req.body ?? {}, req.user);
@@ -119,6 +133,24 @@ async function finishAudit(req, res) {
 /** PATCH /gapp/active-audit/:id/cancel — Body: { reason? } */
 async function cancelAudit(req, res) {
     const result = await useCases.cancelAudit(req.params.id, req.body ?? {}, req.user);
+    return respond.ok(res, result);
+}
+
+/** PATCH /gapp/active-audit/:id/recount — não encontrados voltam a pendente (só em validação, só quem abriu). */
+async function requestRecount(req, res) {
+    const result = await recountUseCases.requestRecount(req.params.id, req.user);
+    return respond.ok(res, result);
+}
+
+/** GET /gapp/active-audit/notifications — avisos não lidos do usuário (não marca nada). */
+async function listNotifications(req, res) {
+    const result = await notificationUseCases.listUnread(req.user);
+    return respond.ok(res, result);
+}
+
+/** PATCH /gapp/active-audit/notifications/read — Body: { ids: number[] } (idempotente). */
+async function markNotificationsRead(req, res) {
+    const result = await notificationUseCases.markRead(req.body ?? {}, req.user);
     return respond.ok(res, result);
 }
 
@@ -136,7 +168,7 @@ async function setAssignees(req, res) {
 
 module.exports = {
     listAudits, getAuditById, getReview, openAudit,
-    registerItem, updateItem, finishAudit, cancelAudit,
+    registerItem, updateItem, finishAudit, cancelAudit, requestRecount,
     identifyAsset, downloadAuditReport,
-    listAssignableUsers, setAssignees,
+    listAssignableUsers, setAssignees, listNotifications, markNotificationsRead,
 };

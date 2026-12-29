@@ -21,10 +21,12 @@ const {
     sqlIdentifierHistory, sqlLockAudit, sqlGetAuditItem, sqlGetActiveLocation, sqlFindItemByIdentifier, buildFindItemByIdentifierParams,
     sqlInsertAuditItem, buildInsertAuditItemParams,
     sqlUpdateAuditItem, buildUpdateAuditItemParams,
-    sqlUpdateAuditStatus, sqlCloseAudit, sqlGetFinalData, sqlDeleteAuditItems,
+    sqlUpdateAuditStatus, sqlCloseAudit, sqlGetFinalData, sqlDeleteAuditItems, sqlStartRecount, sqlDeleteAuditItemsOf,
     sqlMoveActive, sqlDeactivateActives, sqlUpdateActiveState, sqlListAssignableUsers, sqlFindAssignableUsers,
     sqlListAuditUsers, sqlInsertAuditUsers, sqlDeleteAuditUsersExcept, sqlDeleteAllAuditUsers,
 } = require('../../repositories/mysql/gapp-active-audit.queries');
+const { sqlListAssigneeIds } = require('../../repositories/mysql/gapp-audit-notification.queries');
+const { insertNotifications } = require('./mysql-audit-notification.repository');
 
 /** Grava a lista de responsáveis: tira quem saiu e inclui quem entrou (quem fica mantém o date_link). */
 async function saveAuditUsers(conn, auditId, userIds) {
@@ -43,6 +45,7 @@ const parseAudit = row => row && ({
     ...row,
     initial_data: parseJson(row.initial_data),
     ...(Object.prototype.hasOwnProperty.call(row, 'final_data') ? { final_data: parseJson(row.final_data) } : {}),
+    ...(Object.prototype.hasOwnProperty.call(row, 'recount_data') ? { recount_data: parseJson(row.recount_data) } : {}),
 });
 
 const parseItem = row => row && { ...row, additional_items: parseJson(row.additional_items) };
@@ -126,12 +129,16 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
         }
     }
 
-    /** Cabeçalho e responsáveis na mesma transação. */
-    createAudit({ audit, assignees = [] }) {
+    /**
+     * Cabeçalho, responsáveis e os avisos de quem entrou, na mesma transação.
+     * `notices` chegam sem `audit_id` (a auditoria ainda não existia).
+     */
+    createAudit({ audit, assignees = [], notices = [] }) {
         return this._inTransaction(async conn => {
             const [result] = await conn.query(sqlInsertAudit(), buildInsertAuditParams(audit));
             if (assignees.length) await saveAuditUsers(conn, result.insertId, assignees);
-            return { insertId: result.insertId };
+            const saved = await insertNotifications(conn, notices.map(notice => ({ ...notice, audit_id: result.insertId })));
+            return { insertId: result.insertId, notices: saved };
         });
     }
 
@@ -168,8 +175,9 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
         return { items: rows, total, page: Number(filters.page) || 1, limit: Number(filters.limit) || 20 };
     }
 
-    async findById(auditId, workGroupFk) {
-        const [rows] = await this._query(sqlGetAuditById(), [auditId, workGroupFk]);
+    async findById(auditId, scope = {}) {
+        const { sql, params } = sqlGetAuditById(auditId, scope);
+        const [rows] = await this._query(sql, params);
         return parseAudit(rows[0]) ?? null;
     }
 
@@ -251,6 +259,17 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
                 await saveAuditUsers(conn, auditId, userIds);
             },
 
+            /** Responsáveis como estão agora (antes de trocar a lista). */
+            async findAssigneeIds() {
+                const [rows] = await conn.query(sqlListAssigneeIds(), [auditId]);
+                return rows.map(row => Number(row.user_id));
+            },
+
+            /** Avisos na transação da ação; devolve cada um com o `id` gravado. */
+            insertNotifications(notices) {
+                return insertNotifications(conn, notices);
+            },
+
             async updateStatus(from, to) {
                 const [result] = await conn.query(sqlUpdateAuditStatus(), [to, auditId, from]);
                 return { updated: result.affectedRows };
@@ -301,6 +320,14 @@ class MysqlActiveAuditRepository extends ActiveAuditRepositoryPort {
             async deleteItems() {
                 const [result] = await conn.query(sqlDeleteAuditItems(), [auditId]);
                 return { deleted: result.affectedRows };
+            },
+
+            /** Recontagem: os não encontrados voltam a pendente e a auditoria a EM ANDAMENTO (só se estava EM VALIDAÇÃO). */
+            async startRecount({ recountData, activeIds }) {
+                const [result] = await conn.query(sqlStartRecount(), [JSON.stringify(recountData), auditId]);
+                if (!result.affectedRows) return { updated: 0, deleted: 0 };
+                const [removed] = await conn.query(sqlDeleteAuditItemsOf(), [auditId, activeIds]);
+                return { updated: result.affectedRows, deleted: removed.affectedRows };
             },
         };
     }

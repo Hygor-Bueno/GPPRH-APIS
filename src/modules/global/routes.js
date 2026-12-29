@@ -3063,13 +3063,17 @@ router.delete('/gapp/asset-term-template/:id/logo',
 // gapp_active_audit_temp (uma conferência por ativo enquanto a auditoria está
 // aberta — limpa na finalização/cancelamento, depois de consolidada e conferida
 // no final_data). O cadastro em gapp_active nunca é alterado.
-// Status: 0 ABERTA · 1 EM ANDAMENTO · 2 FINALIZADA · 3 CANCELADA.
+// Status: 0 ABERTA · 1 EM ANDAMENTO · 4 EM VALIDAÇÃO · 2 FINALIZADA · 3 CANCELADA.
+// Sem pendentes vira EM VALIDAÇÃO sozinha (conferências travadas); recontagem volta os
+// não encontrados a pendente e a auditoria a EM ANDAMENTO (gapp_active_audit.recount_data).
 // Usuários gravados são do sistema (_user.id). DDL: gapp-active-audit-deploy.sql (rev. 6, fora do repo)
 // Finalizar/cancelar: só quem abriu. Conferir: quem abriu e os responsáveis (gapp_active_audit_user).
 
 /**
  * @route GET /gapp/active-audit
- * @description Histórico de auditorias do grupo de trabalho do usuário, com paginação.
+ * @description Histórico de auditorias, com paginação: só as que o usuário abriu ou em que é
+ * responsável; SYSTEM_OWNER vê todas, de todos os grupos. O mesmo vale para /:id, /:id/review
+ * e /:id/report (fora do escopo: 404). Escrever continua preso ao grupo de trabalho.
  * Filtros: audit_id, audit_name (trecho), status_audit,
  * active_id (auditorias que incluíram o ativo), date_start/date_end (AAAA-MM-DD, sobre date_open), page, limit.
  * Cada item traz `assignees`, `date_deadline` (AAAA-MM-DD) e `is_overdue`.
@@ -3080,6 +3084,28 @@ router.get('/gapp/active-audit',
     canAll(['GAPP_VIEW_ACTIVE_AUDIT']),
     validate(listActiveAuditQuerySchema, 'query'),
     asyncHandler(gappActiveAuditController.listAudits));
+
+/**
+ * @route GET /gapp/active-audit/notifications
+ * @description Avisos não lidos do usuário logado (entrou como responsável, status mudou),
+ * mais novos primeiro (até 200). Não marca nada. Ficam antes de /:id.
+ * Os mesmos avisos chegam em tempo real como `gapp-audit:notification` (mesmo `id`);
+ * a tela aberta recebe `gapp-audit:update` (conferência, status, responsáveis).
+ * @access Logado (são os avisos do próprio usuário)
+ */
+router.get('/gapp/active-audit/notifications',
+    authMiddleware,
+    asyncHandler(gappActiveAuditController.listNotifications));
+
+/**
+ * @route PATCH /gapp/active-audit/notifications/read
+ * @description Marca como lidos. Body: { ids: number[] } (1 a 500). Idempotente; id de outra
+ * pessoa é ignorado. Lidos há mais de 30 dias são apagados.
+ * @access Logado
+ */
+router.patch('/gapp/active-audit/notifications/read',
+    authMiddleware,
+    asyncHandler(gappActiveAuditController.markNotificationsRead));
 
 /**
  * @route GET /gapp/active-audit/assignable-users
@@ -3191,11 +3217,12 @@ router.put('/gapp/active-audit/:id/items/:activeId',
 
 /**
  * @route PATCH /gapp/active-audit/:id/finish
- * @description Consolida as conferências em final_data, confere o gravado, finaliza e
- * limpa a tabela temporária (tudo numa transação). Body: { apply_corrections? } — true
- * corrige o cadastro na mesma transação: used_in dos transferidos (só se o cadastro
- * ainda estiver na origem) e status_active = 0 dos descartados; o resultado fica em
- * final_data.corrections ({ applied, moved, skipped, deactivated }).
+ * @description Só EM VALIDAÇÃO (409 `GAPP_AUDIT_NOT_VALIDATING`). Consolida as conferências em final_data, confere o gravado, finaliza e
+ * limpa a tabela temporária (tudo numa transação). Sempre corrige o cadastro na mesma
+ * transação: used_in dos transferidos (só se o cadastro ainda estiver na origem),
+ * status_active = 0 dos descartados, condição e ciclo de vida encontrados (só se o
+ * cadastro não mudou desde a abertura); o resultado fica em final_data.corrections
+ * ({ applied, moved, skipped, deactivated, updated_states, skipped_states }). Sem corpo.
  * @access Requer `GAPP_FINISH_ACTIVE_AUDIT` e ser quem abriu (403 `GAPP_AUDIT_NOT_REQUESTER`)
  */
 router.patch('/gapp/active-audit/:id/finish',
@@ -3204,6 +3231,19 @@ router.patch('/gapp/active-audit/:id/finish',
     validate(finishActiveAuditSchema),
     gappAuditActor(GAPP_CHANGE_SOURCE.AUDIT),
     asyncHandler(gappActiveAuditController.finishAudit));
+
+/**
+ * @route PATCH /gapp/active-audit/:id/recount
+ * @description Recontagem (só EM VALIDAÇÃO e com ativos não encontrados): a rodada guarda a
+ * foto deles em recount_data, eles voltam a pendente e a auditoria volta a EM ANDAMENTO. Na
+ * volta, só esses ativos se conferem (409 `GAPP_AUDIT_RECOUNT_LOCKED` nos demais).
+ * 409 `GAPP_AUDIT_NOT_VALIDATING` / `GAPP_AUDIT_NOTHING_TO_RECOUNT`.
+ * @access Requer `GAPP_FINISH_ACTIVE_AUDIT` e ser quem abriu (403 `GAPP_AUDIT_NOT_REQUESTER`)
+ */
+router.patch('/gapp/active-audit/:id/recount',
+    authMiddleware,
+    canAll(['GAPP_FINISH_ACTIVE_AUDIT']),
+    asyncHandler(gappActiveAuditController.requestRecount));
 
 /**
  * @route PATCH /gapp/active-audit/:id/cancel

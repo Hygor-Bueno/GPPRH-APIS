@@ -17,6 +17,7 @@ const AUDIT_STATUS = Object.freeze({
     IN_PROGRESS: 1,   // EM ANDAMENTO
     FINISHED: 2,      // FINALIZADA
     CANCELED: 3,      // CANCELADA
+    VALIDATING: 4,    // EM VALIDAÇÃO — todos os ativos conferidos, aguardando quem abriu
 });
 
 const AUDIT_STATUS_LABEL = Object.freeze({
@@ -24,10 +25,14 @@ const AUDIT_STATUS_LABEL = Object.freeze({
     [AUDIT_STATUS.IN_PROGRESS]: 'EM ANDAMENTO',
     [AUDIT_STATUS.FINISHED]: 'FINALIZADA',
     [AUDIT_STATUS.CANCELED]: 'CANCELADA',
+    [AUDIT_STATUS.VALIDATING]: 'EM VALIDAÇÃO',
 });
 
-/** Só ABERTA e EM ANDAMENTO aceitam conferência, finalização e cancelamento. */
+/** Só ABERTA e EM ANDAMENTO aceitam conferência. */
 const EDITABLE_STATUSES = Object.freeze([AUDIT_STATUS.OPEN, AUDIT_STATUS.IN_PROGRESS]);
+
+/** Não encerradas: aceitam cancelamento e troca de responsáveis (EM VALIDAÇÃO inclusive). */
+const ACTIVE_STATUSES = Object.freeze([...EDITABLE_STATUSES, AUDIT_STATUS.VALIDATING]);
 
 /**
  * Tipos de identificador: os cadastrados em `gapp_identifier_type` (o
@@ -86,8 +91,16 @@ const isEditableStatus = status => EDITABLE_STATUSES.includes(Number(status));
 function lockedStatusMessage(status) {
     if (Number(status) === AUDIT_STATUS.FINISHED) return 'Auditoria finalizada não pode ser alterada.';
     if (Number(status) === AUDIT_STATUS.CANCELED) return 'Auditoria cancelada não pode receber registros.';
+    if (Number(status) === AUDIT_STATUS.VALIDATING) {
+        return 'Auditoria em validação: as conferências estão travadas. Para alterar os não encontrados, peça a recontagem.';
+    }
     if (!isEditableStatus(status)) return 'Status da auditoria não permite alteração.';
     return null;
+}
+
+/** Motivo de recusa para cancelar/trocar responsáveis; `null` se a auditoria não está encerrada. */
+function closedStatusMessage(status) {
+    return ACTIVE_STATUSES.includes(Number(status)) ? null : lockedStatusMessage(status);
 }
 
 /**
@@ -662,6 +675,7 @@ module.exports = {
     AUDIT_STATUS,
     AUDIT_STATUS_LABEL,
     EDITABLE_STATUSES,
+    ACTIVE_STATUSES,
     IDENTIFIER_TYPE,
     ASSET_CONDITIONS,
     LIFECYCLE_STATUSES,
@@ -672,6 +686,7 @@ module.exports = {
     isUnexpectedAsset,
     isNotFoundItem,
     lockedStatusMessage,
+    closedStatusMessage,
     normalizeActiveIds,
     validateAuditScope,
     validateTransferDestination,
@@ -684,6 +699,7 @@ module.exports = {
     findIdentifierConflicts,
     buildReview,
     buildCorrections,
+    toFinalItem,
     buildFinalData,
     buildCanceledData,
     verifyFinalData,

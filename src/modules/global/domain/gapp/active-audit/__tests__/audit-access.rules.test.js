@@ -1,11 +1,19 @@
 const {
-    assigneeIds, isRequester, isAssignee, canRegister, normalizeAssignees, MAX_ASSIGNEES,
+    assigneeIds, isRequester, isAssignee, canRegister, normalizeAssignees, MAX_ASSIGNEES, isSystemOwner, viewScope,
 } = require('../audit-access.rules');
 
 // Como vem do banco: GROUP_CONCAT dos responsáveis
 const AUDIT = { user_open_id_fk: 10, assignee_ids: '20,31' };
 
 describe('audit-access.rules', () => {
+    test('escopo de leitura: SYSTEM_OWNER vê tudo; os demais, só onde estão envolvidos', () => {
+        expect(isSystemOwner({ permissions: ['GAPP_VIEW_ACTIVE_AUDIT', 'SYSTEM_OWNER'] })).toBe(true);
+        expect(isSystemOwner({ permissions: ['GAPP_VIEW_ACTIVE_AUDIT'] })).toBe(false);
+        expect(isSystemOwner({})).toBe(false);
+        expect(viewScope({ id: 1, permissions: ['SYSTEM_OWNER'] })).toEqual({});
+        expect(viewScope({ id: '10', permissions: [] })).toEqual({ involved_user_id: 10 });
+    });
+
     test('quem abriu é o solicitante (id como texto também vale)', () => {
         expect(isRequester(AUDIT, 10)).toBe(true);
         expect(isRequester(AUDIT, '10')).toBe(true);

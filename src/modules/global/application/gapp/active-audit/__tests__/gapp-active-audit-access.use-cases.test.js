@@ -19,6 +19,9 @@ function makeTx(audit = AUDIT) {
         findItemByIdentifier: jest.fn().mockResolvedValue(null),
         insertItem: jest.fn().mockResolvedValue({ insertId: 1 }),
         updateStatus: jest.fn().mockResolvedValue({ updated: 1 }),
+        insertNotifications: jest.fn(async notices => notices.map((notice, index) => ({ ...notice, id: index + 1 }))),
+        findAssigneeIds: jest.fn().mockResolvedValue([]),
+        listItems: jest.fn().mockResolvedValue([]),
         saveAssignees: jest.fn().mockResolvedValue(undefined),
         closeAudit: jest.fn(),
     };
@@ -91,9 +94,10 @@ describe('abertura com responsáveis', () => {
 });
 
 describe('mudar os responsáveis', () => {
-    test('lista os usuários do grupo de quem pede', async () => {
-        const { assignment, repo } = makeDeps();
-        expect(await assignment.listAssignableUsers(REQUESTER)).toHaveLength(1);
+    test('lista os usuários do grupo de quem pede, menos ele mesmo', async () => {
+        const users = [{ user_id: 20, name: 'Bia', file_id: null }, { user_id: '10', name: 'Eu', file_id: null }];
+        const { assignment, repo } = makeDeps({ listAssignableUsers: jest.fn().mockResolvedValue(users) });
+        expect(await assignment.listAssignableUsers(REQUESTER)).toEqual([users[0]]);
         expect(repo.listAssignableUsers).toHaveBeenCalledWith(5);
     });
 
