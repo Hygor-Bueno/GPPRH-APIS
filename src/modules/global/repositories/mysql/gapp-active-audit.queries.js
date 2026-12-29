@@ -131,6 +131,7 @@ const AUDIT_SUMMARY_COLUMNS = `
       WHERE aus.audit_id_fk = au.audit_id) AS assignee_ids,
     au.id_active_class_fk, acl.desc_active_class, acl.active_type_id_fk, aty.desc_active_type,
     au.quantity_active, au.date_open, au.date_deadline, au.date_finish, au.status_audit,
+    lo.group_id_fk AS work_group_fk,
     COALESCE(JSON_LENGTH(au.recount_data), 0) AS recount_round,
     CASE WHEN au.status_audit IN (2, 3)
          THEN COALESCE(JSON_LENGTH(au.final_data, '$.items'), 0)

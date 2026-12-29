@@ -8,7 +8,8 @@ const NOW = () => new Date(2026, 10, 24, 10, 0);
 const INITIAL = { assets: [{ active_id: 120, brand: 'Dell' }, { active_id: 121, brand: 'Lenovo' }] };
 const REFS = { unit: { unit_id: 3 }, department: { dep_id: 30, unit_id_fk: 3 }, activeClass: null, activeType: null };
 // Aberta pelo próprio usuário (10): finalizar/cancelar/conferir são dele.
-const AUDIT = { audit_id: 15, user_open_id_fk: 10, status_audit: AUDIT_STATUS.OPEN, initial_data: INITIAL, final_data: null };
+// work_group_fk = grupo de quem abriu (vem da consulta): é o grupo das correções na finalização
+const AUDIT = { audit_id: 15, user_open_id_fk: 10, work_group_fk: 5, status_audit: AUDIT_STATUS.OPEN, initial_data: INITIAL, final_data: null };
 const ITEM = {
     active_id_fk: 120, identifier_type: 'SERIAL', identifier_value: 'SN1',
     asset_condition: 'GOOD', lifecycle_status: 'IN_USE', additional_items: { charger: true }, observations: null,

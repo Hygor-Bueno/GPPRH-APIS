@@ -122,6 +122,13 @@ describe('mudar os responsáveis', () => {
         expect(tx.saveAssignees).not.toHaveBeenCalled();
     });
 
+    test('quem já era responsável não é revalidado (inativo ou fora do grupo não trava a lista)', async () => {
+        const { assignment, repo, tx } = makeDeps({ findAssignableUsers: jest.fn(async ids => ids.filter(id => id !== 21)) });
+        await assignment.setAssignees(15, { user_assigned_ids: [20, 21, 31] }, REQUESTER);
+        expect(repo.findAssignableUsers).toHaveBeenCalledWith([31], undefined);
+        expect(tx.saveAssignees).toHaveBeenCalledWith([20, 21, 31]);
+    });
+
     test('auditoria encerrada (vista dentro da trava) → 409', async () => {
         const { assignment, tx } = makeDeps({}, makeTx({ ...AUDIT, status_audit: AUDIT_STATUS.FINISHED }));
         await expect(assignment.setAssignees(15, { user_assigned_ids: [20] }, REQUESTER)).rejects.toMatchObject({ statusCode: 409 });

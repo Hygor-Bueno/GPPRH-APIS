@@ -24,6 +24,7 @@ const { checkType } = require('../active-identifier/gapp-active-identifier.use-c
 const { toSnapshotAsset } = require('../../../domain/gapp/active-audit/active-audit.rules');
 const { assertAuditable, isVehicle } = require('../../../domain/gapp/active-identifier/identifier-required.rules');
 const { normalizeIdentifyRead, uniqueByAsset, toCandidate } = require('../../../domain/gapp/active-audit/audit-identify.rules');
+const { isSystemOwner, writeScope } = require('../../../domain/gapp/active-audit/audit-access.rules');
 
 const findInAudit = (initialData, activeId) =>
     (initialData?.assets ?? []).find(asset => Number(asset.active_id) === Number(activeId)) ?? null;
@@ -43,11 +44,13 @@ class GappActiveAuditIdentifyUseCases {
         this.typeRepository = typeRepository;
     }
 
-    /** @private Usuário do GAPP e auditoria do grupo dele, ou 404. */
+    /** @private Auditoria do grupo do usuário (SYSTEM_OWNER: qualquer uma), ou 404. */
     async _scope(auditId, currentUser) {
-        const gappUser = await this.userRepository.findAuthByAccessCode(currentUser?.id);
-        if (!gappUser) throw new AppError('Usuário autenticado não está cadastrado no GAPP (access_code não localizado)', 404);
-        const audit = await this.repository.findById(Number(auditId), { work_group_fk: gappUser.work_group_fk });
+        const owner = isSystemOwner(currentUser);
+        const gappUser = owner ? null : await this.userRepository.findAuthByAccessCode(currentUser?.id);
+        if (!owner && !gappUser) throw new AppError('Usuário autenticado não está cadastrado no GAPP (access_code não localizado)', 404);
+        // SYSTEM_OWNER confere em qualquer auditoria; os demais, na do grupo
+        const audit = await this.repository.findById(Number(auditId), writeScope(currentUser, gappUser));
         if (!audit) throw new AppError('Auditoria não encontrada.', 404);
         return audit;
     }

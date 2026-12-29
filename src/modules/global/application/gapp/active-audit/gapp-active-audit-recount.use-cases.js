@@ -15,7 +15,7 @@
 const { AppError } = require('../../../../../errors/app.error');
 const { AUDIT_STATUS, isNotFoundItem } = require('../../../domain/gapp/active-audit/active-audit.rules');
 const { buildRecountRound, recountsOf } = require('../../../domain/gapp/active-audit/audit-recount.rules');
-const { ACCESS_ERROR, isRequester, notRequesterMessage } = require('../../../domain/gapp/active-audit/audit-access.rules');
+const { ACCESS_ERROR, canManage, notRequesterMessage } = require('../../../domain/gapp/active-audit/audit-access.rules');
 
 class GappActiveAuditRecountUseCases {
     /**
@@ -31,12 +31,11 @@ class GappActiveAuditRecountUseCases {
     }
 
     /**
-     * @throws {AppError} 403 quem não abriu · 409 fora de validação ou sem não encontrados
+     * @throws {AppError} 403 quem não abriu (SYSTEM_OWNER pode) · 409 fora de validação ou sem não encontrados
      */
     async requestRecount(auditId, currentUser) {
-        const gappUser = await this.auditUseCases._resolveGappUser(currentUser);
-        const audit = await this.auditUseCases._getScopedAudit(auditId, gappUser);
-        if (!isRequester(audit, currentUser.id)) {
+        const audit = await this.auditUseCases._getScopedAudit(auditId, currentUser);
+        if (!canManage(audit, currentUser)) {
             throw new AppError(notRequesterMessage('pedir a recontagem'), 403, { code: ACCESS_ERROR.NOT_REQUESTER });
         }
         const events = await this.repository.runLocked(audit.audit_id, tx => this._recount(tx, currentUser));

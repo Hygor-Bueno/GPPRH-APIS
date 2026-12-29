@@ -3109,8 +3109,10 @@ router.patch('/gapp/active-audit/notifications/read',
 
 /**
  * @route GET /gapp/active-audit/assignable-users
- * @description Usuários ativos do grupo de trabalho que podem ser responsáveis por uma auditoria.
- * Fica antes de /:id para não ser capturada por ela.
+ * @description Usuários ativos do grupo de trabalho que podem ser responsáveis por uma auditoria,
+ * sem quem pede nem quem abriu. ?audit_id (opcional): usa o grupo daquela auditoria — o
+ * SYSTEM_OWNER troca responsáveis de auditoria de outro grupo. Fica antes de /:id.
+ * SYSTEM_OWNER confere, finaliza, cancela, recontagem e troca responsáveis em QUALQUER auditoria.
  * @access Requer `GAPP_VIEW_ACTIVE_AUDIT`
  */
 router.get('/gapp/active-audit/assignable-users',

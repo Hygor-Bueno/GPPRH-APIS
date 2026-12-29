@@ -154,9 +154,9 @@ async function markNotificationsRead(req, res) {
     return respond.ok(res, result);
 }
 
-/** GET /gapp/active-audit/assignable-users — quem pode ser responsável (mesmo grupo de trabalho). */
+/** GET /gapp/active-audit/assignable-users[?audit_id] — quem pode ser responsável (grupo de quem pede ou da auditoria). */
 async function listAssignableUsers(req, res) {
-    const result = await assignmentUseCases.listAssignableUsers(req.user);
+    const result = await assignmentUseCases.listAssignableUsers(req.user, req.query ?? {});
     return respond.ok(res, result);
 }
 
