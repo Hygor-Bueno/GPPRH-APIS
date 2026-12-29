@@ -3188,6 +3188,19 @@ router.get('/gapp/active-audit/:id/identify',
     asyncHandler(gappActiveAuditController.identifyAsset));
 
 /**
+ * @route GET /gapp/active-audit/:id/actives/:activeId
+ * @description Cadastro atual de um ativo previsto na auditoria, para o formulário da
+ * conferência: { active_id, asset_condition, lifecycle_status, list_items }. Vai pela
+ * auditoria (não por /gapp/active/:id, preso ao grupo de quem pede): o SYSTEM_OWNER confere
+ * auditoria de outro grupo. 404 se o ativo não está na auditoria.
+ * @access Requer `GAPP_REGISTER_ACTIVE_AUDIT`
+ */
+router.get('/gapp/active-audit/:id/actives/:activeId',
+    authMiddleware,
+    canAll(['GAPP_REGISTER_ACTIVE_AUDIT']),
+    asyncHandler(gappActiveAuditController.getAuditAsset));
+
+/**
  * @route POST /gapp/active-audit/:id/items
  * @description Registra a conferência de um ativo previsto. Body: { active_id_fk,
  * identifier_type (código de gapp_identifier_type | SEM_IDENTIFICACAO), identifier_value?,

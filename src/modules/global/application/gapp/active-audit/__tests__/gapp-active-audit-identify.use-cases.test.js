@@ -112,3 +112,22 @@ describe('veículo não é auditado', () => {
         await expect(useCases.identify(15, QUERY, CURRENT_USER)).resolves.toMatchObject({ in_audit: true });
     });
 });
+
+describe('getAsset — cadastro atual do ativo previsto (formulário da conferência)', () => {
+    const OWNER = { id: 99, permissions: ['SYSTEM_OWNER'] };
+    const ROW = { active_id: 120, asset_condition: 'GOOD', lifecycle_status: 'IN_USE', list_items: '{"list":["Carregador"]}', work_group_fk: 7 };
+
+    test('SYSTEM_OWNER lê o ativo de auditoria de outro grupo, sem filtro de grupo', async () => {
+        const { useCases, repo } = makeDeps({ repository: { findActivesForAudit: jest.fn().mockResolvedValue([ROW]) } });
+        const result = await useCases.getAsset(15, '120', OWNER);
+        expect(repo.findById).toHaveBeenCalledWith(15, {});
+        expect(repo.findActivesForAudit).toHaveBeenCalledWith({ scope: {}, workGroupFk: null, activeIds: [120], limit: 1 });
+        expect(result).toEqual({ active_id: 120, asset_condition: 'GOOD', lifecycle_status: 'IN_USE', list_items: { list: ['Carregador'] } });
+    });
+
+    test('ativo fora da auditoria → 404 sem consultar o cadastro', async () => {
+        const { useCases, repo } = makeDeps();
+        await expect(useCases.getAsset(15, 300, CURRENT_USER)).rejects.toMatchObject({ statusCode: 404, code: 'GAPP_AUDIT_ACTIVE_NOT_FOUND' });
+        expect(repo.findActivesForAudit).not.toHaveBeenCalled();
+    });
+});

@@ -65,6 +65,12 @@ async function downloadAuditReport(req, res) {
     return res.send(buffer);
 }
 
+/** GET /gapp/active-audit/:id/actives/:activeId — cadastro atual de um ativo previsto (formulário da conferência). */
+async function getAuditAsset(req, res) {
+    const result = await identifyUseCases.getAsset(req.params.id, req.params.activeId, req.user);
+    return respond.ok(res, result);
+}
+
 /**
  * GET /gapp/active-audit/:id/identify?identifier_value[&identifier_type]
  * Ativo do identificador e se ele faz parte da auditoria: { in_audit, asset, identifier },
@@ -169,6 +175,6 @@ async function setAssignees(req, res) {
 module.exports = {
     listAudits, getAuditById, getReview, openAudit,
     registerItem, updateItem, finishAudit, cancelAudit, requestRecount,
-    identifyAsset, downloadAuditReport,
+    identifyAsset, getAuditAsset, downloadAuditReport,
     listAssignableUsers, setAssignees, listNotifications, markNotificationsRead,
 };

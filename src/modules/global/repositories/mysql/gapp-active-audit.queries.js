@@ -69,7 +69,7 @@ function sqlListActivesForAudit(scope, workGroupFk, activeIds, limit, { excludeV
     const sql = `
         SELECT a.active_id, a.brand, a.model, a.number_nf, a.date_purchase, a.value_purchase,
                a.status_active, a.is_vehicle, a.id_active_class_fk, a.asset_condition, a.lifecycle_status,
-               a.used_in, a.work_group_fk,
+               a.used_in, a.work_group_fk, a.list_items,
                ac.desc_active_class, ac.active_type_id_fk, aty.desc_active_type,
                d.dep_name, ${depPath('d')} AS dep_path
         FROM global.gapp_active a

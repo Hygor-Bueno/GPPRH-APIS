@@ -26,6 +26,8 @@ const { assertAuditable, isVehicle } = require('../../../domain/gapp/active-iden
 const { normalizeIdentifyRead, uniqueByAsset, toCandidate } = require('../../../domain/gapp/active-audit/audit-identify.rules');
 const { isSystemOwner, writeScope } = require('../../../domain/gapp/active-audit/audit-access.rules');
 
+const parseJson = value => (typeof value === 'string' ? JSON.parse(value) : value ?? null);
+
 const findInAudit = (initialData, activeId) =>
     (initialData?.assets ?? []).find(asset => Number(asset.active_id) === Number(activeId)) ?? null;
 
@@ -70,6 +72,24 @@ class GappActiveAuditIdentifyUseCases {
         }
         const candidates = await this._candidates(audit, uniqueByAsset(owners));
         return candidates.length === 1 ? candidates[0] : { candidates };
+    }
+
+    /**
+     * Cadastro atual de um ativo PREVISTO, para o formulário da conferência
+     * (itens adicionais, condição e ciclo de vida). Pela auditoria, não pela
+     * Gestão de Ativos: o SYSTEM_OWNER confere auditoria de outro grupo, e a
+     * consulta de ativo é presa ao grupo de quem pede.
+     * @throws {AppError} 404 fora da auditoria ou apagado do cadastro
+     */
+    async getAsset(auditId, activeId, currentUser) {
+        const audit = await this._scope(auditId, currentUser);
+        const id = Number(activeId);
+        const [row] = findInAudit(audit.initial_data, id)
+            ? await this.repository.findActivesForAudit({ scope: {}, workGroupFk: null, activeIds: [id], limit: 1 })
+            : [];
+        if (!row) throw new AppError('Ativo não encontrado nesta auditoria.', 404, { code: 'GAPP_AUDIT_ACTIVE_NOT_FOUND' });
+        const { asset_condition, lifecycle_status } = row;
+        return { active_id: id, asset_condition, lifecycle_status, list_items: parseJson(row.list_items) };
     }
 
     /** @private Número (obrigatório) e tipo (opcional; desativado ainda identifica o que já existe). */
