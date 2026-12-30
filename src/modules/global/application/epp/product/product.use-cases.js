@@ -64,12 +64,12 @@ class EppProductUseCases {
     async _assertNotLinkedToOpenOrder(id) {
         const linked = await this.repository.hasOpenOrdersLinked(id);
         if (linked) {
-            throw new AppError('Produto vinculado a pedido em aberto e não pode ser inativado', 409);
+            throw new AppError('Somente status de produtos vinculados a pedido em aberto podem ser alterados.', 409);
         }
     }
 
     async updateProduct(id, { description, price, status_prod, id_category_fk, measure }) {
-        if (Number(status_prod) === 0) await this._assertNotLinkedToOpenOrder(id);
+        await this._assertNotLinkedToOpenOrder(id);
 
         const { updated } = await this.repository.updateProduct(id, { description, price, status_prod, id_category_fk, measure });
         if (updated === 0) throw new AppError('Produto não encontrado', 404);
@@ -77,7 +77,6 @@ class EppProductUseCases {
     }
 
     async changeProductStatus(id, statusProd) {
-        if (Number(statusProd) === 0) await this._assertNotLinkedToOpenOrder(id);
 
         const { updated } = await this.repository.changeProductStatus(id, statusProd);
         if (updated === 0) throw new AppError('Produto não encontrado', 404);
