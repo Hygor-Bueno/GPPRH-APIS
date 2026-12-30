@@ -19,6 +19,7 @@ const {
     sqlGetPaymentRegistered,
     sqlGetPaymentByStatus,
     sqlGetPaymentByLauncher,
+    sqlGetRequisitionSchedules,
     sqlGetRecordTypes,
     sqlGetTimeRecords,
     sqlGetTimeRecordsByCodWork,
@@ -132,6 +133,17 @@ class SqlServerGippRepository extends GippRepositoryPort {
                 .query(sqlGetPaymentByLauncher());
             return result.recordset;
         }, 'Não foi possível consultar as jornadas lançadas por este usuário.');
+    }
+
+    async findRequisitionSchedules(status, filters = {}) {
+        return this._run(async () => {
+            const pool = await poolPromise;
+            const result = await pool.request()
+                .input('status', sql.Int, status)
+                .input('branch', sql.VarChar(10), filters.branch || null)
+                .query(sqlGetRequisitionSchedules());
+            return result.recordset;
+        }, 'Não foi possível consultar as folgas para a requisição.');
     }
 
     async findRecordTypes() {

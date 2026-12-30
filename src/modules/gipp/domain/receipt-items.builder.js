@@ -1,6 +1,6 @@
 /**
  * @fileoverview Monta, de forma pura, os itens de recibo de fechamento de
- * jornada (horas normais, extras e noturnas), com descrição e duração embutidas.
+ * jornada (horas normais, extras e adicional noturno), com descrição e duração embutidas.
  *
  * @module modules/gipp/domain/receipt-items.builder
  */
@@ -24,7 +24,7 @@ function parseWorkDate(workDate) {
  * Monta os itens de recibo correspondendo a cada tipo de lançamento:
  * - N   → Serviços Prestados (horas normais)
  * - HE  → Hora(s) Extra(s)
- * - EXN → Hora(s) Extra(s) Noturna(s)
+ * - EXN → Adicional Noturno (só o adicional; a hora já está em N ou HE)
  *
  * O `event_code` embute o `codWorkSchedule` para garantir unicidade por jornada.
  * Itens com `amount <= 0` são filtrados.
@@ -82,7 +82,7 @@ function buildReceiptItems({ ws, pay, dur, workDate, codWorkSchedule, reference,
         },
         {
             ...basePayload,
-            description: `${datePrefix}Hora(s) Extra(s) Noturna(s)${refNight ? ` - ${refNight}` : ''}`,
+            description: `${datePrefix}Adicional Noturno${refNight ? ` - ${refNight}` : ''}`,
             amount: pay.night_bonus_payment,
             event_code: `EXN|${codWorkSchedule}`,
         },

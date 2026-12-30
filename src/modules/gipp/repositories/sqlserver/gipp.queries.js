@@ -4,7 +4,20 @@
 // processamento de pagamentos e fechamento de jornadas.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ─── Projeção de vw_employee_work_summary ─────────────────────────────────────
+// ─── Projeção de vw_employee_work_summary_v2 ──────────────────────────────────
+
+/**
+ * Fonte única do cálculo: tela, `cf_payments` e recibo leem daqui.
+ *
+ * `pcr_process_work_schedules` calcula pela mesma view. Trocar o nome só em um
+ * dos dois lados faz a tela mostrar um valor e o pagamento gravar outro.
+ */
+const SUMMARY_VIEW = 'GIPP.dbo.vw_employee_work_summary_v2';
+
+/** SQL que converte uma coluna 'H:MM' da view em minutos. */
+function hhmmToMinutes(column) {
+    return `(CAST(LEFT(${column}, CHARINDEX(':', ${column}) - 1) AS INT) * 60 + CAST(RIGHT(${column}, 2) AS INT))`;
+}
 
 /**
  * Colunas da view, na ordem em que ela as declara.
@@ -91,7 +104,7 @@ function sqlGetStatus() {
 
 /**
  * Retorna o resumo de jornadas de trabalho com horas e pagamentos calculados,
- * a partir da view vw_employee_work_summary.
+ * a partir da view vw_employee_work_summary_v2.
  *
  * Filtra por filial e/ou centro de custo — ambos opcionais e combináveis (AND).
  * O padrão `@x IS NULL OR ...` deixa cada filtro inerte quando não informado.
@@ -103,11 +116,9 @@ function sqlGetStatus() {
  * os dois lados da comparação — assim tanto '208' quanto '0208' encontram a
  * filial, seguindo o mesmo padrão de sqlGetTimeRecordsByCodWork.
  *
- * O filtro `id_status_fk IN (1, 2)` é explícito de propósito. Até 08/2026 ele
- * era herdado de vw_work_records, que filtrava `IN (1, 2)` no fundo da cadeia
- * de views. Esse filtro foi ampliado para `IN (1, 2, 3)` para que jornadas
- * aprovadas pelo gerente cheguem ao cálculo de pagamento — sem repetir a
- * restrição aqui, esta rota passaria a devolver as aprovadas também.
+ * O filtro `id_status_fk IN (1, 2)` é explícito de propósito: a view devolve
+ * `IN (1, 2, 3, 6)`, porque o cálculo do pagamento e o recibo também leem dela.
+ * Sem a restrição aqui, esta rota devolveria as aprovadas também.
  *
  * Não devolve valores monetários — ver `summarySelectList`.
  *
@@ -117,7 +128,7 @@ function sqlGetStatus() {
 function sqlGetPaymentRegistered(withValues = false) {
     return `
         SELECT ${summarySelectList(withValues)}
-        FROM GIPP.dbo.vw_employee_work_summary
+        FROM ${SUMMARY_VIEW}
         WHERE id_status_fk IN (1, 2)
           AND (@branch IS NULL
                OR RIGHT('0000' + LTRIM(RTRIM(branch_cod)), 4)
@@ -168,7 +179,7 @@ function sqlGetPaymentRegistered(withValues = false) {
 function sqlGetPaymentByStatus(withValues = false) {
     return `
         SELECT ${summarySelectList(withValues)}
-        FROM GIPP.dbo.vw_employee_work_summary
+        FROM ${SUMMARY_VIEW}
         WHERE id_status_fk = @status
           AND (@branch IS NULL
                OR RIGHT('0000' + LTRIM(RTRIM(branch_cod)), 4)
@@ -183,7 +194,7 @@ function sqlGetPaymentByStatus(withValues = false) {
  * Jornadas ainda no encargo de quem as lançou — status 1 (aberta) e 2 (fechada,
  * na fila do gerente), filtradas por `launched_by`.
  *
- * `launched_by` vem de `vw_employee_work_summary` e corresponde ao `id_global`
+ * `launched_by` vem de `vw_employee_work_summary_v2` e corresponde ao `id_global`
  * de quem registrou a ENTRADA (tipo 1), que é o registro que cria a jornada.
  *
  * Diferente das outras rotas da família /payment, esta NÃO exige filial ou
@@ -212,7 +223,7 @@ function sqlGetPaymentByLauncher() {
                st.name             AS status_name,
                st.description      AS status_description,
                st.workflow_order   AS status_order
-        FROM GIPP.dbo.vw_employee_work_summary v
+        FROM ${SUMMARY_VIEW} v
         LEFT JOIN GIPP.dbo.cf_status st
             ON st.id_status = v.id_status_fk
         WHERE v.id_status_fk IN (1, 2, 3, 6)
@@ -223,6 +234,90 @@ function sqlGetPaymentByLauncher() {
           AND (@cost_center IS NULL
                OR LTRIM(RTRIM(v.cost_center)) = LTRIM(RTRIM(@cost_center)))
         ORDER BY st.workflow_order, v.collaborator;
+    `;
+}
+
+/**
+ * Folgas em um status, para a requisição de compra de folga.
+ *
+ * A loja (`launcher_branch_code`) é a de quem LANÇOU a entrada
+ * (`branch_code_snapshot`), não a do colaborador: ele pode vender a folga em
+ * outra loja, e quem requisita o pagamento é a loja que comprou.
+ *
+ * O valor é a soma dos recibos ativos de compra de folga (tipo 6), que é o que a
+ * tesouraria paga. `amount` nulo = jornada sem recibo.
+ *
+ * Não usa `vw_employee_work_summary`: ela recalcula o valor pelo salário de
+ * hoje e esconde quem já foi demitido.
+ *
+ * @returns {string} Query SQL — requer @status e @branch (nulo = todas as lojas)
+ */
+function sqlGetRequisitionSchedules() {
+    return `
+        WITH entries AS (
+            SELECT
+                WS.cod_work_schedule,
+                WS.employee_id,
+                WS.branch_time_record,
+                CAST(REC.times AS DATETIME) AS entry_time,
+                RIGHT('0000' + NULLIF(LTRIM(RTRIM(REC.branch_code_snapshot)), ''), 4) AS launcher_branch_code,
+                ROW_NUMBER() OVER (
+                    PARTITION BY WS.cod_work_schedule
+                    ORDER BY REC.id_time_records
+                ) AS rn
+            FROM GIPP.dbo.cf_work_schedules WS
+            INNER JOIN GIPP.dbo.cf_time_records REC
+                ON  REC.cod_work_schedule = WS.cod_work_schedule
+                AND REC.id_record_type_fk = 1
+            WHERE WS.id_status_fk = @status
+        ),
+        receipts AS (
+            SELECT
+                work_schedule_id,
+                MAX(LTRIM(RTRIM(employee_name))) AS employee_name,
+                MIN(created_at)                  AS created_at,
+                SUM(CASE movement_type WHEN 'E' THEN amount WHEN 'D' THEN -amount ELSE 0 END) AS amount
+            FROM GIPP.dbo.gipp_payment_receipt
+            WHERE is_active = 1
+              AND payment_type_id = 6
+              AND work_schedule_id IS NOT NULL
+            GROUP BY work_schedule_id
+        ),
+        -- Matrícula + filial pode repetir no Protheus: fica uma linha por jornada,
+        -- preferindo o cadastro ativo.
+        ranked AS (
+            SELECT
+                E.cod_work_schedule,
+                RIGHT('000000' + LTRIM(RTRIM(E.employee_id)), 6)      AS registration,
+                RIGHT('0000' + LTRIM(RTRIM(E.branch_time_record)), 4) AS branch_code,
+                LTRIM(RTRIM(COMP.M0_CODIGO))                          AS company_code,
+                COALESCE(LTRIM(RTRIM(EMP.EmployeeFullName)), RCP.employee_name) AS employee_name,
+                E.launcher_branch_code,
+                CONVERT(VARCHAR(10), E.entry_time, 23)   AS work_date,
+                CONVERT(VARCHAR(10), RCP.created_at, 23) AS finalized_date,
+                RCP.amount,
+                ROW_NUMBER() OVER (
+                    PARTITION BY E.cod_work_schedule
+                    ORDER BY CASE WHEN EMP.EmployeeDemiss = '' THEN 0 ELSE 1 END
+                ) AS rn
+            FROM entries E
+            LEFT JOIN receipts RCP
+                ON RCP.work_schedule_id = E.cod_work_schedule
+            LEFT JOIN GIPP.dbo.view_employee_with_company_info EMP
+                ON  RIGHT('000000' + LTRIM(RTRIM(E.employee_id)), 6)      = EMP.EmployeeID
+                AND RIGHT('0000' + LTRIM(RTRIM(E.branch_time_record)), 4) = EMP.BranchCode
+            LEFT JOIN TMPPRD12.dbo.SYS_COMPANY COMP
+                ON  COMP.M0_CODFIL   = RIGHT('0000' + LTRIM(RTRIM(E.branch_time_record)), 4)
+                AND COMP.D_E_L_E_T_ <> '*'
+            WHERE E.rn = 1
+              AND (@branch IS NULL
+                   OR E.launcher_branch_code = RIGHT('0000' + LTRIM(RTRIM(@branch)), 4))
+        )
+        SELECT cod_work_schedule, registration, branch_code, company_code, employee_name,
+               launcher_branch_code, work_date, finalized_date, amount
+        FROM ranked
+        WHERE rn = 1
+        ORDER BY employee_name, work_date;
     `;
 }
 
@@ -452,18 +547,12 @@ function sqlProcessWorkSchedules() {
 // ─── Cálculo de Pagamentos para Replicação MySQL ──────────────────────────────
 
 /**
- * Calcula os valores de pagamento de uma lista de jornadas a partir dos
- * registros de ponto brutos. Usado para replicar dados no MySQL GIPP.
+ * Retorna horas e valores de uma lista de jornadas já processadas, no formato da
+ * procedure MySQL sp_insert_recibo_pagamento_por_cpf. Usado na replicação.
  *
- * Pipeline de CTEs:
- * - Base: une registros de ponto com dados do colaborador
- * - Calculated: calcula minutos de pausa via LEAD()
- * - Aggregated: agrega entrada/saída e total de pausas por jornada
- * - WorkLayer: aplica funções de cálculo de horas normais e noturnas
- * - BusinessLayer: determina se foi expediente completo (FullExpedient)
- * - FinalLayer: separa horas normais de horas extras
- *
- * Retorna campos formatados para a procedure MySQL sp_insert_recibo_pagamento_por_cpf.
+ * As horas vêm da mesma view que calculou o valor. Até 12/2026 esta query refazia
+ * a conta a partir das batidas e divergia: descontava a noturna das extras, mas o
+ * valor da extra a incluía ("5 h" impresso com o valor de 6 h).
  *
  * @param {string[]} scheduleList - Lista de cod_work_schedule
  * @returns {{ sql: string, params: object }} Query e parâmetros nomeados
@@ -476,109 +565,58 @@ function sqlGetPayments(scheduleList) {
         return `@ws${i}`;
     });
 
+    const formatDuration = column => `
+            CASE WHEN ${column} <= 0 THEN '0 min'
+                 WHEN ${column} < 60 THEN CONCAT(${column}, ' min')
+                 WHEN ${column} % 60 = 0 THEN CONCAT(${column} / 60, ' h')
+                 ELSE CONCAT(${column} / 60, 'h', ${column} % 60, 'm')
+            END`;
+
     const sql = `
-        WITH Base AS (
-            SELECT
-                empl.EmployeeID        AS RA_MAT,
-                empl.EmployeeCPF       AS RA_CIC,
-                empl.EmployeeFullName  AS RA_NOMECMP,
-                empl.BranchCode        AS RA_FILIAL,
-                empl.EmployeeSalary    AS RA_SALARIO,
-                empl.EmployeeMonthHours AS RA_HRSMES,
-                empl.EmployeeDayHours  AS RA_HRSDIA,
-                CAST(times AS DATETIME) AS record_times,
-                id_record_type_fk,
-                WS.cod_work_schedule
-            FROM GIPP.dbo.cf_time_records
-            LEFT JOIN GIPP.dbo.cf_work_schedules WS
-                ON cf_time_records.cod_work_schedule = WS.cod_work_schedule
-            INNER JOIN GIPP.dbo.view_employee_with_company_info empl
-                ON RIGHT('000000' + LTRIM(RTRIM(WS.employee_id)), 6)       = empl.EmployeeID
-                AND RIGHT('0000' + LTRIM(RTRIM(WS.branch_time_record)), 4) = empl.BranchCode
-            WHERE WS.cod_work_schedule IN (${placeholders.join(', ')})
-        ),
-        Calculated AS (
-            SELECT *,
-                -- LEAD calcula minutos de cada pausa (tipo 2 = início intervalo)
-                CASE
-                    WHEN id_record_type_fk = 2 THEN
-                        DATEDIFF(MINUTE, record_times,
-                            LEAD(record_times) OVER (PARTITION BY RA_MAT ORDER BY record_times))
-                    ELSE 0
-                END AS PauseMinutes
-            FROM Base
-        ),
-        Aggregated AS (
-            SELECT
-                RA_MAT, RA_CIC, RA_NOMECMP, RA_FILIAL, RA_SALARIO, RA_HRSMES, RA_HRSDIA,
-                cod_work_schedule,
-                SUM(PauseMinutes)                                                          AS TotalPauseMinutes,
-                MIN(CASE WHEN id_record_type_fk = 1 THEN record_times END)                AS StartTime,
-                MAX(CASE WHEN id_record_type_fk = 4 THEN record_times END)                AS EndTime
-            FROM Calculated
-            GROUP BY RA_MAT, RA_CIC, RA_NOMECMP, RA_FILIAL, RA_SALARIO, RA_HRSMES, RA_HRSDIA, cod_work_schedule
-        ),
-        WorkLayer AS (
-            SELECT A.*,
-                -- fn_calculate_work_minutes: (saída - entrada) - pausas
-                GIPP.dbo.fn_calculate_work_minutes(A.StartTime, A.EndTime, ISNULL(A.TotalPauseMinutes, 0)) AS TotalWorkMinutes,
-                -- fn_calculate_night_minutes: minutos trabalhados entre 22h e 5h
-                GIPP.dbo.fn_calculate_night_minutes(A.StartTime, A.EndTime)                                AS NightMinutes,
-                0 AS NightPauseMinutes
-            FROM Aggregated A
-        ),
-        BusinessLayer AS (
-            SELECT W.*,
-                CAST(CEILING(W.RA_HRSDIA * 60) AS INT) AS DailyMinutes,
-                -- FullExpedient = 1 se trabalhou >= carga horária diária
-                CASE WHEN W.TotalWorkMinutes >= CAST(CEILING(W.RA_HRSDIA * 60) AS INT) THEN 1 ELSE 0 END AS FullExpedient
-            FROM WorkLayer W
-        ),
-        FinalLayer AS (
-            SELECT B.*,
-                -- Horas normais: limitadas à carga diária se expediente completo
-                CASE WHEN B.FullExpedient = 1 THEN B.DailyMinutes ELSE B.TotalWorkMinutes END AS WorkMinutes,
-                -- Horas extras: apenas se expediente completo (excedente além da carga + noturnas)
-                CASE WHEN B.FullExpedient = 1 THEN B.TotalWorkMinutes - B.DailyMinutes - B.NightMinutes ELSE 0 END AS WorkExtraMinutes
-            FROM BusinessLayer B
-        )
         SELECT
             -- Não vai para a procedure do MySQL (que recebe 12 parâmetros fixos):
             -- serve para saber a qual jornada cada pagamento pertence, e assim
             -- poder pular só a jornada cujo colaborador não existe no MySQL, em
             -- vez de abortar o lote inteiro.
-            F.cod_work_schedule                                                   AS cod_work_schedule,
-            F.RA_CIC                                                              AS cpf,
-            CONVERT(VARCHAR(10), StartTime, 103)                                  AS data,
-            'Serviços Prestados'                                                  AS descricao,
-            -- referencia: '1d' se expediente completo, senão 'Xh:Ym'
-            CASE WHEN FullExpedient = 1 THEN '1d'
-                 ELSE CONCAT(F.WorkMinutes / 60, ':', RIGHT('00' + CAST(F.WorkMinutes % 60 AS VARCHAR(2)), 2))
-            END                                                                   AS referencia,
-            PAY.normal_payment                                                    AS proventos,
-            'Hora(s) Extra(s)'                                                    AS descricao2,
-            -- referencia2: duração das horas extras formatada
-            CASE WHEN F.WorkExtraMinutes <= 0 THEN '0 min'
-                 WHEN F.WorkExtraMinutes < 60  THEN CONCAT(F.WorkExtraMinutes, ' min')
-                 WHEN F.WorkExtraMinutes % 60 = 0 THEN CONCAT(F.WorkExtraMinutes / 60, ' h')
-                 ELSE CONCAT(F.WorkExtraMinutes / 60, 'h', F.WorkExtraMinutes % 60, 'm')
-            END                                                                   AS referencia2,
-            PAY.extra_hour_payment                                                AS proventos2,
-            'Hora(s) Extra(s) Noturna(s)'                                        AS descricao3,
-            -- referencia3: duração das horas noturnas formatada
-            CASE WHEN F.NightMinutes <= 0 THEN '0 min'
-                 WHEN F.NightMinutes < 60  THEN CONCAT(F.NightMinutes, ' min')
-                 WHEN F.NightMinutes % 60 = 0 THEN CONCAT(F.NightMinutes / 60, ' h')
-                 ELSE CONCAT(F.NightMinutes / 60, 'h', F.NightMinutes % 60, 'm')
-            END                                                                   AS referencia3,
-            PAY.night_bonus_payment                                               AS proventos3,
+            v.cod_work_schedule_fk             AS cod_work_schedule,
+            empl.EmployeeCPF                   AS cpf,
+            CONVERT(VARCHAR(10), e.StartTime, 103) AS data,
+            'Serviços Prestados'               AS descricao,
+            -- referencia: '1d' se expediente completo, senão 'H:MM'
+            CASE WHEN m.TotalWorkMinutes >= m.DailyMinutes THEN '1d'
+                 ELSE CONCAT(m.WorkMinutes / 60, ':', RIGHT('00' + CAST(m.WorkMinutes % 60 AS VARCHAR(2)), 2))
+            END                                AS referencia,
+            PAY.normal_payment                 AS proventos,
+            'Hora(s) Extra(s)'                 AS descricao2,${formatDuration('m.WorkExtraMinutes')} AS referencia2,
+            PAY.extra_hour_payment             AS proventos2,
+            'Adicional Noturno'                AS descricao3,${formatDuration('m.NightMinutes')} AS referencia3,
+            PAY.night_bonus_payment            AS proventos3,
             ISNULL(PAY.normal_payment, 0)
             + ISNULL(PAY.extra_hour_payment, 0)
-            + ISNULL(PAY.night_bonus_payment, 0)                                 AS total_proventos
-        FROM FinalLayer F
+            + ISNULL(PAY.night_bonus_payment, 0) AS total_proventos
+        FROM ${SUMMARY_VIEW} v
+        INNER JOIN GIPP.dbo.view_employee_with_company_info empl
+            ON  empl.EmployeeID     = v.registration
+            AND empl.BranchCode     = v.branch_cod
+            AND empl.EmployeeDemiss = ''
+        CROSS APPLY (
+            SELECT MIN(CAST(tr.times AS DATETIME)) AS StartTime
+            FROM GIPP.dbo.cf_time_records tr
+            WHERE tr.cod_work_schedule = v.cod_work_schedule_fk
+              AND tr.id_record_type_fk = 1
+        ) e
+        CROSS APPLY (
+            SELECT
+                ${hhmmToMinutes('v.hours_day')}   AS DailyMinutes,
+                ${hhmmToMinutes('v.total_hours')} AS TotalWorkMinutes,
+                ${hhmmToMinutes('v.normal_hour')} AS WorkMinutes,
+                ${hhmmToMinutes('v.extra_hour')}  AS WorkExtraMinutes,
+                ${hhmmToMinutes('v.night_hour')}  AS NightMinutes
+        ) m
         LEFT JOIN GIPP.dbo.cf_payments PAY
-            ON PAY.cod_work_schedule_fk = F.cod_work_schedule
-        ORDER BY F.RA_MAT, F.RA_CIC;
+            ON PAY.cod_work_schedule_fk = v.cod_work_schedule_fk
+        WHERE v.cod_work_schedule_fk IN (${placeholders.join(', ')})
+        ORDER BY v.registration, empl.EmployeeCPF;
     `;
 
     return { sql, params };
@@ -671,73 +709,30 @@ function sqlCheckExistingReceipt() {
 }
 
 /**
- * Calcula as durações individuais de uma jornada diretamente dos registros de ponto.
- * Usado no fechamento para enriquecer o campo description de cada item do recibo
- * com a duração específica (ex: "Hora(s) Extra(s) - 5h40m").
+ * Durações de uma jornada para a descrição de cada item do recibo
+ * (ex: "Hora(s) Extra(s) - 4h36m"), lidas da mesma view que calculou o valor.
  *
- * Pipeline de CTEs:
- * - Base: une registros de ponto com carga horária do colaborador
- * - Calculated: calcula minutos de pausa via LEAD()
- * - Agg: agrega entrada/saída e total de pausas
- * - Work: aplica funções fn_calculate_work_minutes e fn_calculate_night_minutes
+ * As horas noturnas já estão dentro das normais ou extras: o item noturno é só o
+ * adicional, então a soma das durações pode passar do total trabalhado.
  *
  * Retorna:
  * - FullExpedient (0|1): se trabalhou >= carga horária diária
  * - WorkMinutes: minutos de horas normais
  * - WorkExtraMinutes: minutos de horas extras
- * - NightMinutes: minutos de horas noturnas
+ * - NightMinutes: minutos trabalhados entre 22h e 5h
  *
  * @returns {string} Query SQL — requer parâmetro @cod_work_schedule
  */
 function sqlGetWorkDurations() {
     return `
-        WITH Base AS (
-            SELECT
-                CAST(tr.times AS DATETIME) AS record_times,
-                tr.id_record_type_fk,
-                empl.EmployeeDayHours AS RA_HRSDIA
-            FROM GIPP.dbo.cf_time_records tr
-            LEFT JOIN GIPP.dbo.cf_work_schedules WS
-                ON tr.cod_work_schedule = WS.cod_work_schedule
-            INNER JOIN GIPP.dbo.view_employee_with_company_info empl
-                ON RIGHT('000000' + LTRIM(RTRIM(WS.employee_id)), 6)       = empl.EmployeeID
-                AND RIGHT('0000' + LTRIM(RTRIM(WS.branch_time_record)), 4) = empl.BranchCode
-            WHERE tr.cod_work_schedule = @cod_work_schedule
-        ),
-        Calculated AS (
-            SELECT *,
-                -- Calcula duração de cada pausa (tipo 2 = início intervalo)
-                CASE
-                    WHEN id_record_type_fk = 2 THEN
-                        DATEDIFF(MINUTE, record_times,
-                            LEAD(record_times) OVER (ORDER BY record_times))
-                    ELSE 0
-                END AS PauseMinutes
-            FROM Base
-        ),
-        Agg AS (
-            SELECT
-                SUM(PauseMinutes)                                                       AS TotalPauseMinutes,
-                MIN(CASE WHEN id_record_type_fk = 1 THEN record_times END)             AS StartTime,
-                MAX(CASE WHEN id_record_type_fk = 4 THEN record_times END)             AS EndTime,
-                MAX(RA_HRSDIA)                                                          AS RA_HRSDIA
-            FROM Calculated
-        ),
-        Work AS (
-            SELECT *,
-                GIPP.dbo.fn_calculate_work_minutes(StartTime, EndTime, ISNULL(TotalPauseMinutes, 0)) AS TotalWorkMinutes,
-                GIPP.dbo.fn_calculate_night_minutes(StartTime, EndTime)                               AS NightMinutes,
-                CAST(CEILING(RA_HRSDIA * 60) AS INT)                                                  AS DailyMinutes
-            FROM Agg
-        )
         SELECT
-            CASE WHEN TotalWorkMinutes >= DailyMinutes THEN 1 ELSE 0 END                              AS FullExpedient,
-            CASE WHEN TotalWorkMinutes >= DailyMinutes THEN DailyMinutes     ELSE TotalWorkMinutes END AS WorkMinutes,
-            CASE WHEN TotalWorkMinutes >= DailyMinutes
-                 THEN TotalWorkMinutes - DailyMinutes - NightMinutes
-                 ELSE 0 END                                                                            AS WorkExtraMinutes,
-            NightMinutes
-        FROM Work;
+            CASE WHEN ${hhmmToMinutes('v.total_hours')} >= ${hhmmToMinutes('v.hours_day')}
+                 THEN 1 ELSE 0 END             AS FullExpedient,
+            ${hhmmToMinutes('v.normal_hour')} AS WorkMinutes,
+            ${hhmmToMinutes('v.extra_hour')}  AS WorkExtraMinutes,
+            ${hhmmToMinutes('v.night_hour')}  AS NightMinutes
+        FROM ${SUMMARY_VIEW} v
+        WHERE v.cod_work_schedule_fk = @cod_work_schedule;
     `;
 }
 
@@ -764,6 +759,7 @@ module.exports = {
     sqlGetPaymentRegistered,
     sqlGetPaymentByStatus,
     sqlGetPaymentByLauncher,
+    sqlGetRequisitionSchedules,
     sqlGetRecordTypes,
     sqlGetTimeRecords,
     sqlGetTimeRecordsByCodWork,

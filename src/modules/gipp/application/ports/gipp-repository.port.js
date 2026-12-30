@@ -27,6 +27,14 @@ class GippRepositoryPort {
      */
     findPaymentByLauncher(launchedBy, filters) { throw new Error('Not implemented'); }
 
+    /**
+     * Folgas de um status com valor do recibo e loja de quem lançou.
+     * @param {number} status - Valor de `WORK_SCHEDULE_STATUS`, nunca vindo do cliente.
+     * @param {{branch?: ?string}} filters - `branch` é a loja de quem LANÇOU.
+     * @returns {Promise<object[]>}
+     */
+    findRequisitionSchedules(status, filters) { throw new Error('Not implemented'); }
+
     findRecordTypes() { throw new Error('Not implemented'); }
 
     // ─── Registros de Ponto ─────────────────────────────────────────────────
