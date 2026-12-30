@@ -2017,6 +2017,15 @@ router.put('/epp/stock/:id',
     canAny(['EPP_MANAGE']),
     validate(putStockSchema),
     asyncHandler(eppStockController.updateStock));
+/**
+ * @route GET /epp/orders/:id/products
+ * @description Lista os produtos selecionados no pedido
+ * @access EPP_MANAGE
+ */
+router.get('/epp/orders/:id/products',
+    authMiddleware,
+    canAny(['EPP_ORDERS']),
+    asyncHandler(eppOrderController.listProductsOrder));
 
 // ─── BPPP — Busca de Preço ────────────────────────────────────────────────────
 //
@@ -3037,11 +3046,11 @@ router.put('/gapp/asset-term-template/:id',
     validate(updateAssetTermTemplateSchema),
     asyncHandler(gappAssetTermTemplateController.updateTemplate));
 
-    /**
- * @route PUT /gapp/asset-term-template/:id/logo
- * @description Logo do molde (imagem no alto do termo, como nos originais). Multipart, imagem em `file`.
- * @access Requer `GAPP_UPDATE_ASSET_TERM_TEMPLATE`
- */
+/**
+* @route PUT /gapp/asset-term-template/:id/logo
+* @description Logo do molde (imagem no alto do termo, como nos originais). Multipart, imagem em `file`.
+* @access Requer `GAPP_UPDATE_ASSET_TERM_TEMPLATE`
+*/
 router.put('/gapp/asset-term-template/:id/logo',
     authMiddleware,
     canAll(['GAPP_UPDATE_ASSET_TERM_TEMPLATE']),

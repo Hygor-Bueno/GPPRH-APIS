@@ -18,6 +18,9 @@ class OrderRepositoryPort {
     /** @param {number} id */
     findOrderById(id) { throw new Error('Not implemented'); }
 
+    /** @param {number} id */
+    findProductsOrderById(id) { throw new Error('Not implemented'); }
+
     /** @param {number} userId @returns {Promise<{number, name}|null>} */
     getStoreByUser(userId) { throw new Error('Not implemented'); }
 

@@ -26,6 +26,7 @@ const {
     SQL_DELETE_ORDER,
     SQL_INSERT_LOG_SALE,
     sqlGetProductsInfo,
+    SQL_GET_PRODUCTS_ORDER_BY_ID,
 } = require('../../repositories/mysql/epp.queries');
 
 /** @param {import('../../domain/epp/order/order.entity').EppOrderEntity} entity */
@@ -78,6 +79,11 @@ class MysqlOrderRepository extends OrderRepositoryPort {
     async findOrderById(id) {
         const [rows] = await this._query(SQL_GET_ORDER_BY_ID, [id]);
         return rows[0];
+    }
+
+    async findProductsOrderById(id) {
+        const [rows] = await this._query(SQL_GET_PRODUCTS_ORDER_BY_ID, [id]);
+        return rows;
     }
 
     async getStoreByUser(userId) {

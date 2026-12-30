@@ -48,6 +48,12 @@ class EppOrderUseCases {
         return order;
     }
 
+    async listProductsOrder(id) {
+        const products = await this.repository.findProductsOrderById(id);
+        if (!products) throw new AppError('Pedido não encontrado', 404);
+        return products;
+    }
+
     // ─── Criação ──────────────────────────────────────────────────────────────
 
     async _getStoreByUser(userId) {

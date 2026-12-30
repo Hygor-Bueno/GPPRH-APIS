@@ -278,6 +278,22 @@ function sqlGetOrdersPendingByStore(storeNumber) {
 
 const SQL_GET_ORDER_BY_ID = `SELECT * FROM epp_orders WHERE id_order = ?`;
 
+const SQL_GET_PRODUCTS_ORDER_BY_ID = `
+SELECT 
+    p.id_product,
+	p.category,
+	p.id_category_fk,
+	p.description,
+	p.measure,
+	p.status_prod,
+	o.quantity as qt_item,
+	o.price
+FROM global.epp_log_sale AS o
+	JOIN global.epp_product AS p
+		ON o.epp_id_product = p.id_product
+	WHERE epp_id_order = ?
+`;
+
 const SQL_INSERT_ORDER = `
     INSERT INTO epp_orders
         (user_id, store, store_number, name_client, date_order, delivery_date, delivery_hour,
@@ -684,6 +700,7 @@ module.exports = {
     SQL_DELETE_ORDER,
     SQL_GET_STORE_BY_USER,
     SQL_CHECK_ORDER_HAS_LOG_SALES,
+    SQL_GET_PRODUCTS_ORDER_BY_ID,
     // Log Vendas
     SQL_GET_LOG_SALES_ALL,
     SQL_GET_LOG_SALES_BY_ORDER,

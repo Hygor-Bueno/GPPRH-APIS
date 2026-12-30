@@ -31,6 +31,14 @@ async function getOrderById(req, res) {
     respond.ok(res, data);
 }
 
+/** 
+ * epp/orders/:id/products
+*/
+async function listProductsOrder(req, res) {
+    const data = await useCases.listProductsOrder(req.params.id);
+    respond.ok(res, data);
+}
+
 /**
  * POST /epp/orders
  * Body: { user_id, store, name_client, date_order, delivery_date,
@@ -129,4 +137,5 @@ module.exports = {
     deleteOrder,
     getEcommerceOrder,
     confirmEcommerceOrder,
+    listProductsOrder
 };
