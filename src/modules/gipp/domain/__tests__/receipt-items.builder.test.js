@@ -51,7 +51,7 @@ describe('receipt-items.builder', () => {
             expect(items).toHaveLength(3);
             expect(items[0].description).toContain('5h40m');
             expect(items[1].description).toContain('1h30m');
-            expect(items[2].description).toContain('30 min');
+            expect(items[2].description).toContain('Adicional Noturno - 30 min');
         });
 
         it('should use "1d" for the normal-hours description when FullExpedient is true', () => {
