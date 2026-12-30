@@ -124,6 +124,40 @@ describe('GippUseCases', () => {
         });
     });
 
+    describe('getRequisition', () => {
+        const ROW = { cod_work_schedule: 'A', registration: '000123', branch_code: '0208', company_code: '02', launcher_branch_code: '0202', amount: 159.09 };
+
+        function makeRequisition(rows, titles = new Map()) {
+            const repository = makeFakeRepository({ findRequisitionSchedules: jest.fn().mockResolvedValue(rows) });
+            const jobTitleRepository = { findByEmployees: jest.fn().mockResolvedValue(titles) };
+            const useCases = new GippUseCases({ repository, replicationRepository: makeFakeReplicationRepository(), jobTitleRepository });
+            return { repository, jobTitleRepository, useCases };
+        }
+
+        it('should read only status 6, with or without a branch', async () => {
+            const { repository, useCases } = makeRequisition([]);
+            await useCases.getRequisition({ branch: ' 0202 ' });
+            await useCases.getRequisition({ branch: '' });
+            expect(repository.findRequisitionSchedules).toHaveBeenNthCalledWith(1, 6, { branch: '0202' });
+            expect(repository.findRequisitionSchedules).toHaveBeenNthCalledWith(2, 6, { branch: null });
+        });
+
+        it('should attach the job title by the employee branch, not the launcher branch', async () => {
+            const { useCases } = makeRequisition([ROW], new Map([['0208|000123', 'ACOUGUEIRO'], ['0202|000123', 'OUTRO']]));
+            const [row] = await useCases.getRequisition();
+            expect(row).toMatchObject({ job_title: 'ACOUGUEIRO', launcher_branch_code: '0202', amount: 159.09 });
+            expect(row).not.toHaveProperty('company_code');
+        });
+
+        it('should return null when the job title is unknown and skip the lookup without rows', async () => {
+            const known = makeRequisition([ROW]);
+            await expect(known.useCases.getRequisition()).resolves.toMatchObject([{ job_title: null }]);
+            const empty = makeRequisition([]);
+            await expect(empty.useCases.getRequisition()).resolves.toEqual([]);
+            expect(empty.jobTitleRepository.findByEmployees).not.toHaveBeenCalled();
+        });
+    });
+
     describe('OPERATION_VISIBLE_STATUSES', () => {
         it('deve incluir 1, 2, 3 e 6 — tudo que não encerrou', () => {
             const { OPERATION_VISIBLE_STATUSES } = require('../../domain/work-schedule-status');

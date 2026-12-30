@@ -91,6 +91,13 @@ router.patch('/time-records/approve',
     asyncHandler(gippController.approveTimeRecords));
 
 // ─── Pagamentos ───────────────────────────────────────────────────────────────
+/** Requisição de compra de folga — jornadas em status 6 (Pagando), com valores.
+ *  `?branch=` filtra pela loja de quem LANÇOU a folga. */
+router.get('/payments/requisition',
+    authMiddleware,
+    canAny(['GIPP_CREATE_PAYMENT', 'GIPP_MANAGE_PAYMENT']),
+    asyncHandler(gippController.getRequisition));
+
 router.post('/payments',
     authMiddleware,
     canAny(['GIPP_CREATE_PAYMENT', 'GIPP_MANAGE_PAYMENT']),

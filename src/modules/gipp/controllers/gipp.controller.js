@@ -1,6 +1,7 @@
 const { GippUseCases } = require('../application/gipp.use-cases');
 const { SqlServerGippRepository } = require('../infrastructure/sqlserver-gipp.repository');
 const { MysqlGippReplicationRepository } = require('../infrastructure/mysql-gipp-replication.repository');
+const { ProtheusJobTitleRepository } = require('../infrastructure/protheus-job-title.repository');
 const { respond } = require('../../../utils/respond');
 const { BadRequestError } = require('../../../errors/bad-request.error');
 const { AppError } = require('../../../errors/app.error');
@@ -14,6 +15,7 @@ const { toAuditActor } = require('../../../utils/audit-actor');
 const useCases = new GippUseCases({
     repository: new SqlServerGippRepository(),
     replicationRepository: new MysqlGippReplicationRepository(),
+    jobTitleRepository: new ProtheusJobTitleRepository(),
 });
 
 async function getStatus(req, res) {
@@ -55,6 +57,13 @@ async function getApprovedPayments(req, res) {
         costCenter: costCenter ?? cost_center,
     });
 
+    return respond.ok(res, data);
+}
+
+/** Requisição de compra de folga. `branch` é a loja de quem lançou a folga. */
+async function getRequisition(req, res) {
+    const { branch, branch_cod } = req.query;
+    const data = await useCases.getRequisition({ branch: branch ?? branch_cod });
     return respond.ok(res, data);
 }
 
@@ -292,6 +301,7 @@ module.exports = {
     getPendingApproval,
     getApprovedPayments,
     getPaymentByLauncher,
+    getRequisition,
     getRecordTypes,
     getTimeRecords,
     postTimeRecord,

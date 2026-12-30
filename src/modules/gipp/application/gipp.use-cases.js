@@ -34,12 +34,14 @@ class GippUseCases {
      * @param {{
      *   repository: import('./ports/gipp-repository.port').GippRepositoryPort,
      *   replicationRepository: import('./ports/gipp-replication-repository.port').GippReplicationRepositoryPort,
+     *   jobTitleRepository?: import('./ports/job-title-repository.port').JobTitleRepositoryPort,
      *   clock?: () => Date,
      * }} deps - `clock` é injetável nos testes (janela de fechamento do RH).
      */
-    constructor({ repository, replicationRepository, clock = () => new Date() }) {
+    constructor({ repository, replicationRepository, jobTitleRepository = null, clock = () => new Date() }) {
         this.repository = repository;
         this.replicationRepository = replicationRepository;
+        this.jobTitleRepository = jobTitleRepository;
         this.clock = clock;
     }
 
@@ -143,6 +145,30 @@ class GippUseCases {
             { branch, costCenter },
             { withValues },
         );
+    }
+
+    /**
+     * Folgas em "Pagando" para a requisição de compra de folga.
+     *
+     * `branch` é a loja de quem LANÇOU a folga, não a do colaborador. Sem ela
+     * vêm todas as lojas: a consulta parte só das jornadas em status 6, então
+     * não precisa da exigência de filtro das filas acima.
+     *
+     * @param {{branch?: string}} [filters]
+     * @returns {Promise<object[]>} `job_title` nulo = cargo não encontrado
+     */
+    async getRequisition(filters = {}) {
+        const rows = await this.repository.findRequisitionSchedules(
+            WORK_SCHEDULE_STATUS.PAYING,
+            { branch: trimOrNull(filters.branch) },
+        );
+        if (!rows.length) return [];
+
+        const titles = await this.jobTitleRepository.findByEmployees(rows);
+        return rows.map(({ company_code: _company, ...row }) => ({
+            ...row,
+            job_title: titles.get(`${row.branch_code}|${row.registration}`) ?? null,
+        }));
     }
 
     async getRecordTypes() {

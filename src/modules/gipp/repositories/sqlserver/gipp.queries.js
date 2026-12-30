@@ -238,6 +238,90 @@ function sqlGetPaymentByLauncher() {
 }
 
 /**
+ * Folgas em um status, para a requisição de compra de folga.
+ *
+ * A loja (`launcher_branch_code`) é a de quem LANÇOU a entrada
+ * (`branch_code_snapshot`), não a do colaborador: ele pode vender a folga em
+ * outra loja, e quem requisita o pagamento é a loja que comprou.
+ *
+ * O valor é a soma dos recibos ativos de compra de folga (tipo 6), que é o que a
+ * tesouraria paga. `amount` nulo = jornada sem recibo.
+ *
+ * Não usa `vw_employee_work_summary`: ela recalcula o valor pelo salário de
+ * hoje e esconde quem já foi demitido.
+ *
+ * @returns {string} Query SQL — requer @status e @branch (nulo = todas as lojas)
+ */
+function sqlGetRequisitionSchedules() {
+    return `
+        WITH entries AS (
+            SELECT
+                WS.cod_work_schedule,
+                WS.employee_id,
+                WS.branch_time_record,
+                CAST(REC.times AS DATETIME) AS entry_time,
+                RIGHT('0000' + NULLIF(LTRIM(RTRIM(REC.branch_code_snapshot)), ''), 4) AS launcher_branch_code,
+                ROW_NUMBER() OVER (
+                    PARTITION BY WS.cod_work_schedule
+                    ORDER BY REC.id_time_records
+                ) AS rn
+            FROM GIPP.dbo.cf_work_schedules WS
+            INNER JOIN GIPP.dbo.cf_time_records REC
+                ON  REC.cod_work_schedule = WS.cod_work_schedule
+                AND REC.id_record_type_fk = 1
+            WHERE WS.id_status_fk = @status
+        ),
+        receipts AS (
+            SELECT
+                work_schedule_id,
+                MAX(LTRIM(RTRIM(employee_name))) AS employee_name,
+                MIN(created_at)                  AS created_at,
+                SUM(CASE movement_type WHEN 'E' THEN amount WHEN 'D' THEN -amount ELSE 0 END) AS amount
+            FROM GIPP.dbo.gipp_payment_receipt
+            WHERE is_active = 1
+              AND payment_type_id = 6
+              AND work_schedule_id IS NOT NULL
+            GROUP BY work_schedule_id
+        ),
+        -- Matrícula + filial pode repetir no Protheus: fica uma linha por jornada,
+        -- preferindo o cadastro ativo.
+        ranked AS (
+            SELECT
+                E.cod_work_schedule,
+                RIGHT('000000' + LTRIM(RTRIM(E.employee_id)), 6)      AS registration,
+                RIGHT('0000' + LTRIM(RTRIM(E.branch_time_record)), 4) AS branch_code,
+                LTRIM(RTRIM(COMP.M0_CODIGO))                          AS company_code,
+                COALESCE(LTRIM(RTRIM(EMP.EmployeeFullName)), RCP.employee_name) AS employee_name,
+                E.launcher_branch_code,
+                CONVERT(VARCHAR(10), E.entry_time, 23)   AS work_date,
+                CONVERT(VARCHAR(10), RCP.created_at, 23) AS finalized_date,
+                RCP.amount,
+                ROW_NUMBER() OVER (
+                    PARTITION BY E.cod_work_schedule
+                    ORDER BY CASE WHEN EMP.EmployeeDemiss = '' THEN 0 ELSE 1 END
+                ) AS rn
+            FROM entries E
+            LEFT JOIN receipts RCP
+                ON RCP.work_schedule_id = E.cod_work_schedule
+            LEFT JOIN GIPP.dbo.view_employee_with_company_info EMP
+                ON  RIGHT('000000' + LTRIM(RTRIM(E.employee_id)), 6)      = EMP.EmployeeID
+                AND RIGHT('0000' + LTRIM(RTRIM(E.branch_time_record)), 4) = EMP.BranchCode
+            LEFT JOIN TMPPRD12.dbo.SYS_COMPANY COMP
+                ON  COMP.M0_CODFIL   = RIGHT('0000' + LTRIM(RTRIM(E.branch_time_record)), 4)
+                AND COMP.D_E_L_E_T_ <> '*'
+            WHERE E.rn = 1
+              AND (@branch IS NULL
+                   OR E.launcher_branch_code = RIGHT('0000' + LTRIM(RTRIM(@branch)), 4))
+        )
+        SELECT cod_work_schedule, registration, branch_code, company_code, employee_name,
+               launcher_branch_code, work_date, finalized_date, amount
+        FROM ranked
+        WHERE rn = 1
+        ORDER BY employee_name, work_date;
+    `;
+}
+
+/**
  * Retorna os tipos de registro de ponto ativos.
  * Ex: 1=Entrada, 2=Início Intervalo, 3=Fim Intervalo, 4=Saída.
  * @returns {string} Query SQL
@@ -675,6 +759,7 @@ module.exports = {
     sqlGetPaymentRegistered,
     sqlGetPaymentByStatus,
     sqlGetPaymentByLauncher,
+    sqlGetRequisitionSchedules,
     sqlGetRecordTypes,
     sqlGetTimeRecords,
     sqlGetTimeRecordsByCodWork,
