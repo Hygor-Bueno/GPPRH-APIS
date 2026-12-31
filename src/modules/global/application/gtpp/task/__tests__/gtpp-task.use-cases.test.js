@@ -155,6 +155,53 @@ describe('GtppTaskUseCases', () => {
         });
     });
 
+    describe('updateTaskTheme', () => {
+        it('should let a participant who is not the creator set their own theme', async () => {
+            const repository = makeFakeRepository();
+            const useCases = makeUseCases({ repository });
+            await useCases.updateTaskTheme(1, 7, STRANGER);
+            expect(repository.updateTheme).toHaveBeenCalledWith(1, 7, STRANGER.id);
+        });
+
+        it('should not notify the other participants', async () => {
+            const eventPublisher = makeFakeEventPublisher();
+            const useCases = makeUseCases({ eventPublisher });
+            await useCases.updateTaskTheme(1, 7, STRANGER);
+            expect(eventPublisher.broadcastEvent).not.toHaveBeenCalled();
+        });
+
+        it('should clear the theme when none is given', async () => {
+            const repository = makeFakeRepository();
+            const useCases = makeUseCases({ repository });
+            await useCases.updateTaskTheme(1, null, STRANGER);
+            expect(repository.updateTheme).toHaveBeenCalledWith(1, null, STRANGER.id);
+        });
+
+        it('should throw 404 when the user does not participate in the task', async () => {
+            const repository = makeFakeRepository({ updateTheme: jest.fn().mockResolvedValue({ affectedRows: 0 }) });
+            const useCases = makeUseCases({ repository });
+            await expect(useCases.updateTaskTheme(1, 7, STRANGER)).rejects.toMatchObject({ statusCode: 404 });
+        });
+
+        it('should throw 404 when the task does not exist', async () => {
+            const repository = makeFakeRepository();
+            const taskGuardRepository = makeFakeTaskGuardRepository({ findStateAndCreator: jest.fn().mockResolvedValue(null) });
+            const useCases = makeUseCases({ repository, taskGuardRepository });
+            await expect(useCases.updateTaskTheme(999, 7, STRANGER)).rejects.toMatchObject({ statusCode: 404 });
+            expect(repository.updateTheme).not.toHaveBeenCalled();
+        });
+
+        it('should keep rejecting closed tasks', async () => {
+            const repository = makeFakeRepository();
+            const taskGuardRepository = makeFakeTaskGuardRepository({
+                findStateAndCreator: jest.fn().mockResolvedValue({ stateId: 6, creatorId: OWNER.id }),
+            });
+            const useCases = makeUseCases({ repository, taskGuardRepository });
+            await expect(useCases.updateTaskTheme(1, 7, STRANGER)).rejects.toMatchObject({ statusCode: 400 });
+            expect(repository.updateTheme).not.toHaveBeenCalled();
+        });
+    });
+
     describe('deleteTask', () => {
         it('should await the broadcast before deleting, and propagate broadcast failures', async () => {
             const repository = makeFakeRepository();

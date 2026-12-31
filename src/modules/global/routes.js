@@ -1302,8 +1302,8 @@ router.put('/gtpp/tasks/:id/description',
 
 /**
  * @route PUT /gtpp/tasks/:id/theme
- * @description Atualiza o tema de uma tarefa. Body: { theme_id }
- * @access Requer `GTPP_USE` (apenas criador ou GTPP_MANAGE)
+ * @description Atualiza o tema da tarefa para o próprio usuário (o tema é pessoal). Body: { theme_id }
+ * @access Requer `GTPP_USE` (qualquer participante da tarefa)
  */
 router.put('/gtpp/tasks/:id/theme',
     authMiddleware,

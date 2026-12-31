@@ -13,7 +13,7 @@ const { assertAnyOwnerOrAdmin } = require('../../../domain/gtpp/task/task-owners
 // ─── Tipos de evento GTPP ─────────────────────────────────────────────────────
 const EV_DESCRIPTION = 3;  // descrição da tarefa atualizada
 const EV_STATE       = 6;  // estado da tarefa alterado
-const EV_GENERAL      = 8; // atualização geral (título, tema, exclusão etc.)
+const EV_GENERAL      = 8; // atualização geral (título, exclusão etc.)
 
 class GtppTaskUseCases {
     /**
@@ -150,17 +150,20 @@ class GtppTaskUseCases {
             .catch(() => {});
     }
 
-    /** @throws {AppError} 404 se o vínculo usuário/tarefa não existir */
+    /**
+     * O tema é pessoal (`gt_task_user.theme_id_fk`): cada participante escolhe o
+     * seu, sem precisar ser o criador. A gravação só alcança o vínculo do próprio
+     * usuário, então quem não participa da tarefa recebe 404. Por ser pessoal,
+     * a troca não avisa os outros participantes.
+     * @throws {AppError} 404 tarefa ou vínculo usuário/tarefa inexistente / 400 tarefa fechada
+     */
     async updateTaskTheme(taskId, themeId, currentUser) {
-        const { stateId } = await this._assertOwnerOrAdmin(taskId, currentUser);
-        assertTaskEditable(stateId);
+        const info = await this.taskGuardRepository.findStateAndCreator(taskId);
+        if (!info) throw new AppError('Tarefa não encontrada.', 404);
+        assertTaskEditable(info.stateId);
 
         const { affectedRows } = await this.repository.updateTheme(taskId, themeId ?? null, currentUser.id);
         if (affectedRows === 0) throw new AppError('Vínculo usuário/tarefa não encontrado.', 404);
-
-        this.eventPublisher
-            .broadcastEvent(taskId, currentUser.id, EV_GENERAL, { action: 'updated', theme_id: themeId ?? null })
-            .catch(() => {});
     }
 
     /**

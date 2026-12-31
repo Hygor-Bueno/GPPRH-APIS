@@ -168,9 +168,9 @@ async function updateTaskDescription(req, res) {
 
 /**
  * PUT /gtpp/tasks/:id/theme
- * Atualiza o tema de uma tarefa.
+ * Atualiza o tema da tarefa para o usuário logado (o tema é pessoal).
  * Body: { theme_id }
- * Evento WS tipo 8 — atualização geral.
+ * Sem evento WS: a escolha não interessa aos outros participantes.
  */
 async function updateTaskTheme(req, res) {
     const taskId  = parseInt(req.params.id, 10);
