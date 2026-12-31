@@ -174,6 +174,7 @@ module.exports.acppQuerySchema = acppQuerySchema;
 // ─── App CBPP (apuração da CBS) ──────────────────────────────────────────────
 
 const cbppQuerySchema = {
+    origin:    { type: 'string', required: false, enum: ['consinco', 'protheus'] },
     store:     { type: 'string', required: false, pattern: idList },
     supplier:  { type: 'string', required: false, pattern: idList },
     date_from: { type: 'string', required: false, pattern: isoDate },

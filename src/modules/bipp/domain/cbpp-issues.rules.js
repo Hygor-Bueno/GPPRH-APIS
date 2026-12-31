@@ -15,7 +15,7 @@
 
 /**
  * Situação do apontamento:
- * - `confirmed`: o próprio dado da Consinco mostra o erro;
+ * - `confirmed`: o próprio dado gravado mostra o erro;
  * - `suspect`: foge do esperado, a área precisa confirmar;
  * - `waiting`: depende de informação que ainda não está no BI (Receita);
  * - `check`: tem explicação no cadastro, fica para conferência;
@@ -27,9 +27,11 @@ const SITUATIONS = Object.freeze(['confirmed', 'suspect', 'waiting', 'check', 'd
  * `impact_label` null = a regra não tem valor calculável. A ordem é a da tela.
  * `headline`, `why` e `question` contam o caso na tela: o que se vê, por que
  * importa e o que a área precisa responder. `explain` e `outcomes` explicam o
- * detalhe a quem não é da área: o que a Consinco fez e o que muda em cada resposta.
+ * detalhe a quem não é da área: o que o sistema fez e o que muda em cada resposta.
+ * "Sistema" é a Consinco ou o Protheus: a mesma regra vale para os dois. Só o texto que
+ * manda mexer num cadastro diz de qual deles se trata.
  *
- * `compare` diz com o que a CBS da Consinco é comparada (o valor sai de `expectedCbsSql`):
+ * `compare` diz com o que a CBS gravada é comparada (o valor sai de `expectedCbsSql`):
  * no_reduction = a mesma conta sem a redução; no_tax = sem CBS; year_rate = com a
  * alíquota do ano; recalc = a conta refeita; general_rule = pela regra geral (cClassTrib
  * 000001, sem redução), sobre a base que o ETL refaz (`expected_base`); receita = o que a Receita apurou.
@@ -44,7 +46,7 @@ const ISSUE_RULES = Object.freeze({
         why: 'A CBS da nota sai diferente da que a lei cobra.',
         question: 'Estas notas precisam de ajuste?',
         compare: 'year_rate', expected_label: 'Com a alíquota do ano',
-        explain: 'A Consinco gravou nestes itens uma alíquota de CBS diferente da que vale no ano da operação. Refizemos a conta com a alíquota certa.',
+        explain: 'O sistema gravou nestes itens uma alíquota de CBS diferente da que vale no ano da operação. Refizemos a conta com a alíquota certa.',
         outcomes: [
             { when: 'Se a nota deveria ter a alíquota do ano', then: 'O Fiscal define como regularizar estes itens.' },
             { when: 'Se há motivo para a alíquota diferente', then: 'Não há nada a corrigir. Registre o motivo.' },
@@ -59,7 +61,7 @@ const ISSUE_RULES = Object.freeze({
         why: 'A nota registra menos CBS do que o cadastro atual manda cobrar.',
         question: 'O que fazer com as notas já gravadas com a redução?',
         compare: 'no_reduction', expected_label: 'Sem a redução',
-        explain: 'A Consinco tratou refrigerante como alimento e deu 60% de redução, ou seja, calculou só 40% da CBS. O cadastro atual manda calcular a CBS inteira para refrigerante.',
+        explain: 'O sistema tratou refrigerante como alimento e deu 60% de redução, ou seja, calculou só 40% da CBS. O cadastro atual manda calcular a CBS inteira para refrigerante.',
         outcomes: [
             { when: 'Se as notas antigas precisam de correção', then: 'O Fiscal define como regularizar os itens da lista.' },
             { when: 'Se não precisam', then: 'Basta acompanhar. Caso novo aqui indica que o cadastro voltou a errar.' },
@@ -74,10 +76,10 @@ const ISSUE_RULES = Object.freeze({
         why: 'Se a redução não valer para o produto, a CBS foi calculada a menos.',
         question: 'Quais destas bebidas têm direito à redução de 60%?',
         compare: 'no_reduction', expected_label: 'Sem a redução',
-        explain: 'Estas bebidas têm o mesmo NCM, 2202.99.00, que junta produtos diferentes: energético, suco e bebida láctea. A Consinco deu a todas a redução de 60% dos alimentos, ou seja, calculou só 40% da CBS. Nem todas têm esse direito.',
+        explain: 'Estas bebidas têm o mesmo NCM, 2202.99.00, que junta produtos diferentes: energético, suco e bebida láctea. O sistema deu a todas a redução de 60% dos alimentos, ou seja, calculou só 40% da CBS. Nem todas têm esse direito.',
         outcomes: [
-            { when: 'Se o produto tem direito à redução', then: 'A Consinco está certa. Não há nada a corrigir.' },
-            { when: 'Se o produto não tem direito', then: 'Faltou CBS, no valor da diferença. O produto precisa sair do cenário 24, se ainda estiver nele.' },
+            { when: 'Se o produto tem direito à redução', then: 'O cálculo está certo. Não há nada a corrigir.' },
+            { when: 'Se o produto não tem direito', then: 'Faltou CBS, no valor da diferença. Na Consinco, o produto precisa sair do cenário 24, se ainda estiver nele. No Protheus, da regra de redução.' },
         ],
     },
     calc_mismatch: {
@@ -89,7 +91,7 @@ const ISSUE_RULES = Object.freeze({
         why: 'O valor gravado não corresponde à base, à alíquota e à redução do próprio item.',
         question: 'Estas notas precisam de ajuste?',
         compare: 'recalc', expected_label: 'Conta refeita',
-        explain: 'Refizemos a conta com a base, a alíquota e a redução gravadas no próprio item. O resultado não é a CBS que a Consinco gravou.',
+        explain: 'Refizemos a conta com a base, a alíquota e a redução gravadas no próprio item. O resultado não é a CBS que o sistema gravou.',
         outcomes: [
             { when: 'Se a CBS gravada está errada', then: 'O Fiscal define como regularizar a nota.' },
             { when: 'Se a CBS gravada está certa', then: 'A base, a alíquota ou a redução do item é que está errada.' },
@@ -173,9 +175,9 @@ const ISSUE_RULES = Object.freeze({
         why: 'Se a Receita negar, esse valor deixa de abater a CBS a pagar.',
         question: 'A Receita reconheceu o crédito destas notas?',
         compare: 'no_tax', expected_label: 'Se a Receita negar',
-        explain: 'A Consinco calculou a CBS destas compras normalmente. Em regra, a CBS da compra vira crédito, um valor que abate a CBS que a empresa tem a pagar. Para bebida alcoólica e fumo, a Receita pode negar esse crédito.',
+        explain: 'O sistema calculou a CBS destas compras normalmente. Em regra, a CBS da compra vira crédito, um valor que abate a CBS que a empresa tem a pagar. Para bebida alcoólica e fumo, a Receita pode negar esse crédito.',
         outcomes: [
-            { when: 'Se a Receita aceitar o crédito', then: 'O valor da Consinco vale. Não há nada a corrigir.' },
+            { when: 'Se a Receita aceitar o crédito', then: 'O valor calculado vale. Não há nada a corrigir.' },
             { when: 'Se a Receita negar', then: 'O crédito é zero, e a empresa deixa de abater o valor da diferença.' },
         ],
     },
@@ -183,53 +185,83 @@ const ISSUE_RULES = Object.freeze({
         title: 'Transferência entre lojas com CBS',
         area: 'Fiscal', situation: 'suspect',
         impact_label: 'CBS calculada',
-        evidence: 'Entradas por transferência (CGOs 105, 114 e 154) com CBS calculada, sem usar o cenário de transferência de mercadorias (22).',
+        evidence: 'Entradas por transferência com CBS calculada. Na Consinco, CGOs 105, 114 e 154 sem o cenário de transferência (22). No Protheus, CFOPs de transferência sem a regra DCBST.',
         headline: 'Transferência entre lojas está calculando CBS',
         why: 'Mercadoria que só muda de loja está gerando CBS nas notas.',
         question: 'Transferência entre as nossas lojas deve calcular CBS?',
         compare: 'no_tax', expected_label: 'Se não calcular',
-        explain: 'Mercadoria que só mudou de uma loja nossa para outra está calculando CBS, como se fosse compra. A Consinco tem um cenário próprio para transferência (22), mas ele não foi usado nestas notas.',
+        explain: 'Mercadoria que só mudou de uma loja nossa para outra está calculando CBS, como se fosse compra. A Consinco tem um cenário próprio para transferência (22) e o Protheus tem uma regra própria (DCBST), mas eles não foram usados nestas notas.',
         outcomes: [
-            { when: 'Se transferência não deve calcular CBS', then: 'Os CGOs 105, 114 e 154 precisam usar o cenário de transferência.' },
-            { when: 'Se deve calcular', then: 'A Consinco está certa. Este apontamento pode ser desligado.' },
+            { when: 'Se transferência não deve calcular CBS', then: 'Na Consinco, os CGOs 105, 114 e 154 precisam usar o cenário de transferência. No Protheus, a regra é a DCBST.' },
+            { when: 'Se deve calcular', then: 'O cálculo está certo. Este apontamento pode ser desligado.' },
         ],
     },
     no_scenario: {
-        title: 'Compra sem cenário de CBS',
+        title: 'Compra sem regra de CBS',
         area: 'Fiscal e Cadastro', situation: 'suspect',
         impact_label: 'CBS que faltou calcular',
-        evidence: 'Itens de nota de fornecedor sem cenário, sem base e sem CBS. O Fiscal orientou usar a regra geral (cClassTrib 000001), sem redução.',
+        evidence: 'Itens de nota de fornecedor sem cenário (Consinco) ou sem regra fiscal de CBS (Protheus), sem base e sem CBS. O Fiscal orientou usar a regra geral (cClassTrib 000001), sem redução.',
         headline: 'Há compras sem nenhuma regra de CBS',
-        why: 'Sem cenário, a nota entra sem base e sem CBS, e o crédito pode se perder.',
+        why: 'Sem regra, a nota entra sem base e sem CBS, e o crédito pode se perder.',
         question: 'Quais destes itens não seguem a regra geral?',
         compare: 'general_rule', expected_label: 'Pela regra geral',
-        explain: 'A Consinco não achou nenhuma regra de CBS (cenário) para estes itens. Por isso não gravou base, alíquota nem CBS. Segundo o Fiscal, item sem cenário normalmente segue a regra geral (cClassTrib 000001), que cobra a CBS inteira. Refizemos a conta assim: do valor do item saem o desconto e o ICMS, PIS e Cofins da nota, e entram as despesas.',
+        explain: 'O sistema não achou nenhuma regra de CBS para estes itens (na Consinco, a regra se chama cenário). Por isso não gravou base, alíquota nem CBS. Segundo o Fiscal, item sem cenário normalmente segue a regra geral (cClassTrib 000001), que cobra a CBS inteira. Refizemos a conta assim: do valor do item saem o desconto e o ICMS, PIS e Cofins da nota, e entram as despesas.',
         outcomes: [
-            { when: 'Se o item segue a regra geral', then: 'O Cadastro precisa ligar o produto ao cenário da regra geral, cClassTrib 000001.' },
-            { when: 'Se é exceção', then: 'O Fiscal indica o cenário certo. A diferença mostrada aqui deixa de valer para ele.' },
+            { when: 'Se o item segue a regra geral', then: 'Na Consinco, o Cadastro precisa ligar o produto ao cenário da regra geral, cClassTrib 000001. No Protheus, falta uma regra de CBS que alcance esta compra.' },
+            { when: 'Se é exceção', then: 'O Fiscal indica a regra certa. A diferença mostrada aqui deixa de valer para ele.' },
+        ],
+    },
+    /* Só do Protheus. */
+    sale_no_rule: {
+        title: 'Venda sem regra de CBS (Protheus)',
+        area: 'Fiscal e Cadastro', situation: 'suspect',
+        impact_label: 'CBS que faltou calcular',
+        evidence: 'Itens de venda do Protheus sem nenhuma regra fiscal de CBS. Transferências, devoluções, brindes e baixas de estoque ficam de fora.',
+        headline: 'Há vendas do Protheus sem CBS',
+        why: 'A nota saiu sem o valor da CBS. Quando a cobrança começar, isso vira imposto a menos.',
+        question: 'Por que estas vendas não têm regra de CBS?',
+        compare: 'general_rule', expected_label: 'Pela regra geral',
+        explain: 'O Protheus não achou nenhuma regra de CBS para estas vendas e não gravou base, alíquota nem CBS. Refizemos a conta pela regra geral (cClassTrib 000001), que cobra a CBS inteira: do valor do item saem ICMS, PIS e Cofins, e entram as despesas.',
+        outcomes: [
+            { when: 'Se a venda segue a regra geral', then: 'Falta uma regra de CBS no Protheus que alcance a filial, o cliente, o produto e a operação destas vendas.' },
+            { when: 'Se a venda não paga CBS', then: 'O Fiscal indica o motivo e a regra certa, para a nota sair com o código correspondente.' },
+        ],
+    },
+    double_rule: {
+        title: 'Item em duas regras de CBS (Protheus)',
+        area: 'Fiscal', situation: 'confirmed',
+        impact_label: 'CBS da regra que sobrou',
+        evidence: 'O mesmo item tem dois cálculos de CBS no Protheus. A nota levou só um deles, e é esse que aparece como CBS gravada.',
+        headline: 'O mesmo item caiu em duas regras de CBS',
+        why: 'O Protheus guardou dois valores de CBS para o mesmo item. A apuração pode somar os dois, e a nota pode ter saído com a regra errada.',
+        question: 'Qual das duas regras vale para estes itens?',
+        explain: 'Duas regras de CBS alcançaram o mesmo item, por exemplo a geral e a de redução de 60%. O Protheus calculou as duas. A nota levou uma só.',
+        outcomes: [
+            { when: 'Se a nota levou a regra certa', then: 'Falta tirar o cálculo que sobrou e ajustar as regras para não se cruzarem.' },
+            { when: 'Se a nota levou a regra errada', then: 'O Fiscal define como regularizar as notas da lista.' },
         ],
     },
     zero_reduction: {
         title: 'Base com CBS zero (redução de 100%)',
         area: 'Fiscal', situation: 'check',
         impact_label: null,
-        evidence: 'CBS zerada pela redução de 100% do cenário, como cesta básica e hortifrúti. Conferir se o NCM do produto está na lista da lei.',
+        evidence: 'CBS zerada pela redução de 100%, como cesta básica e hortifrúti. Conferir se o NCM do produto está na lista da lei.',
         headline: 'Muitas compras entram com CBS zero',
         why: 'A redução de 100% só vale para os produtos da lista da lei.',
         question: 'Estes produtos estão na lista de cesta básica e hortifrúti?',
         compare: 'no_reduction', expected_label: 'Sem a redução', diff_label: 'CBS que a redução zerou',
-        explain: 'A Consinco deu redução de 100%, e a CBS destes itens ficou zero. Isso está certo para cesta básica e hortifrúti. A lista serve para conferir se entrou produto que não devia. A diferença é o máximo possível, não um erro confirmado.',
+        explain: 'O sistema deu redução de 100%, e a CBS destes itens ficou zero. Isso está certo para cesta básica e hortifrúti. A lista serve para conferir se entrou produto que não devia. A diferença é o máximo possível, não um erro confirmado.',
         outcomes: [
-            { when: 'Se o produto está na lista da lei', then: 'A Consinco está certa. Não há nada a corrigir.' },
-            { when: 'Se o produto não está na lista', then: 'Faltou CBS. O cadastro do produto precisa mudar de cenário.' },
+            { when: 'Se o produto está na lista da lei', then: 'O cálculo está certo. Não há nada a corrigir.' },
+            { when: 'Se o produto não está na lista', then: 'Faltou CBS. O cadastro do produto precisa mudar de regra.' },
         ],
     },
 });
 
 const ISSUE_CODES = Object.freeze(Object.keys(ISSUE_RULES));
 
-/** CGOs de entrada por transferência entre lojas (os mesmos da regra `transfer_taxed` no ETL). */
-const TRANSFER_CGOS = Object.freeze([105, 114, 154]);
+/** Entrada por transferência entre lojas: CGOs da Consinco e CFOPs do Protheus (os mesmos de `TRANSFER_CGOS` no ETL). */
+const TRANSFER_CGOS = Object.freeze([105, 114, 154, 1151, 1152, 1208, 1209, 1408, 1409, 2151, 2152, 2208, 2209, 2408, 2409]);
 
 /** CBS com que cada linha é comparada, em SQL. NULL = não há comparação. */
 const EXPECTED_BY_COMPARE = {

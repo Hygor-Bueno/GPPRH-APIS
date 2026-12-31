@@ -71,6 +71,16 @@ case "$receita_env" in
     *) echo "ATENÇÃO: Receita DESLIGADA (RECEITA_AMBIENTE vazio em $ETL_DIR/.env). A tela dirá que ainda não há consulta." ;;
 esac
 
+# Protheus: idem, só os NOMES. Sem PROTHEUS_DB_SERVER a carga segue só com a Consinco.
+if grep -qE '^PROTHEUS_DB_SERVER=.+' .env; then
+    for name in PROTHEUS_DB_USER PROTHEUS_DB_PASSWORD PROTHEUS_DB_DATABASE; do
+        grep -qE "^$name=.+" .env || abort "falta $name em $ETL_DIR/.env"
+    done
+    echo "Protheus: extração LIGADA"
+else
+    echo "ATENÇÃO: Protheus DESLIGADO (falta PROTHEUS_DB_SERVER em $ETL_DIR/.env). A tela mostrará só a Consinco."
+fi
+
 cd "$API_DIR"
 created=$(docker image inspect -f '{{.Created}}' "$API_IMAGE" 2>/dev/null) || abort "imagem $API_IMAGE não encontrada"
 docker image inspect "$ETL_IMAGE" >/dev/null 2>&1 || abort "imagem $ETL_IMAGE não encontrada"
@@ -136,6 +146,10 @@ for api in creditos debitos; do
     [ -z "$receita_env" ] || [ -n "$(find "$folder/files" -name '*.parquet' 2>/dev/null | head -1)" ] \
         || echo "ATENÇÃO: a Receita ainda não entregou $api. Veja as linhas 'receita' acima; a próxima carga retoma."
 done
+if grep -qE '^PROTHEUS_DB_SERVER=.+' "$ETL_DIR/.env" \
+    && [ -z "$(find "$DATA_DIR/raw/mssql/protheus/cbpp/items" -name '*.parquet' -mmin -60 2>/dev/null | head -1)" ]; then
+    echo "ATENÇÃO: o Protheus não foi lido nesta carga. Veja o erro nas linhas 'protheus' acima; a Consinco seguiu normal."
+fi
 [ -f "$DATA_DIR/mart/cbpp/_manifest/cbpp.json" ] || { etl_back; abort "a carga terminou sem publicar o mart cbpp"; }
 
 # =============================================================================

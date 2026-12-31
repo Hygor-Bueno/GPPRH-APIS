@@ -12,6 +12,8 @@ const intList = v => (v ? String(v).split(',').map(s => Number(s.trim())) : null
 /** Normaliza a query string. Campos ausentes viram null. */
 function parseFilters(q = {}) {
     return {
+        /** Sistema em que a nota está: `consinco` ou `protheus`. */
+        origin: q.origin || null,
         store: intList(q.store),
         supplier: intList(q.supplier),
         dateFrom: q.date_from || null,
@@ -34,6 +36,7 @@ function buildWhere(f, { dateColumn = 'ref_date', supplier = true } = {}) {
         conds.push(`${col} IN (${values.map(() => '?').join(', ')})`);
         params.push(...values);
     };
+    if (f.origin) { conds.push('origin = ?'); params.push(f.origin); }
     if (f.store) inList('store_id', f.store);
     if (supplier && f.supplier) inList('supplier_id', f.supplier);
     if (f.dateFrom) { conds.push(`${dateColumn} >= CAST(? AS DATE)`); params.push(f.dateFrom); }

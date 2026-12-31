@@ -2,7 +2,8 @@
 
 /**
  * @fileoverview Casos de uso do app CBPP: apuração da CBS com o que está na
- * Consinco (entradas, saídas e alíquotas), lida do mart `cbpp`.
+ * Consinco e no Protheus (entradas, saídas e alíquotas), lida do mart `cbpp`. O ETL já
+ * entrega os dois no mesmo formato; `origin` diz de qual sistema é cada linha.
  *
  * O app aponta inconsistências para Fiscal, Comercial e gerência; não corrige
  * nada. As notas que a Receita apurou vêm no mesmo mart e entram como apontamentos
@@ -34,7 +35,7 @@ const GROUPS = Object.freeze({
 });
 
 /** Campos em que a busca do detalhe procura. */
-const SEARCH = "strip_accents(lower(concat_ws(' ', supplier_name, product_name, ncm, invoice, access_key, store_name)))";
+const searchSql = productCode => `strip_accents(lower(concat_ws(' ', supplier_name, product_name, ncm, invoice, access_key, store_name, ${productCode})))`;
 
 /** Sem consulta nova por tantas horas (até a carga), a parte da Receita está desatualizada. */
 const STALE_HOURS = 48;
@@ -86,6 +87,17 @@ class CbppUseCases {
         return Boolean((await this.readManifest(DATASET))?.columns?.dim_rfb_status);
     }
 
+    /** O mart separa Consinco e Protheus? (schema 1.3 em diante; antes, tudo é Consinco) */
+    async hasOrigin() {
+        const columns = (await this.readManifest(DATASET))?.columns?.fact_sales ?? [];
+        return columns.some(c => c.name === 'origin');
+    }
+
+    /** Filtros que o mart publicado entende: sem a coluna, a escolha de sistema é ignorada. */
+    async usable(f) {
+        return f.origin && !await this.hasOrigin() ? { ...f, origin: null } : f;
+    }
+
     /** Base refeita e cClassTrib existem do schema 1.2 em diante; antes disso, a coluna sai nula. */
     async optionalColumns() {
         const columns = (await this.readManifest(DATASET))?.columns?.fact_issues ?? [];
@@ -96,22 +108,30 @@ class CbppUseCases {
             code: pick('cclasstrib', 'VARCHAR'),
             supplierCode: pick('supplier_cclasstrib', 'VARCHAR'),
             simples: pick('supplier_simples', 'BOOLEAN'),
+            origin: pick('origin', 'VARCHAR'),
+            supplierNumber: pick('supplier_code', 'VARCHAR'),
+            productNumber: pick('product_code', 'VARCHAR'),
+            taxRules: pick('rules', 'VARCHAR'),
         };
     }
 
     /** Lojas, fornecedores e o intervalo de datas do mart. */
     async getFilters() {
         return this.cached('filters', '', async () => {
-            const [stores, suppliers, [range]] = await Promise.all([
-                this.query('SELECT store_id AS id, store_name AS name FROM cbpp.dim_store ORDER BY id'),
-                this.query(`SELECT supplier_id AS id, any_value(supplier_name) AS name
+            const hasOrigin = await this.hasOrigin();
+            const [stores, suppliers, [range], origins] = await Promise.all([
+                this.query(`SELECT store_id AS id, store_name AS name${hasOrigin ? ', origin' : ''} FROM cbpp.dim_store ORDER BY id`),
+                this.query(`SELECT supplier_id AS id, any_value(supplier_name) AS name${hasOrigin ? ', any_value(origin) AS origin' : ''}
                               FROM cbpp.fact_entries WHERE NOT is_own GROUP BY supplier_id ORDER BY name`),
                 this.query(`SELECT strftime(max(sale_date), '%Y-%m-%d') AS last_date,
                                    strftime(min(sale_date), '%Y-%m-%d') AS first_sale_date
                               FROM cbpp.fact_sales`),
+                /* Até quando vão os dados de cada sistema: um pode falhar numa carga e o outro não. */
+                hasOrigin ? this.query(`SELECT origin AS id, strftime(max(sale_date), '%Y-%m-%d') AS last_date
+                                          FROM cbpp.fact_sales GROUP BY origin ORDER BY origin`) : [],
             ]);
             return {
-                stores, suppliers,
+                stores, suppliers, origins,
                 first_date: '2026-01-01', // início da CBS nas notas; emissão anterior é nota lançada com atraso
                 first_sale_date: range?.first_sale_date ?? null,
                 last_date: range?.last_date ?? null,
@@ -124,9 +144,11 @@ class CbppUseCases {
      * A evolução semanal e a última ocorrência seguem loja e fornecedor, mas não o
      * período: servem para dizer se o caso continua ou parou.
      */
-    async getSummary(f) {
+    async getSummary(asked) {
+        const f = await this.usable(asked);
         return this.cached('summary', JSON.stringify(f), async () => {
             const expected = expectedCbsSql(await this.hasRfb());
+            const hasOrigin = await this.hasOrigin();
             const entries = buildWhere(f);
             const sales = buildWhere(f, { dateColumn: 'sale_date', supplier: false });
             const [range] = await this.query("SELECT strftime(max(sale_date), '%Y-%m-%d') AS last_date FROM cbpp.fact_sales");
@@ -138,7 +160,9 @@ class CbppUseCases {
                 this.query(`SELECT count(*) AS notes, coalesce(sum(base), 0) AS base, coalesce(sum(cbs), 0) AS cbs
                               FROM cbpp.fact_entries WHERE ${['NOT is_own', ...entries.conds].join(' AND ')}`, entries.params),
                 this.query(`SELECT coalesce(sum(items), 0)::BIGINT AS items, coalesce(sum(base), 0) AS base,
-                                   coalesce(sum(cbs), 0) AS cbs
+                                   coalesce(sum(cbs), 0) AS cbs${hasOrigin ? `,
+                                   coalesce(sum(cbs) FILTER (WHERE origin = 'consinco'), 0) AS consinco_cbs,
+                                   coalesce(sum(cbs) FILTER (WHERE origin = 'protheus'), 0) AS protheus_cbs` : ''}
                               FROM cbpp.fact_sales ${sales.sql}`, sales.params),
                 this.query(`SELECT rule, source, sum(items)::BIGINT AS items, count(DISTINCT ${NOTE}) AS notes,
                                    count(DISTINCT store_id) AS stores, count(DISTINCT product_id) AS products,
@@ -148,8 +172,8 @@ class CbppUseCases {
                               FROM cbpp.fact_issues ${entries.sql}
                              GROUP BY rule, source`, entries.params),
                 this.query(`SELECT rate_id, rate, expected_rate, strftime(valid_from, '%Y-%m-%d') AS valid_from,
-                                   strftime(valid_to, '%Y-%m-%d') AS valid_to
-                              FROM cbpp.dim_rate ORDER BY valid_from`),
+                                   strftime(valid_to, '%Y-%m-%d') AS valid_to${hasOrigin ? ', origin, branches' : ''}
+                              FROM cbpp.dim_rate ORDER BY valid_from${hasOrigin ? ', origin' : ''}`),
                 this.query(`SELECT rule, source, strftime(max(ref_date), '%Y-%m-%d') AS last_seen
                               FROM cbpp.fact_issues ${always.sql} GROUP BY rule, source`, always.params),
                 this.query(`SELECT rule, source, strftime(date_trunc('week', ref_date), '%Y-%m-%d') AS week,
@@ -182,9 +206,11 @@ class CbppUseCases {
                     .map(source => issues.find(i => i.rule === code && i.source === source))
                     .filter(Boolean)
                     .map(row => ({ ...ISSUE_RULES[code], ...row, ...story(row) }))),
-                wrong_rates: wrongRates(rates).map(rate => ({
+                /* Cada sistema tem a sua alíquota: a simulação usa só as saídas dele. */
+                wrong_rates: wrongRates(rates).filter(rate => !f.origin || rate.origin === f.origin).map(rate => ({
                     ...rate,
-                    projection: f.supplier ? null : projectRate(sale?.cbs, f.dateTo ?? lastDate, rate, rates),
+                    projection: f.supplier ? null : projectRate(rate.origin ? sale?.[`${rate.origin}_cbs`] : sale?.cbs,
+                        f.dateTo ?? lastDate, rate, rates.filter(r => r.origin === rate.origin)),
                 })),
             };
         });
@@ -239,7 +265,8 @@ class CbppUseCases {
      * @param {Object} f - saída de `parseFilters`
      * @param {{ rule: string, source: string, group?: string, q?: string, page?: string, page_size?: string }} options
      */
-    async getIssues(f, options) {
+    async getIssues(asked, options) {
+        const f = await this.usable(asked);
         const { rule, source } = options;
         const group = options.group && options.group !== 'item' ? options.group : null;
         const page = Number(options.page) || 1;
@@ -251,11 +278,11 @@ class CbppUseCases {
             const rfbCbs = hasRfb ? 'rfb_cbs' : 'NULL::DOUBLE';
             const expected = expectedCbsSql(hasRfb);
             const optional = await this.optionalColumns();
-            const { expectedBase, code, supplierCode, simples } = optional;
+            const { expectedBase, code, supplierCode, simples, origin, supplierNumber, productNumber, taxRules } = optional;
             const where = buildWhere(f);
             const conds = ['rule = ?', 'source = ?', ...where.conds];
             const params = [rule, source, ...where.params];
-            if (search) { conds.push(`contains(${SEARCH}, ?)`); params.push(search); }
+            if (search) { conds.push(`contains(${searchSql(productNumber)}, ?)`); params.push(search); }
             const filtered = `WITH f AS (SELECT * FROM cbpp.fact_issues WHERE ${conds.join(' AND ')})`;
 
             const body = group ? this.groupSql(GROUPS[group], rfbCbs, accountSql(expected, optional), optional) : `
@@ -263,7 +290,8 @@ class CbppUseCases {
                        invoice, series, access_key, cgo, cgo_name, item, product_id, product_name, ncm,
                        scenario_id, scenario_name, items, item_value, base, rate, reduction, cbs, ${rfbCbs} AS rfb_cbs, impact,
                        base * rate / 100 AS full_cbs, ${expected} AS expected_cbs, ${expectedBase} AS expected_base,
-                       ${code} AS cclasstrib, ${supplierCode} AS supplier_cclasstrib, ${simples} AS supplier_simples
+                       ${code} AS cclasstrib, ${supplierCode} AS supplier_cclasstrib, ${simples} AS supplier_simples,
+                       ${origin} AS origin, ${supplierNumber} AS supplier_code, ${productNumber} AS product_code, ${taxRules} AS rules
                   FROM f
                  ORDER BY abs(impact) DESC NULLS LAST, base DESC, item_value DESC NULLS LAST, ref_date DESC, store_id, invoice, item, product_id`;
 
@@ -275,10 +303,10 @@ class CbppUseCases {
                                    count(*) FILTER (WHERE ${TRANSFER}) AS transfer_items,
                                    coalesce(sum(impact) FILTER (WHERE ${TRANSFER}), 0) AS transfer_impact,
                                    ${accountSql(expected, optional)} FROM f`, params),
-                /* O que a Consinco usou × o que o fornecedor declarou: a validação do cClassTrib. */
+                /* O que a Consinco usou × o que o fornecedor declarou. O Protheus não tem o XML do fornecedor aqui. */
                 this.query(`${filtered} SELECT ${code} AS cclasstrib, ${supplierCode} AS supplier_cclasstrib, sum(items)::BIGINT AS items,
                                    count(*) FILTER (WHERE ${simples}) AS simples_items, sum(impact) AS impact
-                              FROM f WHERE source = 'entry' AND NOT (${TRANSFER})
+                              FROM f WHERE source = 'entry' AND ${origin} IS DISTINCT FROM 'protheus' AND NOT (${TRANSFER})
                              GROUP BY 1, 2 ORDER BY items DESC, 1, 2`, params),
             ]);
             return {
@@ -289,9 +317,9 @@ class CbppUseCases {
         });
     }
 
-    groupSql({ key, label }, rfbCbs, account, { code, supplierCode }) {
+    groupSql({ key, label }, rfbCbs, account, { code, supplierCode, origin }) {
         return `
-            SELECT ${key} AS id, any_value(${label}) AS name, any_value(ncm) AS ncm,
+            SELECT ${key} AS id, any_value(${label}) AS name, any_value(${origin}) AS origin, any_value(ncm) AS ncm,
                    string_agg(DISTINCT ${code}, ', ' ORDER BY ${code}) AS cclasstrib,
                    string_agg(DISTINCT ${supplierCode}, ', ' ORDER BY ${supplierCode}) AS supplier_cclasstrib, sum(items)::BIGINT AS items,
                    count(DISTINCT ${NOTE}) AS notes, sum(base) AS base, sum(cbs) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact,

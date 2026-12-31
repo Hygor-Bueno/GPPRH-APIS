@@ -222,3 +222,49 @@ describe('CBPP — casos de uso', () => {
         expect(await uc.getSummary(parseFilters({}))).toEqual({ version: null });
     });
 });
+
+describe('CBPP — Consinco e Protheus na mesma tela', () => {
+    const column = name => ({ name });
+    const both = { generated_at: 'y', columns: { fact_sales: [column('origin')], fact_issues: [column('origin'), column('product_code')] } };
+    const uc = (query, mf = both) => new CbppUseCases({ query, readManifest: async () => mf });
+    const sql = query => query.mock.calls.map(([text]) => text).join(' ');
+
+    test('sistema é lista fechada e entra só como parâmetro', () => {
+        expect(validateSchema({ origin: 'protheus' }, cbppQuerySchema)).toHaveLength(0);
+        expect(validateSchema({ origin: 'outro' }, cbppQuerySchema).length).toBeGreaterThan(0);
+        const where = buildWhere(parseFilters({ origin: 'protheus', store: '10102' }));
+        expect(where).toEqual({ conds: ['origin = ?', 'store_id IN (?)'], params: ['protheus', 10102], sql: 'WHERE origin = ? AND store_id IN (?)' });
+    });
+
+    test('mart anterior ao Protheus: a escolha é ignorada e nenhuma consulta cita a coluna', async () => {
+        const query = jest.fn().mockResolvedValue([]);
+        const old = uc(query, { generated_at: 'x', columns: {} });
+        await old.getSummary(parseFilters({ origin: 'protheus' }));
+        await old.getFilters();
+        expect(sql(query)).not.toMatch(/\borigin\b/);
+        await old.getIssues(parseFilters({ origin: 'protheus' }), { rule: 'no_scenario', source: 'entry' });
+        expect(sql(query)).not.toContain('origin = ?');
+    });
+
+    test('cada sistema simula com as próprias saídas e a própria alíquota', async () => {
+        const rates = ['consinco', 'protheus'].flatMap(origin => [
+            { origin, rate_id: 1, rate: 0.9, expected_rate: 0.9, valid_from: '2026-01-01', valid_to: '2026-12-31' },
+            { origin, rate_id: 2, rate: 0.9, expected_rate: 10.4, valid_from: '2027-01-01', valid_to: '2027-12-31' }]);
+        const query = jest.fn(async (text) => {
+            if (text.includes('FROM cbpp.dim_rate')) return rates;
+            if (text.includes('consinco_cbs')) return [{ items: 2, base: 300, cbs: 27, consinco_cbs: 18, protheus_cbs: 9 }];
+            if (text.includes('AS last_date FROM cbpp.fact_sales')) return [{ last_date: '2026-12-30' }];
+            return [];
+        });
+        const out = await uc(query).getSummary(parseFilters({ date_to: '2026-12-30' }));
+        expect(out.wrong_rates.map(r => [r.origin, Math.round(r.projection.expected)])).toEqual([['consinco', 208], ['protheus', 104]]);
+        const one = await uc(query).getSummary(parseFilters({ origin: 'protheus', date_to: '2026-12-30' }));
+        expect(one.wrong_rates.map(r => r.origin)).toEqual(['protheus']);
+    });
+
+    test('a validação do cClassTrib deixa o Protheus de fora: lá não há o XML do fornecedor', async () => {
+        const query = jest.fn().mockResolvedValue([]);
+        await uc(query).getIssues(parseFilters({}), { rule: 'no_scenario', source: 'entry' });
+        expect(query.mock.calls[2][0]).toContain("origin IS DISTINCT FROM 'protheus'");
+    });
+});
