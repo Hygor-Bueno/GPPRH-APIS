@@ -31,7 +31,8 @@ const SITUATIONS = Object.freeze(['confirmed', 'suspect', 'waiting', 'check', 'd
  *
  * `compare` diz com o que a CBS da Consinco é comparada (o valor sai de `expectedCbsSql`):
  * no_reduction = a mesma conta sem a redução; no_tax = sem CBS; year_rate = com a
- * alíquota do ano; recalc = a conta refeita; receita = o que a Receita apurou.
+ * alíquota do ano; recalc = a conta refeita; general_rule = pela regra geral (cClassTrib
+ * 000001, sem redução), sobre a base que o ETL refaz (`expected_base`); receita = o que a Receita apurou.
  */
 const ISSUE_RULES = Object.freeze({
     rate_mismatch: {
@@ -196,16 +197,16 @@ const ISSUE_RULES = Object.freeze({
     no_scenario: {
         title: 'Compra sem cenário de CBS',
         area: 'Fiscal e Cadastro', situation: 'suspect',
-        impact_label: null,
-        evidence: 'Itens de nota de fornecedor sem cenário, sem base e sem CBS. Pode ser fornecedor do Simples Nacional ou falta de cadastro.',
+        impact_label: 'CBS que faltou calcular',
+        evidence: 'Itens de nota de fornecedor sem cenário, sem base e sem CBS. O Fiscal orientou usar a regra geral (cClassTrib 000001), sem redução.',
         headline: 'Há compras sem nenhuma regra de CBS',
         why: 'Sem cenário, a nota entra sem base e sem CBS, e o crédito pode se perder.',
-        question: 'O fornecedor é do Simples Nacional ou falta cadastro?',
-        compare: null, expected_label: null,
-        explain: 'A Consinco não achou nenhuma regra de CBS (cenário) para estes itens. Por isso não há base, alíquota nem CBS, e não dá para dizer quanto seria o certo.',
+        question: 'Quais destes itens não seguem a regra geral?',
+        compare: 'general_rule', expected_label: 'Pela regra geral',
+        explain: 'A Consinco não achou nenhuma regra de CBS (cenário) para estes itens. Por isso não gravou base, alíquota nem CBS. Segundo o Fiscal, item sem cenário normalmente segue a regra geral (cClassTrib 000001), que cobra a CBS inteira. Refizemos a conta assim: do valor do item saem o desconto e o ICMS, PIS e Cofins da nota, e entram as despesas.',
         outcomes: [
-            { when: 'Se o fornecedor é do Simples Nacional', then: 'Pode estar certo: ele não é obrigado a destacar a CBS por enquanto.' },
-            { when: 'Se não é', then: 'Falta cadastro: o produto ou o fornecedor precisa de um cenário de CBS.' },
+            { when: 'Se o item segue a regra geral', then: 'O Cadastro precisa ligar o produto ao cenário da regra geral, cClassTrib 000001.' },
+            { when: 'Se é exceção', then: 'O Fiscal indica o cenário certo. A diferença mostrada aqui deixa de valer para ele.' },
         ],
     },
     zero_reduction: {
@@ -236,6 +237,7 @@ const EXPECTED_BY_COMPARE = {
     no_tax: '0',
     year_rate: 'cbs + impact',
     recalc: 'cbs + impact',
+    general_rule: 'cbs + impact',
     receita: 'coalesce(rfb_cbs, 0)',
 };
 

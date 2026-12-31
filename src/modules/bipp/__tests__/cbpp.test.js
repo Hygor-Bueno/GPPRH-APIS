@@ -125,8 +125,21 @@ describe('CBPP — casos de uso', () => {
         expect(expectedCbsSql(true)).toContain("WHEN 'drink_reduced' THEN base * rate / 100");
         expect(expectedCbsSql(true)).toContain("WHEN 'transfer_taxed' THEN 0");
         expect(expectedCbsSql(true)).toContain("WHEN 'rfb_less' THEN coalesce(rfb_cbs, 0)");
-        expect(expectedCbsSql(true)).not.toContain('no_scenario');
+        expect(expectedCbsSql(true)).toContain("WHEN 'no_scenario' THEN cbs + impact");
+        expect(expectedCbsSql(true)).not.toContain('rfb_denied');
         expect(expectedCbsSql(false)).not.toContain('rfb_cbs');
+    });
+
+    test('cClassTrib: pares Consinco × fornecedor sem transferências; mart antigo devolve null', async () => {
+        const query = jest.fn().mockResolvedValue([]);
+        const columns = { dim_rfb_status: [], fact_issues: ['expected_base', 'cclasstrib', 'supplier_cclasstrib', 'supplier_simples'].map(name => ({ name })) };
+        const uc = new CbppUseCases({ query, readManifest: async () => ({ generated_at: 'x', columns }) });
+        const out = await uc.getIssues(parseFilters({ store: '1' }), { rule: 'no_scenario', source: 'entry', group: 'product', q: 'a' });
+        expect(out.codes).toEqual([]);
+        const [sql, params] = query.mock.calls[2];
+        expect(sql).toMatch(/NOT \(source = 'entry' AND cgo IN/);
+        expect(placeholders(sql)).toBe(params.length);
+        expect((await useCases(query).getIssues(parseFilters({}), { rule: 'no_scenario', source: 'entry' })).codes).toBeNull();
     });
 
     test('mart anterior à Receita continua funcionando', async () => {
@@ -136,7 +149,7 @@ describe('CBPP — casos de uso', () => {
         await uc.getIssues(parseFilters({}), { rule: 'soda_reduced', source: 'entry' });
         await uc.getIssues(parseFilters({}), { rule: 'soda_reduced', source: 'entry', group: 'store' });
         const sql = query.mock.calls.map(c => c[0]).join(' ');
-        expect(sql).not.toMatch(/dim_rfb|fact_rfb|sum\(rfb_cbs\)/);
+        expect(sql).not.toMatch(/dim_rfb|fact_rfb|sum\(rfb_cbs\)|sum\(expected_base\)/);
     });
 
     test('Receita: sem consulta ainda, null', async () => {

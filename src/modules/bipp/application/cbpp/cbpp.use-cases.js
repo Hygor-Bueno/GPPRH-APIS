@@ -55,7 +55,7 @@ function trendWeeks(lastDate) {
 const TRANSFER = `source = 'entry' AND cgo IN (${TRANSFER_CGOS.join(', ')})`;
 
 /** As partes da conta, para a tela mostrar passo a passo. `full_cbs` = base × alíquota, antes da redução. */
-const accountSql = expected => `sum(item_value) AS item_value, sum(base * rate / 100) AS full_cbs, sum(${expected}) AS expected_cbs,
+const accountSql = (expected, { expectedBase }) => `sum(${expectedBase}) AS expected_base, sum(item_value) AS item_value, sum(base * rate / 100) AS full_cbs, sum(${expected}) AS expected_cbs,
                    min(rate) AS rate_min, max(rate) AS rate_max, min(reduction) AS reduction_min, max(reduction) AS reduction_max`;
 
 class CbppUseCases {
@@ -84,6 +84,19 @@ class CbppUseCases {
     /** O mart publicado já tem as tabelas da Receita? (schema 1.1 em diante) */
     async hasRfb() {
         return Boolean((await this.readManifest(DATASET))?.columns?.dim_rfb_status);
+    }
+
+    /** Base refeita e cClassTrib existem do schema 1.2 em diante; antes disso, a coluna sai nula. */
+    async optionalColumns() {
+        const columns = (await this.readManifest(DATASET))?.columns?.fact_issues ?? [];
+        const names = new Set(columns.map(c => c.name));
+        const pick = (name, type) => (names.has(name) ? name : `NULL::${type}`);
+        return {
+            expectedBase: pick('expected_base', 'DOUBLE'),
+            code: pick('cclasstrib', 'VARCHAR'),
+            supplierCode: pick('supplier_cclasstrib', 'VARCHAR'),
+            simples: pick('supplier_simples', 'BOOLEAN'),
+        };
     }
 
     /** Lojas, fornecedores e o intervalo de datas do mart. */
@@ -237,41 +250,52 @@ class CbppUseCases {
             const hasRfb = await this.hasRfb();
             const rfbCbs = hasRfb ? 'rfb_cbs' : 'NULL::DOUBLE';
             const expected = expectedCbsSql(hasRfb);
+            const optional = await this.optionalColumns();
+            const { expectedBase, code, supplierCode, simples } = optional;
             const where = buildWhere(f);
             const conds = ['rule = ?', 'source = ?', ...where.conds];
             const params = [rule, source, ...where.params];
             if (search) { conds.push(`contains(${SEARCH}, ?)`); params.push(search); }
             const filtered = `WITH f AS (SELECT * FROM cbpp.fact_issues WHERE ${conds.join(' AND ')})`;
 
-            const body = group ? this.groupSql(GROUPS[group], rfbCbs, expected) : `
+            const body = group ? this.groupSql(GROUPS[group], rfbCbs, accountSql(expected, optional), optional) : `
                 SELECT strftime(ref_date, '%Y-%m-%d') AS ref_date, store_id, store_name, supplier_id, supplier_name,
                        invoice, series, access_key, cgo, cgo_name, item, product_id, product_name, ncm,
                        scenario_id, scenario_name, items, item_value, base, rate, reduction, cbs, ${rfbCbs} AS rfb_cbs, impact,
-                       base * rate / 100 AS full_cbs, ${expected} AS expected_cbs
+                       base * rate / 100 AS full_cbs, ${expected} AS expected_cbs, ${expectedBase} AS expected_base,
+                       ${code} AS cclasstrib, ${supplierCode} AS supplier_cclasstrib, ${simples} AS supplier_simples
                   FROM f
                  ORDER BY abs(impact) DESC NULLS LAST, base DESC, item_value DESC NULLS LAST, ref_date DESC, store_id, invoice, item, product_id`;
 
-            const [rows, [total]] = await Promise.all([
+            const [rows, [total], codes] = await Promise.all([
                 this.query(`${filtered} ${body} LIMIT ? OFFSET ?`, [...params, pageSize + 1, (page - 1) * pageSize]),
                 this.query(`${filtered} SELECT ${group ? `count(DISTINCT ${GROUPS[group].key})` : 'count(*)'} AS rows, coalesce(sum(items), 0)::BIGINT AS items,
                                    count(DISTINCT ${NOTE}) AS notes, coalesce(sum(base), 0) AS base,
                                    coalesce(sum(cbs), 0) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact,
                                    count(*) FILTER (WHERE ${TRANSFER}) AS transfer_items,
                                    coalesce(sum(impact) FILTER (WHERE ${TRANSFER}), 0) AS transfer_impact,
-                                   ${accountSql(expected)} FROM f`, params),
+                                   ${accountSql(expected, optional)} FROM f`, params),
+                /* O que a Consinco usou × o que o fornecedor declarou: a validação do cClassTrib. */
+                this.query(`${filtered} SELECT ${code} AS cclasstrib, ${supplierCode} AS supplier_cclasstrib, sum(items)::BIGINT AS items,
+                                   count(*) FILTER (WHERE ${simples}) AS simples_items, sum(impact) AS impact
+                              FROM f WHERE source = 'entry' AND NOT (${TRANSFER})
+                             GROUP BY 1, 2 ORDER BY items DESC, 1, 2`, params),
             ]);
             return {
                 ...ISSUE_RULES[rule], rule, source, group: group || 'item', page, page_size: pageSize,
                 rows: rows.slice(0, pageSize), has_more: rows.length > pageSize, total,
+                codes: code === 'cclasstrib' && !ISSUE_RULES[rule]?.per_note ? codes : null,
             };
         });
     }
 
-    groupSql({ key, label }, rfbCbs, expected) {
+    groupSql({ key, label }, rfbCbs, account, { code, supplierCode }) {
         return `
-            SELECT ${key} AS id, any_value(${label}) AS name, any_value(ncm) AS ncm, sum(items)::BIGINT AS items,
+            SELECT ${key} AS id, any_value(${label}) AS name, any_value(ncm) AS ncm,
+                   string_agg(DISTINCT ${code}, ', ' ORDER BY ${code}) AS cclasstrib,
+                   string_agg(DISTINCT ${supplierCode}, ', ' ORDER BY ${supplierCode}) AS supplier_cclasstrib, sum(items)::BIGINT AS items,
                    count(DISTINCT ${NOTE}) AS notes, sum(base) AS base, sum(cbs) AS cbs, sum(${rfbCbs}) AS rfb_cbs, sum(impact) AS impact,
-                   ${accountSql(expected)}
+                   ${account}
               FROM f GROUP BY ${key}
              ORDER BY abs(sum(impact)) DESC NULLS LAST, sum(base) DESC, sum(item_value) DESC NULLS LAST, id`;
     }
